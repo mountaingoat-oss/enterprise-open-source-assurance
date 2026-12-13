@@ -124,8 +124,10 @@ jobs:
         shell: bash
         run: |
           set +e
-          osv-scanner scan source --recursive --format json \
-            --output-file "$EVIDENCE_DIR/osv.json" "$TARGET_DIR"
+          # OSV-Scanner v2.2.4 does not support --output-file (added in v2.3.4).
+          # JSON is emitted on stdout; diagnostics are emitted on stderr.
+          osv-scanner scan source --recursive --format json "$TARGET_DIR" \
+            > "$EVIDENCE_DIR/osv.json"
           rc=$?
           set -e
           case "$rc" in
