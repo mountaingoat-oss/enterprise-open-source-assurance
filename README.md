@@ -45,7 +45,7 @@ The workflow uses GitHub-hosted runners for this prototype and retains evidence 
 
 ## Scanner version management
 
-The workflow uses exact, pinned stable versions rather than floating latest tags. Current pins are Gitleaks 8.30.1, OSV-Scanner 2.7.1, and Syft 1.57.2. The Go build toolchain is pinned to 1.27.4. The evidence manifest records the versions reported by the installed executables, not just the intended pins.
+The workflow uses exact, pinned stable versions rather than floating latest tags. Current pins are Gitleaks 8.30.1, OSV-Scanner 2.7.1, and Syft 1.57.2. It downloads the Linux x86-64 release assets and verifies each archive/binary against the checksum file published with that release before installation. The evidence manifest records versions reported by the installed executables, not just the intended pins.
 
 Tool upgrades should be reviewed deliberately, regression-tested, and validated with a full assessment before being treated as production-approved.
 
