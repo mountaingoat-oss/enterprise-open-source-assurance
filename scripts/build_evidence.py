@@ -62,13 +62,44 @@ def count_sbom_components(data) -> int:
     return len(components) if isinstance(components, list) else 0
 
 
+def count_osv_packages(data) -> int:
+    count = 0
+    if isinstance(data, dict):
+        for result in data.get("results", []):
+            packages = result.get("packages", [])
+            if isinstance(packages, list):
+                count += len(packages)
+    return count
+
+
+def count_sbom_ecosystems(data) -> dict[str, int]:
+    counts = {}
+    components = data.get("components", []) if isinstance(data, dict) else []
+    for component in components if isinstance(components, list) else []:
+        purl = component.get("purl", "")
+        if purl.startswith("pkg:") and "/" in purl:
+            ecosystem = purl[4:].split("/", 1)[0]
+            counts[ecosystem] = counts.get(ecosystem, 0) + 1
+    return dict(sorted(counts.items()))
+
+
+def count_osv_ecosystems(data) -> dict[str, int]:
+    counts = {}
+    if isinstance(data, dict):
+        for result in data.get("results", []):
+            for item in result.get("packages", []):
+                ecosystem = item.get("package", {}).get("ecosystem", "unknown")
+                counts[ecosystem] = counts.get(ecosystem, 0) + 1
+    return dict(sorted(counts.items()))
+
+
 def build(args) -> tuple[dict, str]:
     evidence_dir = Path(args.evidence_dir).resolve()
     evidence_dir.mkdir(parents=True, exist_ok=True)
     required = (
-        "gitleaks.json", "osv.json", "sbom.cdx.json",
+        "gitleaks.json", "osv.json", "osv-sbom.json", "sbom.cdx.json",
         "tool-versions.txt", "source-commit.txt", "started-at.txt",
-        "osv-status.txt"
+        "osv-status.txt", "osv-sbom-status.txt"
     )
     for name in required:
         if not (evidence_dir / name).is_file():
@@ -143,8 +174,13 @@ def build(args) -> tuple[dict, str]:
 
     gitleaks = load_json(evidence_dir / "gitleaks.json")
     osv = load_json(evidence_dir / "osv.json")
+    osv_sbom = load_json(evidence_dir / "osv-sbom.json")
     sbom = load_json(evidence_dir / "sbom.cdx.json")
     osv_status = (evidence_dir / "osv-status.txt").read_text(encoding="utf-8").strip()
+    osv_sbom_status = (evidence_dir / "osv-sbom-status.txt").read_text(encoding="utf-8").strip()
+    sbom_ecosystems = count_sbom_ecosystems(sbom)
+    source_ecosystems = count_osv_ecosystems(osv)
+    sbom_scan_ecosystems = count_osv_ecosystems(osv_sbom)
 
     report = f"""# Apache NiFi Assurance Assessment
 
@@ -168,11 +204,21 @@ def build(args) -> tuple[dict, str]:
 | Check | Result |
 |---|---:|
 | Gitleaks secret findings | {count_gitleaks_findings(gitleaks)} |
-| OSV vulnerability groups | {count_osv_groups(osv)} |
-| OSV scan status | {osv_status} |
-| SBOM components | {count_sbom_components(sbom)} |
+| OSV source-scan packages extracted (`--all-packages`) | {count_osv_packages(osv)} |
+| OSV source-scan vulnerability groups | {count_osv_groups(osv)} |
+| OSV source-scan status | {osv_status} |
+| Syft SBOM components | {count_sbom_components(sbom)} |
+| OSV SBOM-scan packages extracted (`--all-packages`) | {count_osv_packages(osv_sbom)} |
+| OSV SBOM-scan vulnerability groups | {count_osv_groups(osv_sbom)} |
+| OSV SBOM-scan status | {osv_sbom_status} |
 
-These are raw tool-output counts, not confirmed vulnerabilities, exploitable issues, or policy violations. Findings require triage and applicability review. An OSV status of completed-no-supported-packages-detected means this run did not produce a dependency match set; it must not be interpreted as a clean dependency scan.
+### Ecosystem package counts
+
+| Ecosystem | Syft SBOM components | OSV source extraction | OSV SBOM extraction |
+|---|---:|---:|---:|
+{chr(10).join(f"| {ecosystem} | {count} | {source_ecosystems.get(ecosystem, 0)} | {sbom_scan_ecosystems.get(ecosystem, 0)} |" for ecosystem, count in sbom_ecosystems.items())}
+
+These are extraction counts, not a claim that the inventories should match exactly. Syft and OSV may model components, dependency graphs, and package identities differently. OSV package counts are meaningful here because `--all-packages` requests non-vulnerable packages as well as vulnerable ones. Vulnerability groups remain separate from package counts. Findings require triage and applicability review. A status of completed-no-supported-packages-detected must not be interpreted as a clean dependency scan.
 
 ## Evidence
 
