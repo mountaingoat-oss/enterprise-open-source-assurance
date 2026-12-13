@@ -25,20 +25,19 @@ TRANSITIONS = {
 
 
 def stable_finding_id(finding: dict) -> str:
-    """Return a deterministic ID from the normalised package/advisory identity."""
+    """Return an ID independent of scanner provenance and source-file location."""
     identity = {
-        "ecosystem": finding.get("ecosystem") or "",
-        "package_name": finding.get("package_name") or "",
-        "package_version": finding.get("package_version") or "",
-        "advisory_id": finding.get("primary_advisory_id") or "",
-        "purl": finding.get("purl") or "",
-        "advisory_ids": sorted(finding.get("advisory_ids") or []),
-        "scanner_sources": sorted(finding.get("scanner_sources") or []),
-        "source_files": sorted(finding.get("source_files") or []),
+        "ecosystem": str(finding.get("ecosystem") or "").strip().lower(),
+        "package_name": str(finding.get("package_name") or "").strip(),
+        "package_version": str(finding.get("package_version") or "UNKNOWN").strip(),
+        "advisory_id": str(finding.get("primary_advisory_id") or finding.get("advisory_id") or "").strip().upper(),
     }
+    if not identity["package_name"] and finding.get("purl"):
+        identity["purl"] = str(finding["purl"]).strip()
+    if not identity["advisory_id"]:
+        raise ValueError("Finding has no primary advisory identity; cannot create a stable finding ID.")
     canonical = json.dumps(identity, sort_keys=True, separators=(",", ":"))
     return "EOSA-" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:20]
-
 
 def initialise_ledger(vulnerability_result: dict) -> dict:
     records = []

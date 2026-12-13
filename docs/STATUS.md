@@ -1,7 +1,7 @@
 # Project Status
 
 **As of:** 2026-12-13  
-**Milestone:** First NiFi assessment workflow and evidence pipeline implemented; Finding Triage v0.1 is under review in PR #20.
+**Milestone:** First NiFi assessment workflow, evidence pipeline, and persistent Finding & Remediation Register prototype implemented in PR #21.
 
 ## Implemented
 
