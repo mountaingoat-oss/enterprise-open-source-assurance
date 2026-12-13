@@ -91,22 +91,29 @@ jobs:
       - name: Set up Go toolchain
         uses: actions/setup-go@0a12ed9d6a96ab950c8f026ed9f722fe0da7ef32 # v5.4.0
         with:
-          go-version: "1.25.5"
+          go-version: "1.27.4"
           cache: false
 
       - name: Install pinned assessment tools
         shell: bash
         run: |
           set -euo pipefail
-          go install github.com/zricethezav/gitleaks/v8@v8.24.2
-          go install github.com/google/osv-scanner/v2/cmd/osv-scanner@v2.2.4
-          go install github.com/anchore/syft/cmd/syft@v1.54.0
+          go install github.com/zricethezav/gitleaks/v8@v8.30.1
+          go install github.com/google/osv-scanner/v2/cmd/osv-scanner@v2.7.1
+          go install github.com/anchore/syft/cmd/syft@v1.57.2
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          GITLEAKS_VERSION="$(gitleaks version 2>&1 | grep -Eo 'v?[0-9]+\.[0-9]+\.[0-9]+' | head -n1)"
+          OSV_VERSION="$(osv-scanner --version 2>&1 | grep -Eo 'v?[0-9]+\.[0-9]+\.[0-9]+' | head -n1)"
+          SYFT_VERSION="$(syft version 2>&1 | sed -n 's/^Version:[[:space:]]*//p' | head -n1)"
+          test -n "$GITLEAKS_VERSION"
+          test -n "$OSV_VERSION"
+          test -n "$SYFT_VERSION"
           {
-            echo "gitleaks=v8.24.2"
-            echo "osv-scanner=v2.2.4"
-            echo "syft=v1.54.0"
-            go version
+            echo "Gitleaks=$GITLEAKS_VERSION"
+            echo "OSV-Scanner=$OSV_VERSION"
+            echo "Syft=$SYFT_VERSION"
+            echo "Go=$(go version | awk '{print $3}')"
+            echo "Python=$(python --version 2>&1 | awk '{print $2}')"
           } > "$EVIDENCE_DIR/tool-versions.txt"
 
       - name: Scan Git history for exposed secrets
@@ -124,10 +131,8 @@ jobs:
         shell: bash
         run: |
           set +e
-          # OSV-Scanner v2.2.4 does not support --output-file (added in v2.3.4).
-          # JSON is emitted on stdout; diagnostics are emitted on stderr.
-          osv-scanner scan source --recursive --format json "$TARGET_DIR" \
-            > "$EVIDENCE_DIR/osv.json"
+          osv-scanner scan source --recursive --format json \
+            --output-file "$EVIDENCE_DIR/osv.json" "$TARGET_DIR"
           rc=$?
           set -e
           case "$rc" in
