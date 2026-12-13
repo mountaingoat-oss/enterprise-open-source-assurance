@@ -32,6 +32,9 @@ def stable_finding_id(finding: dict) -> str:
         "package_version": finding.get("package_version") or "",
         "advisory_id": finding.get("primary_advisory_id") or "",
         "purl": finding.get("purl") or "",
+        "advisory_ids": sorted(finding.get("advisory_ids") or []),
+        "scanner_sources": sorted(finding.get("scanner_sources") or []),
+        "source_files": sorted(finding.get("source_files") or []),
     }
     canonical = json.dumps(identity, sort_keys=True, separators=(",", ":"))
     return "EOSA-" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:20]
