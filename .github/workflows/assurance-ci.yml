@@ -36,4 +36,5 @@ jobs:
       - name: Validate JSON schema syntax
         run: |
           python -m json.tool evidence/schemas/manifest.schema.json > /dev/null
-          python -m json.tool evidence/schemas/finding-triage.schema.json > /dev/null\n          python -m json.tool evidence/schemas/finding-register.schema.json > /dev/null
+          python -m json.tool evidence/schemas/finding-triage.schema.json > /dev/null
+          python -m json.tool evidence/schemas/finding-register.schema.json > /dev/null
