@@ -31,6 +31,7 @@ The first profile targets Apache NiFi as an external source repository. The asse
 - **Syft:** CycloneDX JSON SBOM generation from the checked-out source tree.
 - **Package reconciliation:** diagnostic comparison of package identifiers from Syft and both OSV scan paths.
 - **Vulnerability normalisation:** deduplicated package/advisory observations across the two OSV scan paths, retaining scanner provenance and available advisory metadata.
+- **Finding triage:** deterministic finding IDs, an initial review queue, explicit lifecycle states, and reviewer decisions recorded with rationale and evidence references.
 - **Evidence builder:** immutable source identity, actual installed tool versions, timestamps, SHA-256 digests, schema validation, and a Markdown summary.
 
 The workflow does not run NiFi build scripts, tests, package-manager install hooks, or application code. It does not modify the target repository.
@@ -41,9 +42,25 @@ The workflow does not run NiFi build scripts, tests, package-manager install hoo
 2. Select **Run workflow**.
 3. Enter a public GitHub repository as `owner/name` (default: `apache/nifi`).
 4. Enter a branch, tag, or commit (default: `main`).
-5. Download the `nifi-assessment-<run-id>` artifact after completion. It contains the raw scanner outputs, CycloneDX SBOM, package reconciliation reports, normalised vulnerability findings, manifest, and Markdown assessment reports.
+5. Download the `nifi-assessment-<run-id>` artifact after completion. It contains the raw scanner outputs, CycloneDX SBOM, package reconciliation reports, normalised vulnerability findings, initial finding triage ledger, manifest, and Markdown assessment reports.
 
 The workflow uses GitHub-hosted runners for this prototype and retains evidence artifacts for seven days. Do not use it for private or customer source until the authentication, isolation, retention, and data-handling model has been reviewed.
+
+## Triage a finding locally
+
+The generated `finding-triage.json` is an initial queue; it does not assert applicability. After downloading the artifact, use the helper from the EOSA repository root:
+
+```bash
+python scripts/finding_triage.py \
+  --ledger /path/to/finding-triage.json \
+  --finding-id EOSA-<20-hex-characters> \
+  --state applicable \
+  --rationale "Affected version and execution path confirmed by review." \
+  --reviewer "reviewer@example.com" \
+  --evidence "review/evidence-reference.md"
+```
+
+Accepted exceptions require `--review-by YYYY-MM-DD`. The helper appends a decision event and updates the adjacent Markdown snapshot. Each new assessment currently creates a fresh queue; prior decisions are not yet reconciled across runs. See [Finding Lifecycle and Triage](docs/architecture/finding-lifecycle.md).
 
 ## Scanner version management
 
