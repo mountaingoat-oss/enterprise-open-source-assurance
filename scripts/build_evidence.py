@@ -13,6 +13,10 @@ from urllib.parse import urlparse
 
 from jsonschema import Draft202012Validator
 
+# Ensure the repository root is importable both when this file is executed
+# directly by the workflow and when imported by the unit tests.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
 from scripts.package_reconciliation import write_reconciliation
 
 
