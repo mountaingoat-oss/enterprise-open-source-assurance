@@ -13,6 +13,8 @@ from urllib.parse import urlparse
 
 from jsonschema import Draft202012Validator
 
+from scripts.package_reconciliation import write_reconciliation
+
 
 def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
@@ -96,14 +98,20 @@ def count_osv_ecosystems(data) -> dict[str, int]:
 def build(args) -> tuple[dict, str]:
     evidence_dir = Path(args.evidence_dir).resolve()
     evidence_dir.mkdir(parents=True, exist_ok=True)
-    required = (
+    raw_required = (
         "gitleaks.json", "osv.json", "osv-sbom.json", "sbom.cdx.json",
         "tool-versions.txt", "source-commit.txt", "started-at.txt",
         "osv-status.txt", "osv-sbom-status.txt"
     )
-    for name in required:
+    for name in raw_required:
         if not (evidence_dir / name).is_file():
             raise FileNotFoundError(f"Required evidence file is missing: {name}")
+
+    # Generate reconciliation outputs from raw scanner evidence before hashing.
+    write_reconciliation(evidence_dir)
+    required = raw_required + (
+        "package-reconciliation.json", "package-reconciliation.md"
+    )
 
     versions = parse_tool_versions(evidence_dir / "tool-versions.txt")
     started_text = (evidence_dir / "started-at.txt").read_text(encoding="utf-8").strip()
@@ -219,6 +227,10 @@ def build(args) -> tuple[dict, str]:
 {chr(10).join(f"| {ecosystem} | {count} | {source_ecosystems.get(ecosystem, 0)} | {sbom_scan_ecosystems.get(ecosystem, 0)} |" for ecosystem, count in sbom_ecosystems.items())}
 
 These are extraction counts, not a claim that the inventories should match exactly. Syft and OSV may model components, dependency graphs, and package identities differently. OSV package counts are meaningful here because `--all-packages` requests non-vulnerable packages as well as vulnerable ones. Vulnerability groups remain separate from package counts. Findings require triage and applicability review. A status of completed-no-supported-packages-detected must not be interpreted as a clean dependency scan.
+
+## Package inventory reconciliation
+
+See [package-reconciliation.md](package-reconciliation.md) for the summary and package-reconciliation.json for PURL-level details and source-file attribution. Exact PURL differences are investigation leads, not proof of missing coverage.
 
 ## Evidence
 
