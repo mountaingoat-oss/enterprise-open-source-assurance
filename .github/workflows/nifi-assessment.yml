@@ -172,7 +172,7 @@ jobs:
         shell: bash
         run: |
           set +e
-          osv-scanner scan source --recursive --format json \
+          osv-scanner scan source --recursive --all-packages --format json \
             --output-file "$EVIDENCE_DIR/osv.json" "$TARGET_DIR"
           rc=$?
           set -e
@@ -191,18 +191,39 @@ jobs:
           set -uo pipefail
           syft scan "$TARGET_DIR" -o cyclonedx-json="$EVIDENCE_DIR/sbom.cdx.json"
 
+      - name: Scan generated SBOM with OSV
+        id: osv-sbom
+        continue-on-error: true
+        shell: bash
+        run: |
+          set +e
+          osv-scanner scan source --all-packages --format json \
+            --output-file "$EVIDENCE_DIR/osv-sbom.json" \
+            -L "$EVIDENCE_DIR/sbom.cdx.json"
+          rc=$?
+          set -e
+          case "$rc" in
+            0) echo "completed-no-findings" > "$EVIDENCE_DIR/osv-sbom-status.txt" ;;
+            1) echo "completed-with-findings" > "$EVIDENCE_DIR/osv-sbom-status.txt" ;;
+            128) echo "completed-no-supported-packages-detected" > "$EVIDENCE_DIR/osv-sbom-status.txt" ;;
+            *) echo "scanner-error-exit-$rc" > "$EVIDENCE_DIR/osv-sbom-status.txt"; exit "$rc" ;;
+          esac
+
       - name: Ensure scanner outputs exist
         if: always()
         shell: bash
         run: |
           set -euo pipefail
-          for file in gitleaks.json osv.json sbom.cdx.json; do
+          for file in gitleaks.json osv.json osv-sbom.json sbom.cdx.json; do
             if [ ! -s "$EVIDENCE_DIR/$file" ]; then
               printf '{"status":"not-produced","reason":"scanner failed or produced no output"}\n' > "$EVIDENCE_DIR/$file"
             fi
           done
           if [ ! -s "$EVIDENCE_DIR/osv-status.txt" ]; then
             echo "scanner-did-not-complete" > "$EVIDENCE_DIR/osv-status.txt"
+          fi
+          if [ ! -s "$EVIDENCE_DIR/osv-sbom-status.txt" ]; then
+            echo "scanner-did-not-complete" > "$EVIDENCE_DIR/osv-sbom-status.txt"
           fi
           if [ ! -s "$EVIDENCE_DIR/tool-versions.txt" ]; then
             echo "tool-installation-failed" > "$EVIDENCE_DIR/tool-versions.txt"
@@ -268,6 +289,7 @@ jobs:
           test "${{ steps.gitleaks.outcome }}" = "success"
           test "${{ steps.osv.outcome }}" = "success"
           test "${{ steps.syft.outcome }}" = "success"
+          test "${{ steps.osv-sbom.outcome }}" = "success"
           test "${{ steps.evidence-deps.outcome }}" = "success"
           test "${{ steps.evidence-tests.outcome }}" = "success"
           test "${{ steps.evidence-build.outcome }}" = "success"
