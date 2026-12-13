@@ -237,11 +237,18 @@ These are extraction counts, not a claim that the inventories should match exact
 
 ## Package inventory reconciliation
 
-See [package-reconciliation.md](package-reconciliation.md) for the summary and package-reconciliation.json for PURL-level details and source-file attribution. Exact PURL differences are investigation leads, not proof of missing coverage.
+The detailed reports are included in the [downloadable assessment artifact]({args.run_url}) under the Artifacts section of this workflow run. Download the `nifi-assessment-{args.assessment_id}` artifact and open:
+
+- `package-reconciliation.md` for the summary.
+- `package-reconciliation.json` for PURL-level details and source-file attribution.
+
+Exact PURL differences are investigation leads, not proof of missing coverage.
 
 ## Vulnerability normalisation
 
-See [vulnerability-report.md](vulnerability-report.md) for deduplicated OSV observations. The normaliser produced {vulnerability_result['summary']['normalised_findings']} package/advisory records; {vulnerability_result['summary']['reported_by_both_scans']} were reported by both scans. All findings remain applicability-unknown; no exploitability or remediation conclusion is inferred.
+The detailed report is included in the [downloadable assessment artifact]({args.run_url}) under the Artifacts section of this workflow run. Download the `nifi-assessment-{args.assessment_id}` artifact and open `vulnerability-report.md` for deduplicated OSV observations, or `vulnerability-findings.json` for the structured findings.
+
+The normaliser produced {vulnerability_result['summary']['normalised_findings']} package/advisory records; {vulnerability_result['summary']['reported_by_both_scans']} were reported by both scans. All findings remain applicability-unknown; no exploitability or remediation conclusion is inferred.
 
 ## Evidence
 
