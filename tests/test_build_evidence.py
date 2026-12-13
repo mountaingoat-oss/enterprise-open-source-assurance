@@ -4,7 +4,10 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from scripts.build_evidence import (\n    build, count_osv_ecosystems, count_osv_packages,\n    count_sbom_ecosystems, parse_tool_versions, sha256_file\n)
+from scripts.build_evidence import (
+    build, count_osv_ecosystems, count_osv_packages,
+    count_sbom_ecosystems, parse_tool_versions, sha256_file
+)
 
 
 class EvidenceBuilderTests(unittest.TestCase):
