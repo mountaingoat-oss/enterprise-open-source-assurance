@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""Build a reproducible evidence manifest and human-readable assessment report."""
+"""Build a schema-validated evidence manifest and assessment summary."""
 
 from __future__ import annotations
 
 import argparse
 import hashlib
 import json
-import os
 import platform
 import sys
 from datetime import datetime, timezone
@@ -37,11 +36,10 @@ def count_gitleaks_findings(data) -> int:
 
 def count_osv_groups(data) -> int:
     count = 0
-    if not isinstance(data, dict):
-        return count
-    for result in data.get("results", []):
-        for package in result.get("packages", []):
-            count += len(package.get("groups", []))
+    if isinstance(data, dict):
+        for result in data.get("results", []):
+            for package in result.get("packages", []):
+                count += len(package.get("groups", []))
     return count
 
 
@@ -53,14 +51,22 @@ def count_sbom_components(data) -> int:
 def build(args) -> tuple[dict, str]:
     evidence_dir = Path(args.evidence_dir).resolve()
     evidence_dir.mkdir(parents=True, exist_ok=True)
-
-    required = ("gitleaks.json", "osv.json", "sbom.cdx.json", "tool-versions.txt", "source-commit.txt")
+    required = (
+        "gitleaks.json", "osv.json", "sbom.cdx.json",
+        "tool-versions.txt", "source-commit.txt", "started-at.txt",
+        "osv-status.txt"
+    )
     for name in required:
-        path = evidence_dir / name
-        if not path.is_file():
+        if not (evidence_dir / name).is_file():
             raise FileNotFoundError(f"Required evidence file is missing: {name}")
 
-    repository_url = f"https://github.com/{args.repository}"
+    started_text = (evidence_dir / "started-at.txt").read_text(encoding="utf-8").strip()
+    try:
+        started_at = datetime.fromisoformat(started_text.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValueError("started-at.txt must contain an ISO-8601 timestamp") from exc
+    finished_at = datetime.now(timezone.utc)
+
     manifest = {
         "schema_version": "0.1",
         "assessment_id": str(args.assessment_id),
@@ -70,15 +76,15 @@ def build(args) -> tuple[dict, str]:
             "release_version": None
         },
         "target": {
-            "repository": repository_url,
+            "repository": f"https://github.com/{args.repository}",
             "requested_ref": args.requested_ref,
             "resolved_commit": args.commit,
             "image": None,
             "image_digest": None
         },
         "execution": {
-            "started_at": datetime.now(timezone.utc).isoformat(),
-            "finished_at": datetime.now(timezone.utc).isoformat(),
+            "started_at": started_at.isoformat(),
+            "finished_at": finished_at.isoformat(),
             "executor": "GitHub Actions",
             "run_url": args.run_url
         },
@@ -114,7 +120,10 @@ def build(args) -> tuple[dict, str]:
 
     schema = json.loads(Path(args.schema).read_text(encoding="utf-8"))
     Draft202012Validator.check_schema(schema)
-    errors = sorted(Draft202012Validator(schema).iter_errors(manifest), key=lambda error: list(error.path))
+    errors = sorted(
+        Draft202012Validator(schema).iter_errors(manifest),
+        key=lambda error: list(error.path)
+    )
     if errors:
         details = "; ".join(f"{list(error.path)}: {error.message}" for error in errors)
         raise ValueError(f"Manifest does not satisfy schema: {details}")
@@ -122,6 +131,7 @@ def build(args) -> tuple[dict, str]:
     gitleaks = load_json(evidence_dir / "gitleaks.json")
     osv = load_json(evidence_dir / "osv.json")
     sbom = load_json(evidence_dir / "sbom.cdx.json")
+    osv_status = (evidence_dir / "osv-status.txt").read_text(encoding="utf-8").strip()
 
     report = f"""# Apache NiFi Assurance Assessment
 
@@ -140,26 +150,26 @@ def build(args) -> tuple[dict, str]:
 |---|---:|
 | Gitleaks secret findings | {count_gitleaks_findings(gitleaks)} |
 | OSV vulnerability groups | {count_osv_groups(osv)} |
+| OSV scan status | `{osv_status}` |
 | SBOM components | {count_sbom_components(sbom)} |
 
-These are raw tool-output counts, not confirmed vulnerabilities, exploitable issues, or policy violations. Findings require triage and applicability review.
+These are raw tool-output counts, not confirmed vulnerabilities, exploitable issues, or policy violations. Findings require triage and applicability review. An OSV status of `completed-no-supported-packages-detected` means this run did not produce a dependency match set; it must not be interpreted as a clean dependency scan.
 
 ## Evidence
 
-- `gitleaks.json`
-- `osv.json`
-- `sbom.cdx.json`
-- `tool-versions.txt`
-- `source-commit.txt`
+{chr(10).join(f"- `{name}`" for name in required)}
 - `manifest.json`
+- `assessment-report.md`
 
-The manifest contains SHA-256 digests for each evidence file. Hashes support integrity checking; they do not prove scanner correctness or assessment completeness.
+The manifest contains SHA-256 digests for the raw evidence files. Hashes support integrity checking; they do not prove scanner correctness or assessment completeness.
 
 ## Scope limitations
 
 """
     report += "".join(f"- {limit}\n" for limit in manifest["assessment_limits"])
-    (evidence_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    (evidence_dir / "manifest.json").write_text(
+        json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
+    )
     (evidence_dir / "assessment-report.md").write_text(report, encoding="utf-8")
     return manifest, report
 
@@ -176,7 +186,9 @@ def main() -> int:
     parser.add_argument("--policy-version", required=True)
     args = parser.parse_args()
 
-    if len(args.commit) not in (40, 64) or any(c not in "0123456789abcdefABCDEF" for c in args.commit):
+    if len(args.commit) not in (40, 64) or any(
+        c not in "0123456789abcdefABCDEF" for c in args.commit
+    ):
         parser.error("--commit must be a 40- or 64-character hexadecimal object ID")
     if not args.repository or "/" not in args.repository:
         parser.error("--repository must be owner/name")
@@ -185,7 +197,7 @@ def main() -> int:
 
     try:
         manifest, _ = build(args)
-    except Exception as exc:  # report failure clearly in CI
+    except Exception as exc:
         print(f"Evidence generation failed: {exc}", file=sys.stderr)
         return 1
 
