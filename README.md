@@ -31,7 +31,7 @@ The first profile targets Apache NiFi as an external source repository. The asse
 - **Syft:** CycloneDX JSON SBOM generation from the checked-out source tree.
 - **Package reconciliation:** diagnostic comparison of package identifiers from Syft and both OSV scan paths.
 - **Vulnerability normalisation:** deduplicated package/advisory observations across the two OSV scan paths, retaining scanner provenance and available advisory metadata.
-- **Finding triage:** deterministic finding IDs, an initial review queue, explicit lifecycle states, and reviewer decisions recorded with rationale and evidence references.
+- **Finding triage:** deterministic finding IDs and an initial reviewer queue.\n- **Finding & remediation register:** a customer-owned cross-assessment register that preserves observations, decisions, remediation progress, and evidence references.
 - **Evidence builder:** immutable source identity, actual installed tool versions, timestamps, SHA-256 digests, schema validation, and a Markdown summary.
 
 The workflow does not run NiFi build scripts, tests, package-manager install hooks, or application code. It does not modify the target repository.
@@ -48,7 +48,7 @@ The workflow uses GitHub-hosted runners for this prototype and retains evidence 
 
 ## Triage a finding locally
 
-The generated `finding-triage.json` is an initial queue; it does not assert applicability. After downloading the artifact, use the helper from the EOSA repository root:
+The generated `finding-triage.json` is an initial queue; it does not assert applicability. For cross-assessment continuity, use the separate customer-owned Finding & Remediation Register. It ingests each run's `vulnerability-findings.json` while preserving prior decisions and remediation history. After downloading the artifact, use the helper from the EOSA repository root:
 
 ```bash
 python scripts/finding_triage.py \
@@ -60,7 +60,7 @@ python scripts/finding_triage.py \
   --evidence "review/evidence-reference.md"
 ```
 
-Accepted exceptions require `--review-by YYYY-MM-DD`. The helper appends a decision event and updates the adjacent Markdown snapshot. Each new assessment currently creates a fresh queue; prior decisions are not yet reconciled across runs. See [Finding Lifecycle and Triage](docs/architecture/finding-lifecycle.md).
+Accepted exceptions require `--review-by YYYY-MM-DD`. The helper appends a decision event and updates the adjacent Markdown snapshot. See [Finding Lifecycle and Triage](docs/architecture/finding-lifecycle.md) and [Persistent Finding & Remediation Register](docs/architecture/finding-register.md) for the register workflow. Keep the register in customer-controlled storage; do not commit customer findings to this public repository.
 
 ## Scanner version management
 
@@ -106,7 +106,7 @@ An OSV result indicating that no supported packages were detected is a coverage 
 
 ## Current limitations
 
-The first vertical slice does not yet include SAST, licence policy enforcement, build provenance, runtime assessment, automated finding triage, remediation verification, exception management, or evidence signing. The workflow is a prototype, not a production-ready enterprise service.
+The first vertical slice does not yet include SAST, licence policy enforcement, build provenance, runtime assessment, automated applicability analysis, remediation execution, exception approvals, or evidence signing. The workflow is a prototype, not a production-ready enterprise service.
 
 ## Security
 

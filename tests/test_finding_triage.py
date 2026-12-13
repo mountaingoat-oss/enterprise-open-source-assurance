@@ -38,6 +38,20 @@ class FindingTriageTests(unittest.TestCase):
     def test_stable_id_is_deterministic(self):
         self.assertEqual(stable_finding_id(finding()), stable_finding_id(finding()))
 
+    def test_stable_id_ignores_scanner_and_source_path(self):
+        changed = finding()
+        changed["scanner_sources"] = ["osv-sbom"]
+        changed["source_files"] = ["different/lockfile.json"]
+        self.assertEqual(stable_finding_id(finding()), stable_finding_id(changed))
+
+    def test_stable_id_changes_with_version_or_advisory(self):
+        changed = finding()
+        changed["package_version"] = "2.0.0"
+        self.assertNotEqual(stable_finding_id(finding()), stable_finding_id(changed))
+        changed = finding()
+        changed["primary_advisory_id"] = "CVE-2026-99999"
+        self.assertNotEqual(stable_finding_id(finding()), stable_finding_id(changed))
+
     def test_initial_record_is_unknown_and_needs_review(self):
         item = self.ledger["findings"][0]
         self.assertEqual(item["applicability"], "unknown")
