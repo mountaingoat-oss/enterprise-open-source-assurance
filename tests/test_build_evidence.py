@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
+from scripts.package_reconciliation import reconcile, render_markdown
 from scripts.build_evidence import (
     build, count_osv_ecosystems, count_osv_packages,
     count_sbom_ecosystems, parse_tool_versions, sha256_file
@@ -48,7 +49,7 @@ class EvidenceBuilderTests(unittest.TestCase):
             self.assertEqual(tool_versions["OSV-Scanner"], "2.7.1")
             self.assertEqual(tool_versions["Syft"], "1.57.2")
             self.assertIn("1.57.2", report)
-            self.assertEqual(len(manifest["evidence"]), len(samples))
+            self.assertEqual(len(manifest["evidence"]), len(samples) + 2)
             for item in manifest["evidence"]:
                 self.assertEqual(item["sha256"], sha256_file(evidence / item["path"]))
             self.assertTrue((evidence / "assessment-report.md").is_file())
@@ -78,6 +79,54 @@ class EvidenceBuilderTests(unittest.TestCase):
             "maven": 1, "npm": 1, "pypi": 1
         })
         self.assertEqual(count_osv_packages(osv), 3)
+
+    def test_package_reconciliation_tracks_unique_purls_and_source_paths(self):
+        sbom = {
+            "components": [
+                {"purl": "pkg:maven/org.example/a@1.0", "name": "a", "version": "1.0"},
+                {"purl": "pkg:maven/org.example/b@2.0", "name": "b", "version": "2.0"}
+            ]
+        }
+        source = {
+            "results": [
+                {"source": {"path": "/runner/target/module-a/pom.xml", "type": "lockfile"},
+                 "packages": [
+                     {"package": {"purl": "pkg:maven/org.example/a@1.0",
+                                  "name": "org.example:a", "version": "1.0"}},
+                     {"package": {"purl": "pkg:maven/org.example/a@1.0",
+                                  "name": "org.example:a", "version": "1.0"}}
+                 ]},
+                {"source": {"path": "/runner/target/module-b/pom.xml", "type": "lockfile"},
+                 "packages": [
+                     {"package": {"purl": "pkg:maven/org.example/c@3.0",
+                                  "name": "org.example:c", "version": "3.0"}}
+                 ]}
+            ]
+        }
+        sbom_osv = {
+            "results": [{
+                "source": {"path": "/runner/evidence-output/sbom.cdx.json", "type": "sbom"},
+                "packages": [
+                    {"package": {"purl": "pkg:maven/org.example/a@1.0",
+                                 "name": "a", "version": "1.0"}}
+                ]
+            }]
+        }
+        result = reconcile(sbom, source, sbom_osv)
+        summary = result["summary"]
+        self.assertEqual(summary["syft_unique_purls"], 2)
+        self.assertEqual(summary["osv_source_records"], 3)
+        self.assertEqual(summary["osv_source_unique_purls"], 2)
+        self.assertEqual(summary["osv_source_duplicate_records"], 1)
+        self.assertEqual(summary["syft_and_osv_source"], 1)
+        self.assertEqual(summary["syft_only_vs_osv_source"], 1)
+        self.assertEqual(summary["osv_source_only_vs_syft"], 1)
+        self.assertEqual(summary["syft_and_osv_sbom"], 1)
+        self.assertEqual(
+            result["osv_source_only_vs_syft"][0]["source_files"],
+            ["target/module-b/pom.xml"]
+        )
+        self.assertIn("Exact PURL differences", render_markdown(result))
 
     def test_missing_version_is_rejected(self):
         with tempfile.TemporaryDirectory() as temporary:
