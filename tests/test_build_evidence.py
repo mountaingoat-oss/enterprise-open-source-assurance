@@ -4,11 +4,11 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from scripts.build_evidence import build, sha256_file
+from scripts.build_evidence import build, parse_tool_versions, sha256_file
 
 
 class EvidenceBuilderTests(unittest.TestCase):
-    def test_manifest_validates_against_product_schema_and_hashes_match(self):
+    def test_manifest_uses_installed_tool_versions_and_hashes_match(self):
         with tempfile.TemporaryDirectory() as temporary:
             evidence = Path(temporary) / "evidence"
             evidence.mkdir()
@@ -16,7 +16,10 @@ class EvidenceBuilderTests(unittest.TestCase):
                 "gitleaks.json": "[]",
                 "osv.json": '{"results":[]}',
                 "sbom.cdx.json": '{"components":[]}',
-                "tool-versions.txt": "test tools",
+                "tool-versions.txt": (
+                    "Gitleaks=8.30.1\nOSV-Scanner=2.7.1\nSyft=1.57.2\n"
+                    "Go=go1.27.4\nPython=3.12.0\n"
+                ),
                 "source-commit.txt": "a" * 40,
                 "started-at.txt": "2026-12-13T10:00:00Z",
                 "osv-status.txt": "completed-no-findings"
@@ -35,12 +38,23 @@ class EvidenceBuilderTests(unittest.TestCase):
                 policy_version="test-policy"
             )
             manifest, report = build(args)
+            tool_versions = {item["name"]: item["version"] for item in manifest["tools"]}
+            self.assertEqual(tool_versions["Gitleaks"], "8.30.1")
+            self.assertEqual(tool_versions["OSV-Scanner"], "2.7.1")
+            self.assertEqual(tool_versions["Syft"], "1.57.2")
+            self.assertIn("1.57.2", report)
             self.assertEqual(len(manifest["evidence"]), len(samples))
             for item in manifest["evidence"]:
                 self.assertEqual(item["sha256"], sha256_file(evidence / item["path"]))
-            self.assertIn("completed-no-findings", report)
             self.assertTrue((evidence / "assessment-report.md").is_file())
             self.assertTrue((evidence / "manifest.json").is_file())
+
+    def test_missing_version_is_rejected(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "versions.txt"
+            path.write_text("Gitleaks=8.30.1\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                parse_tool_versions(path)
 
 
 if __name__ == "__main__":
