@@ -15,7 +15,7 @@
 - The target repository is checked out into a separate path.
 - No target build, test, install, or application command is executed.
 - The workflow uses read-only repository permissions and does not persist checkout credentials.
-- Tool versions are pinned in the workflow.
+- Tool versions are pinned in the workflow; Linux x86-64 release assets are checked against each project’s published SHA-256 checksum file before installation. The workflow does not compile scanner tools from source.
 - Evidence is uploaded as a seven-day Actions artifact for this prototype.
 
 ## Interpretation
