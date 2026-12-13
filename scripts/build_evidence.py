@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from scripts.package_reconciliation import write_reconciliation
 from scripts.vulnerability_normalization import write_findings
+from scripts.finding_triage import write_initial_ledger
 
 
 def sha256_file(path: Path) -> str:
@@ -115,9 +116,11 @@ def build(args) -> tuple[dict, str]:
     # Generate reconciliation outputs from raw scanner evidence before hashing.
     write_reconciliation(evidence_dir)
     vulnerability_result = write_findings(evidence_dir)
+    triage_ledger = write_initial_ledger(evidence_dir, vulnerability_result)
     required = raw_required + (
         "package-reconciliation.json", "package-reconciliation.md",
-        "vulnerability-findings.json", "vulnerability-report.md"
+        "vulnerability-findings.json", "vulnerability-report.md",
+        "finding-triage.json", "finding-triage.md"
     )
 
     versions = parse_tool_versions(evidence_dir / "tool-versions.txt")
@@ -234,6 +237,12 @@ def build(args) -> tuple[dict, str]:
 {chr(10).join(f"| {ecosystem} | {count} | {source_ecosystems.get(ecosystem, 0)} | {sbom_scan_ecosystems.get(ecosystem, 0)} |" for ecosystem, count in sbom_ecosystems.items())}
 
 These are extraction counts, not a claim that the inventories should match exactly. Syft and OSV may model components, dependency graphs, and package identities differently. OSV package counts are meaningful here because `--all-packages` requests non-vulnerable packages as well as vulnerable ones. Vulnerability groups remain separate from package counts. Findings require triage and applicability review. A status of completed-no-supported-packages-detected must not be interpreted as a clean dependency scan.
+
+## Finding triage queue
+
+- Initial findings awaiting review: {triage_ledger["summary"]["needs_review"]}
+- The generated ledger records scanner observations only; applicability remains unknown until a reviewer records an evidence-backed decision.
+- See finding-triage.md and finding-triage.json in the assessment artifact.
 
 ## Package inventory reconciliation
 
