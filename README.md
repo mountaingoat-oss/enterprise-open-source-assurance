@@ -29,7 +29,7 @@ The first profile targets Apache NiFi as an external source repository. The asse
 - **Gitleaks:** secret detection across the selected Git history, with report redaction enabled.
 - **OSV-Scanner:** dependency vulnerability matching against OSV data for supported manifests and lockfiles.
 - **Syft:** CycloneDX JSON SBOM generation from the checked-out source tree.
-- **Evidence builder:** immutable source identity, tool versions, timestamps, SHA-256 digests, schema validation, and a Markdown summary.
+- **Evidence builder:** immutable source identity, actual installed tool versions, timestamps, SHA-256 digests, schema validation, and a Markdown summary.
 
 The workflow does not run NiFi build scripts, tests, package-manager install hooks, or application code. It does not modify the target repository.
 
@@ -42,6 +42,12 @@ The workflow does not run NiFi build scripts, tests, package-manager install hoo
 5. Download the `nifi-assessment-<run-id>` artifact after completion.
 
 The workflow uses GitHub-hosted runners for this prototype and retains evidence artifacts for seven days. Do not use it for private or customer source until the authentication, isolation, retention, and data-handling model has been reviewed.
+
+## Scanner version management
+
+The workflow uses exact, pinned stable versions rather than floating latest tags. Current pins are Gitleaks 8.30.1, OSV-Scanner 2.7.1, and Syft 1.57.2. The Go build toolchain is pinned to 1.27.4. The evidence manifest records the versions reported by the installed executables, not just the intended pins.
+
+Tool upgrades should be reviewed deliberately, regression-tested, and validated with a full assessment before being treated as production-approved.
 
 ## How to interpret results
 
