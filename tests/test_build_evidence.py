@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from scripts.build_evidence import build, parse_tool_versions, sha256_file
+from scripts.build_evidence import (\n    build, count_osv_ecosystems, count_osv_packages,\n    count_sbom_ecosystems, parse_tool_versions, sha256_file\n)
 
 
 class EvidenceBuilderTests(unittest.TestCase):
@@ -15,6 +15,7 @@ class EvidenceBuilderTests(unittest.TestCase):
             samples = {
                 "gitleaks.json": "[]",
                 "osv.json": '{"results":[]}',
+                "osv-sbom.json": '{"results":[]}',
                 "sbom.cdx.json": '{"components":[]}',
                 "tool-versions.txt": (
                     "Gitleaks=8.30.1\nOSV-Scanner=2.7.1\nSyft=1.57.2\n"
@@ -22,7 +23,8 @@ class EvidenceBuilderTests(unittest.TestCase):
                 ),
                 "source-commit.txt": "a" * 40,
                 "started-at.txt": "2026-12-13T10:00:00Z",
-                "osv-status.txt": "completed-no-findings"
+                "osv-status.txt": "completed-no-findings",
+                "osv-sbom-status.txt": "completed-no-findings"
             }
             for name, content in samples.items():
                 (evidence / name).write_text(content, encoding="utf-8")
@@ -48,6 +50,31 @@ class EvidenceBuilderTests(unittest.TestCase):
                 self.assertEqual(item["sha256"], sha256_file(evidence / item["path"]))
             self.assertTrue((evidence / "assessment-report.md").is_file())
             self.assertTrue((evidence / "manifest.json").is_file())
+
+    def test_package_inventory_counts_and_normalizes_ecosystems(self):
+        sbom = {
+            "components": [
+                {"purl": "pkg:maven/org.example/library@1.0"},
+                {"purl": "pkg:npm/example@2.0"},
+                {"purl": "pkg:pypi/example@3.0"}
+            ]
+        }
+        osv = {
+            "results": [
+                {"packages": [
+                    {"package": {"ecosystem": "Maven"}},
+                    {"package": {"ecosystem": "npm"}},
+                    {"package": {"ecosystem": "PyPI"}}
+                ]}
+            ]
+        }
+        self.assertEqual(count_sbom_ecosystems(sbom), {
+            "maven": 1, "npm": 1, "pypi": 1
+        })
+        self.assertEqual(count_osv_ecosystems(osv), {
+            "maven": 1, "npm": 1, "pypi": 1
+        })
+        self.assertEqual(count_osv_packages(osv), 3)
 
     def test_missing_version_is_rejected(self):
         with tempfile.TemporaryDirectory() as temporary:
