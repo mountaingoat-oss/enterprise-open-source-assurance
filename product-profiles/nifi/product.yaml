@@ -4,11 +4,11 @@ profile:
   display_name: "Apache NiFi"
   project_url: "https://nifi.apache.org/"
   source_repository: "https://github.com/apache/nifi"
-  assessment_status: "scaffold"
+  assessment_status: "prototype"
   description: >-
     Initial assurance profile for an Apache NiFi source release or customer-selected
     source revision. This profile defines assessment scope; it does not assert that
-    any release has been scanned or approved.
+    any release has been approved.
 
 target:
   selection:
@@ -26,32 +26,32 @@ target:
     - "For container assessment, record the immutable image digest; a mutable tag is insufficient."
 
 checks:
+  secrets:
+    status: "implemented-prototype"
+    tool: "Gitleaks 8.24.2"
+    intent: "Detect secrets in the selected Git history; report redaction is enabled."
+  dependency_security:
+    status: "implemented-prototype"
+    tool: "OSV-Scanner 2.2.4"
+    intent: "Match supported dependency manifests and lockfiles against OSV advisories."
+    interpretation: "A match requires applicability triage; no supported packages is a coverage gap."
+  sbom:
+    status: "implemented-prototype"
+    tool: "Syft 1.54.0"
+    format: "CycloneDX JSON"
+    intent: "Generate a machine-readable component inventory from the source tree."
   source_security:
     status: "planned"
-    intent: "Identify code-level security weaknesses in the selected source revision."
-    examples:
-      - "server-side request forgery (SSRF)"
-      - "path traversal"
-      - "unsafe deserialisation"
-      - "injection and unsafe process execution"
-  dependency_security:
-    status: "planned"
-    intent: "Generate dependency inventory and identify known advisories."
+    intent: "Identify code-level security weaknesses such as SSRF and path traversal."
   licence_compliance:
     status: "planned"
-    intent: "Inventory direct and transitive component licences for policy review."
-  secrets:
-    status: "planned"
-    intent: "Detect credentials or sensitive tokens accidentally committed to source."
-  sbom:
-    status: "planned"
-    intent: "Generate a machine-readable component inventory."
+    intent: "Inventory direct and transitive component licences for enterprise policy review."
   container:
     status: "planned"
     intent: "Assess a selected immutable NiFi image digest when image scope is supplied."
   build_and_test:
-    status: "planned"
-    intent: "Record build and test evidence when a reproducible build environment is available."
+    status: "not-in-scope"
+    intent: "The prototype deliberately does not execute target build scripts or application code."
   operational_readiness:
     status: "planned"
     intent: "Review supported configuration, upgrade, observability, resilience, and maintenance concerns."
@@ -70,27 +70,7 @@ interpretation:
     - "Record rationale and evidence for not-applicable decisions."
     - "Record remediation separately from successful retesting."
     - "Document unassessed areas and scanner limitations."
-    - "Do not claim CVE-free or secure based solely on automated scan output."
-
-initial_tool_candidates:
-  - name: "Gitleaks"
-    purpose: "Secret detection"
-    status: "candidate"
-  - name: "OSV-Scanner"
-    purpose: "Known dependency vulnerability analysis"
-    status: "candidate"
-  - name: "Syft"
-    purpose: "SBOM generation"
-    status: "candidate"
-  - name: "Trivy"
-    purpose: "Container and filesystem assessment"
-    status: "candidate"
-  - name: "Semgrep"
-    purpose: "Static analysis"
-    status: "candidate"
-  - name: "ORT or ScanCode Toolkit"
-    purpose: "Licence analysis"
-    status: "candidate"
+    - "Do not claim CVE-free or secure status based solely on automated scan output."
 
 output_contract:
   manifest_schema: "../../evidence/schemas/manifest.schema.json"
@@ -98,6 +78,7 @@ output_contract:
   source_code_transfer: "disabled-by-default"
 
 limitations:
-  - "This is a scope definition, not a completed assessment."
-  - "Tool selection, versions, configuration, severity thresholds, and policy mappings are not yet validated."
+  - "This profile and workflow are a prototype, not a completed enterprise assurance assessment."
+  - "Scanner coverage depends on supported manifests, lockfiles, advisory sources, and tool versions."
   - "Runtime testing requires a separately approved target and explicit test scope."
+  - "The initial workflow uses GitHub-hosted runners and seven-day artifact retention."
