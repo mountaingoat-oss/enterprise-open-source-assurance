@@ -20,9 +20,9 @@
         "custom.regex"
       ],
       "matchPackageNames": [
-        "github.com/zricethezav/gitleaks/v8",
-        "github.com/google/osv-scanner/v2/cmd/osv-scanner",
-        "github.com/anchore/syft/cmd/syft"
+        "gitleaks/gitleaks",
+        "google/osv-scanner",
+        "anchore/syft"
       ],
       "groupName": "NiFi assessment scanner toolchain",
       "automerge": false,
@@ -37,9 +37,9 @@
         "/^\\.github/workflows/nifi-assessment\\.yml$/"
       ],
       "matchStrings": [
-        "go install (?<depName>github\\.com/[^\\s@]+)@(?<currentValue>v\\d+\\.\\d+\\.\\d+)"
+        "https://github\\.com/(?<depName>gitleaks/gitleaks|google/osv-scanner|anchore/syft)/releases/download/(?<currentValue>v\\d+\\.\\d+\\.\\d+)/"
       ],
-      "datasourceTemplate": "go"
+      "datasourceTemplate": "github-releases"
     }
   ]
 }
