@@ -30,6 +30,20 @@ def load_json(path: Path):
         return {}
 
 
+def parse_tool_versions(path: Path) -> dict[str, str]:
+    versions = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if "=" not in line:
+            continue
+        name, version = line.split("=", 1)
+        versions[name.strip()] = version.strip()
+    required = ("Gitleaks", "OSV-Scanner", "Syft", "Go", "Python")
+    missing = [name for name in required if not versions.get(name)]
+    if missing:
+        raise ValueError(f"Tool version evidence is missing: {', '.join(missing)}")
+    return versions
+
+
 def count_gitleaks_findings(data) -> int:
     return len(data) if isinstance(data, list) else 0
 
@@ -60,6 +74,7 @@ def build(args) -> tuple[dict, str]:
         if not (evidence_dir / name).is_file():
             raise FileNotFoundError(f"Required evidence file is missing: {name}")
 
+    versions = parse_tool_versions(evidence_dir / "tool-versions.txt")
     started_text = (evidence_dir / "started-at.txt").read_text(encoding="utf-8").strip()
     try:
         started_at = datetime.fromisoformat(started_text.replace("Z", "+00:00"))
@@ -93,10 +108,8 @@ def build(args) -> tuple[dict, str]:
             "policy_digest": None
         },
         "tools": [
-            {"name": "Gitleaks", "version": "8.24.2", "configuration_digest": None},
-            {"name": "OSV-Scanner", "version": "2.2.4", "configuration_digest": None},
-            {"name": "Syft", "version": "1.54.0", "configuration_digest": None},
-            {"name": "Python", "version": platform.python_version(), "configuration_digest": None}
+            {"name": name, "version": version, "configuration_digest": None}
+            for name, version in versions.items()
         ],
         "evidence": [],
         "signature": None,
@@ -137,12 +150,18 @@ def build(args) -> tuple[dict, str]:
 
 ## Assessment identity
 
-- Assessment ID: `{args.assessment_id}`
-- Repository: `{args.repository}`
-- Requested ref: `{args.requested_ref}`
-- Resolved commit: `{args.commit}`
-- Policy: `{args.policy_version}`
+- Assessment ID: {args.assessment_id}
+- Repository: {args.repository}
+- Requested ref: {args.requested_ref}
+- Resolved commit: {args.commit}
+- Policy: {args.policy_version}
 - Execution: [GitHub Actions run]({args.run_url})
+
+## Toolchain
+
+| Tool | Installed version |
+|---|---|
+{chr(10).join(f"| {name} | {version} |" for name, version in versions.items())}
 
 ## Automated observations
 
@@ -150,16 +169,16 @@ def build(args) -> tuple[dict, str]:
 |---|---:|
 | Gitleaks secret findings | {count_gitleaks_findings(gitleaks)} |
 | OSV vulnerability groups | {count_osv_groups(osv)} |
-| OSV scan status | `{osv_status}` |
+| OSV scan status | {osv_status} |
 | SBOM components | {count_sbom_components(sbom)} |
 
-These are raw tool-output counts, not confirmed vulnerabilities, exploitable issues, or policy violations. Findings require triage and applicability review. An OSV status of `completed-no-supported-packages-detected` means this run did not produce a dependency match set; it must not be interpreted as a clean dependency scan.
+These are raw tool-output counts, not confirmed vulnerabilities, exploitable issues, or policy violations. Findings require triage and applicability review. An OSV status of completed-no-supported-packages-detected means this run did not produce a dependency match set; it must not be interpreted as a clean dependency scan.
 
 ## Evidence
 
-{chr(10).join(f"- `{name}`" for name in required)}
-- `manifest.json`
-- `assessment-report.md`
+{chr(10).join(f"- {name}" for name in required)}
+- manifest.json
+- assessment-report.md
 
 The manifest contains SHA-256 digests for the raw evidence files. Hashes support integrity checking; they do not prove scanner correctness or assessment completeness.
 
