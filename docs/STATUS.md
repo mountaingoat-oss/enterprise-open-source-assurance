@@ -1,7 +1,7 @@
 # Project Status
 
 **As of:** 2026-12-13  
-**Milestone:** First NiFi assessment completed; upgraded scanner toolchain committed and awaiting CI and end-to-end validation.
+**Milestone:** First NiFi assessment completed; moving scanner installation from source compilation to checksum-verified release binaries.
 
 ## Implemented
 
@@ -22,9 +22,9 @@ Current candidate versions:
 - Gitleaks 8.30.1
 - OSV-Scanner 2.7.1
 - Syft 1.57.2
-- Go 1.27.4 build toolchain
+- GitHub-hosted Ubuntu Linux x86-64 release binaries
 
-These versions are pinned in the workflow. The evidence builder reads actual installed versions from tool output rather than hard-coding them. CI and a full NiFi run must confirm installation, CLI compatibility, scan completion, and recorded versions before the upgrade is considered validated.
+These versions are pinned in the workflow. The workflow downloads release assets and verifies them against the projects’ published checksum files before installing. The evidence builder records actual installed versions. This reduces repeated Go compilation but does not independently authenticate the checksum files; stronger provenance verification remains future work.
 
 ## Not yet verified
 
@@ -37,7 +37,7 @@ These versions are pinned in the workflow. The evidence builder reads actual ins
 
 ## Next engineering increments
 
-1. Confirm framework CI passes with the upgraded toolchain changes.
+1. Confirm framework CI passes with checksum-verified binary installation.
 2. Execute the updated workflow against a pinned NiFi release or commit.
 3. Confirm manifest versions match the binaries actually executed.
 4. Compare results with the previous assessment while accounting for changed tool versions and target commit.
