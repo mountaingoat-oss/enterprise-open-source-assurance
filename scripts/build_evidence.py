@@ -172,7 +172,7 @@ def build(args) -> tuple[dict, str]:
         path = evidence_dir / name
         manifest["evidence"].append({
             "path": name,
-            "media_type": "text/plain" if name.endswith(".txt") else "application/json",
+            "media_type": ("text/plain" if name.endswith(".txt") else "text/markdown" if name.endswith(".md") else "application/json"),
             "sha256": sha256_file(path),
             "description": f"Assessment evidence: {name}"
         })
