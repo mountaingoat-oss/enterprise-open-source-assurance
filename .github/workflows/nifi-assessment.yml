@@ -88,31 +88,66 @@ jobs:
             echo "- Resolved commit: $COMMIT"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Set up Go toolchain
-        uses: actions/setup-go@0a12ed9d6a96ab950c8f026ed9f722fe0da7ef32 # v5.4.0
-        with:
-          go-version: "1.27.4"
-          cache: false
-
       - name: Install pinned assessment tools
         shell: bash
+        env:
+          GITLEAKS_VERSION: "8.30.1"
+          OSV_SCANNER_VERSION: "2.7.1"
+          SYFT_VERSION: "1.57.2"
         run: |
           set -euo pipefail
-          go install github.com/zricethezav/gitleaks/v8@v8.30.1
-          go install github.com/google/osv-scanner/v2/cmd/osv-scanner@v2.7.1
-          go install github.com/anchore/syft/cmd/syft@v1.57.2
-          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
-          GITLEAKS_VERSION="$(gitleaks version 2>&1 | grep -Eo 'v?[0-9]+\.[0-9]+\.[0-9]+' | head -n1)"
-          OSV_VERSION="$(osv-scanner --version 2>&1 | grep -Eo 'v?[0-9]+\.[0-9]+\.[0-9]+' | head -n1)"
-          SYFT_VERSION="$(syft version 2>&1 | sed -n 's/^Version:[[:space:]]*//p' | head -n1)"
-          test -n "$GITLEAKS_VERSION"
-          test -n "$OSV_VERSION"
-          test -n "$SYFT_VERSION"
+          INSTALL_DIR="$RUNNER_TEMP/eosa-tools"
+          DOWNLOAD_DIR="$RUNNER_TEMP/eosa-downloads"
+          mkdir -p "$INSTALL_DIR" "$DOWNLOAD_DIR"
+
+          verify_release_asset() {
+            local asset_url="$1"
+            local checksum_url="$2"
+            local asset_name="$3"
+            local checksum_name="$4"
+            curl --fail --location --silent --show-error "$asset_url" --output "$DOWNLOAD_DIR/$asset_name"
+            curl --fail --location --silent --show-error "$checksum_url" --output "$DOWNLOAD_DIR/$checksum_name"
+            awk -v name="$asset_name" '$2 == name || $2 == "*" name { print; found=1 } END { if (!found) exit 1 }' \
+              "$DOWNLOAD_DIR/$checksum_name" > "$DOWNLOAD_DIR/asset.sha256"
+            (cd "$DOWNLOAD_DIR" && sha256sum --check --strict asset.sha256)
+          }
+
+          GITLEAKS_ASSET="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          verify_release_asset \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${GITLEAKS_ASSET}" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_checksums.txt" \
+            "$GITLEAKS_ASSET" "gitleaks-checksums.txt"
+          tar -xzf "$DOWNLOAD_DIR/$GITLEAKS_ASSET" -C "$INSTALL_DIR" gitleaks
+
+          OSV_ASSET="osv-scanner_linux_amd64"
+          verify_release_asset \
+            "https://github.com/google/osv-scanner/releases/download/v${OSV_SCANNER_VERSION}/${OSV_ASSET}" \
+            "https://github.com/google/osv-scanner/releases/download/v${OSV_SCANNER_VERSION}/osv-scanner_SHA256SUMS" \
+            "$OSV_ASSET" "osv-scanner-checksums.txt"
+          install -m 0755 "$DOWNLOAD_DIR/$OSV_ASSET" "$INSTALL_DIR/osv-scanner"
+
+          SYFT_ASSET="syft_${SYFT_VERSION}_linux_amd64.tar.gz"
+          verify_release_asset \
+            "https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}/${SYFT_ASSET}" \
+            "https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}/syft_${SYFT_VERSION}_checksums.txt" \
+            "$SYFT_ASSET" "syft-checksums.txt"
+          tar -xzf "$DOWNLOAD_DIR/$SYFT_ASSET" -C "$INSTALL_DIR" syft
+
+          install -m 0755 "$INSTALL_DIR/gitleaks" "$INSTALL_DIR/gitleaks"
+          install -m 0755 "$INSTALL_DIR/syft" "$INSTALL_DIR/syft"
+          echo "$INSTALL_DIR" >> "$GITHUB_PATH"
+
+          GITLEAKS_ACTUAL="$(gitleaks version 2>&1 | grep -Eo 'v?[0-9]+\.[0-9]+\.[0-9]+' | head -n1)"
+          OSV_ACTUAL="$(osv-scanner --version 2>&1 | grep -Eo 'v?[0-9]+\.[0-9]+\.[0-9]+' | head -n1)"
+          SYFT_ACTUAL="$(syft version 2>&1 | sed -n 's/^Version:[[:space:]]*//p' | head -n1)"
+          test "${GITLEAKS_ACTUAL#v}" = "$GITLEAKS_VERSION"
+          test "${OSV_ACTUAL#v}" = "$OSV_SCANNER_VERSION"
+          test "${SYFT_ACTUAL#v}" = "$SYFT_VERSION"
+
           {
-            echo "Gitleaks=$GITLEAKS_VERSION"
-            echo "OSV-Scanner=$OSV_VERSION"
-            echo "Syft=$SYFT_VERSION"
-            echo "Go=$(go version | awk '{print $3}')"
+            echo "Gitleaks=$GITLEAKS_ACTUAL"
+            echo "OSV-Scanner=$OSV_ACTUAL"
+            echo "Syft=$SYFT_ACTUAL"
             echo "Python=$(python --version 2>&1 | awk '{print $2}')"
           } > "$EVIDENCE_DIR/tool-versions.txt"
 
