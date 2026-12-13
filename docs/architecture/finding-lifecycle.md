@@ -19,7 +19,7 @@ The state machine deliberately separates applicability from remediation. An exce
 
 ## Allowed transitions
 
-- `needs_review` → `applicable`, `not_applicable`, `accepted_exception`
+- `needs_review` → `applicable` or `not_applicable`\n- `applicable` → `remediated` or `accepted_exception`
 - `not_applicable` → `needs_review` when new evidence requires reassessment
 - `applicable` → `remediated` or `accepted_exception`
 - `remediated` → `retested` or back to `applicable` if retest fails
