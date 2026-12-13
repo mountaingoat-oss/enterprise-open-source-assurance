@@ -133,8 +133,7 @@ jobs:
             "$SYFT_ASSET" "syft-checksums.txt"
           tar -xzf "$DOWNLOAD_DIR/$SYFT_ASSET" -C "$INSTALL_DIR" syft
 
-          install -m 0755 "$INSTALL_DIR/gitleaks" "$INSTALL_DIR/gitleaks"
-          install -m 0755 "$INSTALL_DIR/syft" "$INSTALL_DIR/syft"
+          chmod 0755 "$INSTALL_DIR/gitleaks" "$INSTALL_DIR/syft"
           echo "$INSTALL_DIR" >> "$GITHUB_PATH"
 
           GITLEAKS_ACTUAL="$(gitleaks version 2>&1 | grep -Eo 'v?[0-9]+\.[0-9]+\.[0-9]+' | head -n1)"
