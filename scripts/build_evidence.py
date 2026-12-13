@@ -37,7 +37,7 @@ def parse_tool_versions(path: Path) -> dict[str, str]:
             continue
         name, version = line.split("=", 1)
         versions[name.strip()] = version.strip()
-    required = ("Gitleaks", "OSV-Scanner", "Syft", "Go", "Python")
+    required = ("Gitleaks", "OSV-Scanner", "Syft", "Python")
     missing = [name for name in required if not versions.get(name)]
     if missing:
         raise ValueError(f"Tool version evidence is missing: {', '.join(missing)}")
