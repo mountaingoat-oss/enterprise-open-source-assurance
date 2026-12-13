@@ -15,6 +15,7 @@ class EvidenceBuilderTests(unittest.TestCase):
             samples = {
                 "gitleaks.json": "[]",
                 "osv.json": '{"results":[]}',
+                "osv-sbom.json": '{"results":[]}',
                 "sbom.cdx.json": '{"components":[]}',
                 "tool-versions.txt": (
                     "Gitleaks=8.30.1\nOSV-Scanner=2.7.1\nSyft=1.57.2\n"
@@ -22,7 +23,8 @@ class EvidenceBuilderTests(unittest.TestCase):
                 ),
                 "source-commit.txt": "a" * 40,
                 "started-at.txt": "2026-12-13T10:00:00Z",
-                "osv-status.txt": "completed-no-findings"
+                "osv-status.txt": "completed-no-findings",
+                "osv-sbom-status.txt": "completed-no-findings"
             }
             for name, content in samples.items():
                 (evidence / name).write_text(content, encoding="utf-8")
