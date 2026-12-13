@@ -1,0 +1,103 @@
+schema_version: "0.1"
+profile:
+  id: "apache-nifi"
+  display_name: "Apache NiFi"
+  project_url: "https://nifi.apache.org/"
+  source_repository: "https://github.com/apache/nifi"
+  assessment_status: "scaffold"
+  description: >-
+    Initial assurance profile for an Apache NiFi source release or customer-selected
+    source revision. This profile defines assessment scope; it does not assert that
+    any release has been scanned or approved.
+
+target:
+  selection:
+    required:
+      - source_repository
+      - source_ref
+    optional:
+      - source_commit
+      - release_version
+      - container_image
+      - container_digest
+  identity_rules:
+    - "Resolve the selected ref to an immutable commit before assessment."
+    - "Record the commit SHA and the requested ref."
+    - "For container assessment, record the immutable image digest; a mutable tag is insufficient."
+
+checks:
+  source_security:
+    status: "planned"
+    intent: "Identify code-level security weaknesses in the selected source revision."
+    examples:
+      - "server-side request forgery (SSRF)"
+      - "path traversal"
+      - "unsafe deserialisation"
+      - "injection and unsafe process execution"
+  dependency_security:
+    status: "planned"
+    intent: "Generate dependency inventory and identify known advisories."
+  licence_compliance:
+    status: "planned"
+    intent: "Inventory direct and transitive component licences for policy review."
+  secrets:
+    status: "planned"
+    intent: "Detect credentials or sensitive tokens accidentally committed to source."
+  sbom:
+    status: "planned"
+    intent: "Generate a machine-readable component inventory."
+  container:
+    status: "planned"
+    intent: "Assess a selected immutable NiFi image digest when image scope is supplied."
+  build_and_test:
+    status: "planned"
+    intent: "Record build and test evidence when a reproducible build environment is available."
+  operational_readiness:
+    status: "planned"
+    intent: "Review supported configuration, upgrade, observability, resilience, and maintenance concerns."
+
+interpretation:
+  finding_states:
+    - "detected"
+    - "triaged"
+    - "applicable"
+    - "not_applicable"
+    - "remediated"
+    - "retested"
+    - "accepted_exception"
+  requirements:
+    - "Do not label a detected advisory as exploitable without applicability analysis."
+    - "Record rationale and evidence for not-applicable decisions."
+    - "Record remediation separately from successful retesting."
+    - "Document unassessed areas and scanner limitations."
+    - "Do not claim CVE-free or secure based solely on automated scan output."
+
+initial_tool_candidates:
+  - name: "Gitleaks"
+    purpose: "Secret detection"
+    status: "candidate"
+  - name: "OSV-Scanner"
+    purpose: "Known dependency vulnerability analysis"
+    status: "candidate"
+  - name: "Syft"
+    purpose: "SBOM generation"
+    status: "candidate"
+  - name: "Trivy"
+    purpose: "Container and filesystem assessment"
+    status: "candidate"
+  - name: "Semgrep"
+    purpose: "Static analysis"
+    status: "candidate"
+  - name: "ORT or ScanCode Toolkit"
+    purpose: "Licence analysis"
+    status: "candidate"
+
+output_contract:
+  manifest_schema: "../../evidence/schemas/manifest.schema.json"
+  evidence_location: "customer-controlled"
+  source_code_transfer: "disabled-by-default"
+
+limitations:
+  - "This is a scope definition, not a completed assessment."
+  - "Tool selection, versions, configuration, severity thresholds, and policy mappings are not yet validated."
+  - "Runtime testing requires a separately approved target and explicit test scope."
