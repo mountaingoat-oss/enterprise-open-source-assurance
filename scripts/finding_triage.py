@@ -15,7 +15,7 @@ STATES = {
     "remediated", "retested", "accepted_exception"
 }
 TRANSITIONS = {
-    "needs_review": {"applicable", "not_applicable", "accepted_exception"},
+    "needs_review": {"applicable", "not_applicable"},
     "applicable": {"remediated", "accepted_exception"},
     "not_applicable": {"needs_review"},
     "remediated": {"retested", "applicable"},
