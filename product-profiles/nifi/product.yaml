@@ -28,16 +28,16 @@ target:
 checks:
   secrets:
     status: "implemented-prototype"
-    tool: "Gitleaks 8.24.2"
+    tool: "Gitleaks 8.30.1"
     intent: "Detect secrets in the selected Git history; report redaction is enabled."
   dependency_security:
     status: "implemented-prototype"
-    tool: "OSV-Scanner 2.2.4"
+    tool: "OSV-Scanner 2.7.1"
     intent: "Match supported dependency manifests and lockfiles against OSV advisories."
     interpretation: "A match requires applicability triage; no supported packages is a coverage gap."
   sbom:
     status: "implemented-prototype"
-    tool: "Syft 1.54.0"
+    tool: "Syft 1.57.2"
     format: "CycloneDX JSON"
     intent: "Generate a machine-readable component inventory from the source tree."
   source_security:

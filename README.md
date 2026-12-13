@@ -29,6 +29,8 @@ The first profile targets Apache NiFi as an external source repository. The asse
 - **Gitleaks:** secret detection across the selected Git history, with report redaction enabled.
 - **OSV-Scanner:** dependency vulnerability matching against OSV data for supported manifests and lockfiles.
 - **Syft:** CycloneDX JSON SBOM generation from the checked-out source tree.
+- **Package reconciliation:** diagnostic comparison of package identifiers from Syft and both OSV scan paths.
+- **Vulnerability normalisation:** deduplicated package/advisory observations across the two OSV scan paths, retaining scanner provenance and available advisory metadata.
 - **Evidence builder:** immutable source identity, actual installed tool versions, timestamps, SHA-256 digests, schema validation, and a Markdown summary.
 
 The workflow does not run NiFi build scripts, tests, package-manager install hooks, or application code. It does not modify the target repository.
@@ -39,7 +41,7 @@ The workflow does not run NiFi build scripts, tests, package-manager install hoo
 2. Select **Run workflow**.
 3. Enter a public GitHub repository as `owner/name` (default: `apache/nifi`).
 4. Enter a branch, tag, or commit (default: `main`).
-5. Download the `nifi-assessment-<run-id>` artifact after completion.
+5. Download the `nifi-assessment-<run-id>` artifact after completion. It contains the raw scanner outputs, CycloneDX SBOM, package reconciliation reports, normalised vulnerability findings, manifest, and Markdown assessment reports.
 
 The workflow uses GitHub-hosted runners for this prototype and retains evidence artifacts for seven days. Do not use it for private or customer source until the authentication, isolation, retention, and data-handling model has been reviewed.
 
@@ -51,7 +53,7 @@ Tool upgrades should be reviewed deliberately, regression-tested, and validated 
 
 ## How to interpret results
 
-Scanner counts are raw observations, not confirmed vulnerabilities or policy violations. OSV matches require applicability and reachability triage. Gitleaks matches require secret validation and appropriate handling. A generated SBOM is an inventory, not a security verdict.
+Scanner counts are raw observations, not confirmed vulnerabilities or policy violations. Normalised OSV findings are deduplicated package/advisory observations across two scan paths; they are not necessarily confirmed applicable or exploitable vulnerabilities. OSV matches require applicability and reachability triage. Gitleaks matches require secret validation and appropriate handling. Package reconciliation is diagnostic: exact PURL differences do not prove missing coverage. A generated SBOM is an inventory, not a security verdict.
 
 An OSV result indicating that no supported packages were detected is a coverage gap, not a clean dependency scan. A successful scan does not prove that the product is secure or CVE-free.
 
