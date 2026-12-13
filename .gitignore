@@ -1,0 +1,16 @@
+# Local assessment output; customer evidence must not be committed by default
+assessment-output/
+evidence-output/
+reports/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# IDE and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
