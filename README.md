@@ -115,3 +115,8 @@ Do not submit production credentials, proprietary source code, customer artefact
 ## Licence
 
 No licence has been selected yet. Until a licence is added, do not assume that this repository grants permission to reuse, modify, or redistribute its contents.
+
+
+## Web dashboard (private prototype)
+
+The dashboard supports local SQLite development and a private Render + Neon deployment with Google OIDC email allowlisting. See [Render + Neon deployment instructions](docs/deployment/render-neon.md) and [Dashboard architecture](docs/architecture/dashboard-v1.md). Do not use this single-tenant prototype for confidential customer findings until security review, role separation, backup/restore validation and operational controls are complete.

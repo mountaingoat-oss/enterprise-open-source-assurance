@@ -1,56 +1,69 @@
-# EOSA Dashboard v0.1
+# EOSA Dashboard v0.2
 
-## Purpose
+## Purpose and trust boundary
 
-Provide a browser-based interface for the customer-owned finding register. Assessment execution remains independent: scanners and the evidence builder continue to produce immutable assessment artifacts; an operator imports the resulting `vulnerability-findings.json` into the dashboard.
+The dashboard is a single-tenant web interface for a customer-owned finding register. Assessment execution remains separate: scanners and the evidence builder produce assessment artifacts; an operator imports `vulnerability-findings.json`. The dashboard records human disposition and remediation events.
+
+This release supports local SQLite development and PostgreSQL deployment. The Render + Neon deployment is a private demonstration environment, not a production multi-tenant service.
 
 ## Architecture
 
-- FastAPI application exposes a small JSON API and serves a static browser UI.
-- SQLite stores the complete register document in one row. Mutations use SQLite transactions with `BEGIN IMMEDIATE`, avoiding concurrent lost updates for the single-instance deployment.
-- Existing `scripts/finding_register.py` functions remain the source of truth for finding identity, transition validation, event creation and report rendering.
-- The database lives in `EOSA_DATA_DIR` (default `./data`); mount this directory on persistent storage.
-- The API returns findings and their event histories; the UI never writes the database directly.
+- FastAPI serves the browser UI and JSON API.
+- SQLAlchemy provides a database boundary: SQLite locally, PostgreSQL when `DATABASE_URL` is set.
+- Neon PostgreSQL stores the persistent register in hosted deployments; Render container files are not used for durable state.
+- Existing `scripts/finding_register.py` functions remain authoritative for finding identity, transition validation, event creation and Markdown reporting.
+- PostgreSQL writes lock the single register row within a transaction to avoid concurrent lost updates in the single-tenant service.
+- Google OpenID Connect authenticates users. Access is restricted to verified email addresses in `ALLOWED_EMAILS`. Authenticated email is recorded as reviewer.
+- Same-origin checks protect state-changing browser requests; session cookies are signed, HttpOnly (Starlette default), SameSite=Lax and Secure in hosted mode.
 
 ## Local run
 
-From the repository root:
+For local development only, set `AUTH_DISABLED=true` and bind to loopback:
 
-```bash
-python -m venv .venv
-. .venv/bin/activate
+```powershell
+$env:AUTH_DISABLED="true"
 pip install -r dashboard/requirements.txt
-uvicorn dashboard.app:app --reload
+uvicorn dashboard.app:app --host 127.0.0.1 --port 8000 --reload
 ```
 
-Open `http://127.0.0.1:8000`.
+Open `http://127.0.0.1:8000`. Without `DATABASE_URL`, local SQLite data is stored under `EOSA_DATA_DIR` (default `./data`).
 
-## Container run
+Never set `AUTH_DISABLED=true` on a public deployment.
 
-```bash
-docker build -f dashboard/Dockerfile -t eosa-dashboard .
-docker run --rm -p 8000:8000 -v eosa-data:/data eosa-dashboard
-```
+## Hosted deployment
 
-The volume contains the register database. Back it up using a SQLite-consistent backup procedure; do not treat the container filesystem as durable.
+See [Render + Neon deployment instructions](../deployment/render-neon.md). The repository root contains `render.yaml`; it creates a Render free web service. Create Neon PostgreSQL and Google OAuth credentials separately and configure the prompted secrets.
 
-## First-version capabilities
+Required hosted environment variables:
+- `DATABASE_URL`
+- `SESSION_SECRET`
+- `OIDC_CLIENT_ID`
+- `OIDC_CLIENT_SECRET`
+- `OIDC_REDIRECT_URI`
+- `ALLOWED_EMAILS`
+- `AUTH_DISABLED=false`
 
-- Import an assessment's `vulnerability-findings.json` with assessment ID and source commit.
-- View totals, disposition and remediation summaries.
-- Search and filter persistent findings.
-- Record reviewer disposition and remediation progress with rationale and evidence references.
+The app fails at startup if private-mode authentication settings are missing. `/api/health` is intentionally unauthenticated for provider health checks; application data and write APIs require an authenticated session.
+
+## Capabilities
+
+- Import assessment observations with assessment ID and source commit.
+- View summary counts, searchable findings and status filters.
+- Record disposition decisions with authenticated reviewer identity, rationale and evidence references.
+- Record remediation progress with owner, rationale and evidence references.
 - Inspect observation, decision and remediation history.
 - Export the current register as Markdown.
 
-The import operation preserves prior decisions and remediation events. A finding absent from the latest scan remains in the register and is marked not observed; it is not closed automatically.
+Absence from a later assessment does not automatically close a finding. Disposition and remediation remain separate dimensions.
 
-## Security and production boundary
+## Security limitations
 
-This is a single-tenant local prototype, **not safe to expose to an untrusted network**. Version 0.1 has no authentication, authorisation, CSRF protection, tenant isolation, authenticated reviewer identity, event signing or evidence-reference verification. The reviewer and owner fields are operator-entered claims, not verified identities. Run it only on localhost or a trusted isolated network.
+This release is **not production-ready for confidential customer evidence**:
+- Single tenant and one permission level; all allowlisted accounts can read and modify all records.
+- Google OIDC email allowlisting is not enterprise federation, SCIM, or fine-grained RBAC.
+- No versioned database migration framework or automated legacy JSON-register migration.
+- No cryptographic event signing, independent immutable audit store, rate limiting, or formal security assessment.
+- No automated evidence-reference resolution or validation.
+- Render free services can sleep and are not an availability commitment.
 
-Before enterprise deployment: add OIDC authentication, role-based authorisation, CSRF protection for browser mutations, audit-event integrity controls, PostgreSQL migrations, tenant/project boundaries, secret management, backup/restore testing, TLS termination and security testing. Use one application instance until moving to PostgreSQL and adding coordinated multi-instance deployment.
-
-## Data migration
-
-The application starts with an empty register. Existing JSON registers are not automatically imported in this release. A future migration command should validate the v0.2 register schema, import it transactionally and retain the original file as a backup.
+Before customer production use, implement tenant/project boundaries, role-based access, formal migrations, backup/restore tests, audit integrity controls, rate limiting, operational monitoring, and independent security testing. Do not import confidential customer findings into the demo environment before that review.
