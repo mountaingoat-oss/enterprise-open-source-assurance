@@ -30,7 +30,7 @@ jobs:
       contents: read
     env:
       EVIDENCE_DIR: ${{ runner.temp }}/evidence
-      TARGET_DIR: ${{ runner.temp }}/target
+      TARGET_DIR: ${{ github.workspace }}/target
     steps:
       - name: Validate target inputs
         id: validate
@@ -76,9 +76,10 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$EVIDENCE_DIR"
-          COMMIT="$(git -C target rev-parse HEAD)"
+          date -u +'%Y-%m-%dT%H:%M:%SZ' > "$EVIDENCE_DIR/started-at.txt"
+          COMMIT="$(git -C "$TARGET_DIR" rev-parse HEAD)"
           printf '%s\n' "$COMMIT" > "$EVIDENCE_DIR/source-commit.txt"
-          printf '%s\n' "$COMMIT" >> "$GITHUB_OUTPUT"
+          printf 'commit=%s\n' "$COMMIT" >> "$GITHUB_OUTPUT"
           {
             echo "## Assessment target"
             echo
@@ -122,9 +123,17 @@ jobs:
         continue-on-error: true
         shell: bash
         run: |
-          set -uo pipefail
+          set +e
           osv-scanner scan source --recursive --format json \
             --output-file "$EVIDENCE_DIR/osv.json" "$TARGET_DIR"
+          rc=$?
+          set -e
+          case "$rc" in
+            0) echo "completed-no-findings" > "$EVIDENCE_DIR/osv-status.txt" ;;
+            1) echo "completed-with-findings" > "$EVIDENCE_DIR/osv-status.txt" ;;
+            128) echo "completed-no-supported-packages-detected" > "$EVIDENCE_DIR/osv-status.txt" ;;
+            *) echo "scanner-error-exit-$rc" > "$EVIDENCE_DIR/osv-status.txt"; exit "$rc" ;;
+          esac
 
       - name: Generate CycloneDX SBOM
         id: syft
@@ -144,11 +153,22 @@ jobs:
               printf '{"status":"not-produced","reason":"scanner failed or produced no output"}\n' > "$EVIDENCE_DIR/$file"
             fi
           done
+          if [ ! -s "$EVIDENCE_DIR/osv-status.txt" ]; then
+            echo "scanner-did-not-complete" > "$EVIDENCE_DIR/osv-status.txt"
+          fi
+          if [ ! -s "$EVIDENCE_DIR/tool-versions.txt" ]; then
+            echo "tool-installation-failed" > "$EVIDENCE_DIR/tool-versions.txt"
+          fi
 
       - name: Install evidence validation dependency
         if: always()
         shell: bash
         run: python -m pip install --disable-pip-version-check -r requirements-dev.txt
+
+      - name: Test evidence generator
+        if: always()
+        shell: bash
+        run: python -m unittest discover -s tests -v
 
       - name: Build evidence manifest and report
         if: always()
@@ -159,7 +179,6 @@ jobs:
           SOURCE_COMMIT: ${{ steps.source.outputs.commit }}
           ASSESSMENT_ID: ${{ github.run_id }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          STARTED_AT: ${{ github.event.repository.updated_at }}
         run: |
           set -euo pipefail
           python scripts/build_evidence.py \
@@ -191,7 +210,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-      - name: Fail if any scanner could not complete
+      - name: Fail if a scanner or evidence step could not complete
         if: always()
         shell: bash
         run: |
