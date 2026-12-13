@@ -58,7 +58,7 @@ class EvidenceBuilderTests(unittest.TestCase):
                 "finding-triage.json", "finding-triage.md"
             }
             self.assertEqual(evidence_paths, set(samples) | generated_evidence)
-            self.assertEqual(len(manifest["evidence"]), len(samples) + 4)
+            self.assertEqual(len(manifest["evidence"]), len(samples) + 6)
             for item in manifest["evidence"]:
                 self.assertEqual(item["sha256"], sha256_file(evidence / item["path"]))
             self.assertTrue((evidence / "finding-triage.json").is_file())
