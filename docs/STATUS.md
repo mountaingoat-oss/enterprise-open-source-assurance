@@ -1,42 +1,49 @@
 # Project Status
 
 **As of:** 2026-12-13  
-**Milestone:** Repository foundation
+**Milestone:** First NiFi assessment vertical slice implemented; awaiting CI execution.
 
 ## Implemented
 
 - Product positioning, scope, non-goals, and engineering principles.
 - Customer-controlled execution architecture and trust-zone boundaries.
-- Initial Apache NiFi profile definition.
-- Initial JSON Schema for the assessment evidence manifest.
-- Manual GitHub Actions bootstrap workflow that validates a GitHub repository URL and resolves a selected ref to a commit.
+- Initial Apache NiFi assessment profile.
+- Manual GitHub Actions assessment workflow.
+- Gitleaks secret detection, OSV-Scanner dependency matching, and Syft CycloneDX SBOM generation.
+- Evidence manifest generation with SHA-256 hashes and validation against the committed JSON Schema.
+- Markdown assessment summary and seven-day evidence artifact retention.
+- Unit tests and a pull-request validation workflow.
+
+## Not yet verified
+
+The workflow and tool installation have been committed on a feature branch, but the full GitHub Actions assessment has not yet completed successfully. Toolchain installation, scanner invocation against NiFi, actual output formats, and end-to-end artifact generation remain to be verified by a GitHub Actions run.
 
 ## Not implemented
 
-- Actual scanners or scan orchestration.
-- Licence policy evaluation.
-- Applicability triage and vulnerability finding normalisation.
-- Report generation.
-- Evidence hashing/signing automation.
+- SAST engine and security rule policy.
+- Licence-policy evaluation.
+- Applicability/reachability triage and finding normalisation.
+- Build provenance or reproducible-build verification.
 - Runtime security checks.
+- Evidence signing and customer-controlled long-term storage.
 - Provider control plane, portal, tenant management, or billing.
 - Production-grade threat modelling and independent security review.
 
 ## Next engineering increments
 
-1. Add automated tests for profile/schema validity and workflow input handling.
-2. Select and pin the first scanner set; record versions and configurations.
-3. Implement one end-to-end assessment path: source identity, secret scan, dependency inventory/advisory scan, SBOM, evidence hashes, manifest.
-4. Add a report that distinguishes detected, applicable, remediated, retested, and accepted findings.
-5. Validate the workflow against a deliberately selected NiFi tag or commit in an isolated environment.
-6. Review permissions, runner isolation, outbound network access, retention, and evidence integrity before calling the workflow suitable for customer use.
+1. Run the workflow against a pinned NiFi release tag or commit and debug any toolchain or output-format issues.
+2. Confirm scanner coverage and document unsupported dependency formats.
+3. Add licence inventory and policy evaluation as a separate, reviewable stage.
+4. Add SAST with explicit rules and false-positive handling.
+5. Add finding lifecycle states: detected, triaged, applicable, not applicable, remediated, retested, accepted exception.
+6. Review runner isolation, network egress, evidence retention, and signing before any customer use.
 
-## Acceptance criteria for the first vertical slice
+## Acceptance criteria for this milestone
 
 - Assessment target resolves to an immutable commit.
 - Tool versions and policy version are recorded.
 - Scanner outputs are retained as evidence.
-- Every evidence file has a SHA-256 digest in the manifest.
+- Every raw evidence file is SHA-256 hashed in the manifest.
 - The manifest validates against the committed schema.
-- A concise report identifies scope, results, limitations, and unassessed areas.
-- A clean run is not represented as proof that the software is secure or CVE-free.
+- A concise report identifies scope, results, and limitations.
+- A clean run is not represented as proof that software is secure or CVE-free.

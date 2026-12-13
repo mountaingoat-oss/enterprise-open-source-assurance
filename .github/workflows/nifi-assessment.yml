@@ -1,0 +1,229 @@
+name: NiFi Assurance Assessment
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_repository:
+        description: "GitHub repository in owner/name form"
+        required: true
+        default: "apache/nifi"
+        type: string
+      source_ref:
+        description: "Branch, tag, or commit to assess"
+        required: true
+        default: "main"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nifi-assessment-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  assess:
+    name: Assess selected NiFi source revision
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      EVIDENCE_DIR: ${{ runner.temp }}/evidence
+      TARGET_DIR: ${{ github.workspace }}/target
+    steps:
+      - name: Validate target inputs
+        id: validate
+        shell: bash
+        env:
+          SOURCE_REPOSITORY: ${{ inputs.source_repository }}
+          SOURCE_REF: ${{ inputs.source_ref }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import os
+          import re
+
+          repository = os.environ["SOURCE_REPOSITORY"].strip()
+          ref = os.environ["SOURCE_REF"].strip()
+          if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
+              raise SystemExit("source_repository must be owner/name.")
+          if (not ref or ref.startswith("-") or ".." in ref or "//" in ref
+                  or ref.endswith("/") or not re.fullmatch(r"[A-Za-z0-9._/-]+", ref)):
+              raise SystemExit("source_ref contains unsupported characters or an invalid ref pattern.")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"repository={repository}\n")
+              output.write(f"ref={ref}\n")
+          PY
+
+      - name: Checkout assurance framework
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Checkout assessment target
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ steps.validate.outputs.repository }}
+          ref: ${{ steps.validate.outputs.ref }}
+          path: target
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Record immutable source identity
+        id: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$EVIDENCE_DIR"
+          date -u +'%Y-%m-%dT%H:%M:%SZ' > "$EVIDENCE_DIR/started-at.txt"
+          COMMIT="$(git -C "$TARGET_DIR" rev-parse HEAD)"
+          printf '%s\n' "$COMMIT" > "$EVIDENCE_DIR/source-commit.txt"
+          printf 'commit=%s\n' "$COMMIT" >> "$GITHUB_OUTPUT"
+          {
+            echo "## Assessment target"
+            echo
+            echo "- Repository: ${{ steps.validate.outputs.repository }}"
+            echo "- Requested ref: ${{ steps.validate.outputs.ref }}"
+            echo "- Resolved commit: $COMMIT"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Set up Go toolchain
+        uses: actions/setup-go@0a12ed9d6a96ab950c8f026ed9f722fe0da7ef32 # v5.4.0
+        with:
+          go-version: "1.25.5"
+          cache: false
+
+      - name: Install pinned assessment tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          go install github.com/zricethezav/gitleaks/v8@v8.24.2
+          go install github.com/google/osv-scanner/v2/cmd/osv-scanner@v2.2.4
+          go install github.com/anchore/syft/cmd/syft@v1.54.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          {
+            echo "gitleaks=v8.24.2"
+            echo "osv-scanner=v2.2.4"
+            echo "syft=v1.54.0"
+            go version
+          } > "$EVIDENCE_DIR/tool-versions.txt"
+
+      - name: Scan Git history for exposed secrets
+        id: gitleaks
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -uo pipefail
+          gitleaks git --redact --exit-code 0 --report-format json \
+            --report-path "$EVIDENCE_DIR/gitleaks.json" "$TARGET_DIR"
+
+      - name: Scan dependencies against OSV
+        id: osv
+        continue-on-error: true
+        shell: bash
+        run: |
+          set +e
+          osv-scanner scan source --recursive --format json \
+            --output-file "$EVIDENCE_DIR/osv.json" "$TARGET_DIR"
+          rc=$?
+          set -e
+          case "$rc" in
+            0) echo "completed-no-findings" > "$EVIDENCE_DIR/osv-status.txt" ;;
+            1) echo "completed-with-findings" > "$EVIDENCE_DIR/osv-status.txt" ;;
+            128) echo "completed-no-supported-packages-detected" > "$EVIDENCE_DIR/osv-status.txt" ;;
+            *) echo "scanner-error-exit-$rc" > "$EVIDENCE_DIR/osv-status.txt"; exit "$rc" ;;
+          esac
+
+      - name: Generate CycloneDX SBOM
+        id: syft
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -uo pipefail
+          syft scan "$TARGET_DIR" -o cyclonedx-json="$EVIDENCE_DIR/sbom.cdx.json"
+
+      - name: Ensure scanner outputs exist
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          for file in gitleaks.json osv.json sbom.cdx.json; do
+            if [ ! -s "$EVIDENCE_DIR/$file" ]; then
+              printf '{"status":"not-produced","reason":"scanner failed or produced no output"}\n' > "$EVIDENCE_DIR/$file"
+            fi
+          done
+          if [ ! -s "$EVIDENCE_DIR/osv-status.txt" ]; then
+            echo "scanner-did-not-complete" > "$EVIDENCE_DIR/osv-status.txt"
+          fi
+          if [ ! -s "$EVIDENCE_DIR/tool-versions.txt" ]; then
+            echo "tool-installation-failed" > "$EVIDENCE_DIR/tool-versions.txt"
+          fi
+
+      - name: Install evidence validation dependency
+        id: evidence-deps
+        if: always()
+        shell: bash
+        run: python -m pip install --disable-pip-version-check -r requirements-dev.txt
+
+      - name: Test evidence generator
+        id: evidence-tests
+        if: always()
+        shell: bash
+        run: python -m unittest discover -s tests -v
+
+      - name: Build evidence manifest and report
+        id: evidence-build
+        if: always()
+        shell: bash
+        env:
+          SOURCE_REPOSITORY: ${{ steps.validate.outputs.repository }}
+          SOURCE_REF: ${{ steps.validate.outputs.ref }}
+          SOURCE_COMMIT: ${{ steps.source.outputs.commit }}
+          ASSESSMENT_ID: ${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          python scripts/build_evidence.py \
+            --evidence-dir "$EVIDENCE_DIR" \
+            --schema evidence/schemas/manifest.schema.json \
+            --repository "$SOURCE_REPOSITORY" \
+            --requested-ref "$SOURCE_REF" \
+            --commit "$SOURCE_COMMIT" \
+            --assessment-id "$ASSESSMENT_ID" \
+            --run-url "$RUN_URL" \
+            --policy-version "nifi-profile-0.1"
+
+      - name: Publish assessment summary
+        if: always()
+        shell: bash
+        run: |
+          if [ -f "$EVIDENCE_DIR/assessment-report.md" ]; then
+            cat "$EVIDENCE_DIR/assessment-report.md" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Evidence report was not generated." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload assessment evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nifi-assessment-${{ github.run_id }}
+          path: ${{ runner.temp }}/evidence/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Fail if a scanner or evidence step could not complete
+        if: always()
+        shell: bash
+        run: |
+          test "${{ steps.gitleaks.outcome }}" = "success"
+          test "${{ steps.osv.outcome }}" = "success"
+          test "${{ steps.syft.outcome }}" = "success"
+          test "${{ steps.evidence-deps.outcome }}" = "success"
+          test "${{ steps.evidence-tests.outcome }}" = "success"
+          test "${{ steps.evidence-build.outcome }}" = "success"
+
+# The target repository is checked out but its build scripts and application code
+# are never executed. Scanner findings are observations, not automatic proof of
+# exploitability or security status. Evidence is retained as a short-lived CI artifact.
