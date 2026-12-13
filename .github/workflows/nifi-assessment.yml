@@ -117,7 +117,10 @@ jobs:
             "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${GITLEAKS_ASSET}" \
             "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_checksums.txt" \
             "$GITLEAKS_ASSET" "gitleaks-checksums.txt"
-          tar -xzf "$DOWNLOAD_DIR/$GITLEAKS_ASSET" -C "$INSTALL_DIR" gitleaks
+          echo "Extracting Gitleaks archive"
+          tar -tzf "$DOWNLOAD_DIR/$GITLEAKS_ASSET" | sed -n '1,20p'
+          tar -xzf "$DOWNLOAD_DIR/$GITLEAKS_ASSET" -C "$INSTALL_DIR"
+          test -f "$INSTALL_DIR/gitleaks" || { echo "::error::Gitleaks executable missing after extraction"; find "$INSTALL_DIR" -maxdepth 3 -type f -print; exit 1; }
 
           OSV_ASSET="osv-scanner_linux_amd64"
           verify_release_asset \
@@ -131,10 +134,14 @@ jobs:
             "https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}/${SYFT_ASSET}" \
             "https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}/syft_${SYFT_VERSION}_checksums.txt" \
             "$SYFT_ASSET" "syft-checksums.txt"
-          tar -xzf "$DOWNLOAD_DIR/$SYFT_ASSET" -C "$INSTALL_DIR" syft
+          echo "Extracting Syft archive"
+          tar -tzf "$DOWNLOAD_DIR/$SYFT_ASSET" | sed -n '1,20p'
+          tar -xzf "$DOWNLOAD_DIR/$SYFT_ASSET" -C "$INSTALL_DIR"
+          test -f "$INSTALL_DIR/syft" || { echo "::error::Syft executable missing after extraction"; find "$INSTALL_DIR" -maxdepth 3 -type f -print; exit 1; }
 
-          chmod 0755 "$INSTALL_DIR/gitleaks" "$INSTALL_DIR/syft"
+          chmod 0755 "$INSTALL_DIR/gitleaks" "$INSTALL_DIR/osv-scanner" "$INSTALL_DIR/syft"
           echo "$INSTALL_DIR" >> "$GITHUB_PATH"
+          export PATH="$INSTALL_DIR:$PATH"
 
           GITLEAKS_ACTUAL="$(gitleaks version 2>&1 | grep -Eo 'v?[0-9]+\.[0-9]+\.[0-9]+' | head -n1)"
           OSV_ACTUAL="$(osv-scanner --version 2>&1 | grep -Eo 'v?[0-9]+\.[0-9]+\.[0-9]+' | head -n1)"
