@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>EOSA | Assurance Dashboard</title>
+<style>
+:root{font-family:Inter,ui-sans-serif,system-ui,-apple-system,sans-serif;color:#172033;background:#f4f6fa;font-synthesis:none}
+*{box-sizing:border-box}body{margin:0}header{background:#101b31;color:white;padding:20px max(24px,calc((100% - 1440px)/2));display:flex;justify-content:space-between;align-items:center}
+.brand{font-size:19px;font-weight:750;letter-spacing:.2px}.sub{color:#aab8ce;font-size:12px;margin-top:4px}
+main{max-width:1440px;margin:28px auto;padding:0 24px}.top{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:20px}h1{font-size:25px;margin:0 0 5px}.muted{color:#68758a;font-size:13px}
+button,.button{border:0;border-radius:7px;background:#2456a6;color:white;padding:10px 14px;font-weight:650;cursor:pointer}button.secondary{background:#e7edf6;color:#263954}
+.cards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin:18px 0}.card,.panel{background:white;border:1px solid #e2e7ef;border-radius:11px;padding:17px}.metric{font-size:29px;font-weight:750;margin-top:8px}.label{font-size:12px;color:#6a778c}
+.panel{padding:0;overflow:hidden}.toolbar{display:flex;gap:10px;padding:15px;border-bottom:1px solid #e8ecf2;flex-wrap:wrap}input,select,textarea{border:1px solid #d5dce7;border-radius:7px;padding:9px 10px;font:inherit;background:white;color:#182338}input[type=search]{min-width:220px;flex:1}
+table{width:100%;border-collapse:collapse;font-size:13px}th{text-align:left;color:#69768b;background:#f9fafc;font-size:11px;text-transform:uppercase;letter-spacing:.4px}td,th{padding:13px 14px;border-bottom:1px solid #edf0f4}tr:last-child td{border:0}tbody tr{cursor:pointer}tbody tr:hover{background:#f7f9fc}.pill{display:inline-block;border-radius:20px;padding:4px 8px;background:#edf1f7;font-size:11px;font-weight:650}.critical,.high{background:#fff0ed;color:#a33b2d}.moderate{background:#fff7df;color:#86600c}.low{background:#eaf5ef;color:#246b45}.empty{padding:35px;text-align:center;color:#69768b}
+#detail{position:fixed;inset:0;background:#0b142855;display:none;justify-content:flex-end}#drawer{background:#fff;width:min(620px,100%);height:100%;overflow:auto;padding:24px;box-shadow:-10px 0 35px #0002}.close{float:right}.section{border-top:1px solid #e8ecf2;margin-top:18px;padding-top:15px}.formgrid{display:grid;grid-template-columns:1fr 1fr;gap:10px}.formgrid label{display:flex;flex-direction:column;gap:5px;font-size:12px;color:#56647a}.formgrid .wide{grid-column:1/-1}textarea{min-height:70px;resize:vertical}.event{border-left:2px solid #cbd5e3;padding:4px 0 12px 13px;margin:8px 0;font-size:12px}.event strong{display:block}.notice{padding:11px 13px;border-radius:8px;background:#fff8e6;color:#765b18;font-size:12px;margin:15px 0}
+@media(max-width:800px){.cards{grid-template-columns:repeat(2,1fr)}.top{align-items:flex-start;flex-direction:column}table{min-width:900px}.panel{overflow:auto}}
+</style></head>
+<body>
+<header><div><div class="brand">EOSA <span style="color:#8fb6ff">/</span> Assurance</div><div class="sub">Enterprise Open-Source Assurance</div></div><div class="sub">Customer-controlled findings workspace</div></header>
+<main>
+<div class="top"><div><h1 id="product">Assurance Dashboard</h1><div class="muted" id="meta">Loading register…</div></div><div><button id="importBtn">Import assessment</button> <a class="button" href="/api/report.md" style="text-decoration:none;display:inline-block">Export report</a></div></div>
+<div class="cards">
+<div class="card"><div class="label">Persistent findings</div><div class="metric" id="total">—</div></div>
+<div class="card"><div class="label">Needs review</div><div class="metric" id="needs">—</div></div>
+<div class="card"><div class="label">Critical / High</div><div class="metric" id="priority">—</div></div>
+<div class="card"><div class="label">Verified remediation</div><div class="metric" id="verified">—</div></div>
+</div>
+<div class="panel"><div class="toolbar"><input id="search" type="search" placeholder="Search package, advisory or finding ID"><select id="disp"><option value="">All dispositions</option><option>needs_review</option><option>applicable</option><option>not_applicable</option><option>accepted_exception</option></select><select id="rem"><option value="">All remediation states</option><option>not_started</option><option>planned</option><option>in_progress</option><option>fixed</option><option>retest_pending</option><option>verified</option><option>reopened</option></select><select id="sev"><option value="">All severities</option><option>CRITICAL</option><option>HIGH</option><option>MODERATE</option><option>LOW</option></select></div>
+<table><thead><tr><th>Finding / Advisory</th><th>Package</th><th>Version</th><th>Severity</th><th>Disposition</th><th>Remediation</th><th>Latest scan</th></tr></thead><tbody id="rows"><tr><td colspan="7" class="empty">No findings imported yet.</td></tr></tbody></table></div>
+<div class="muted" style="margin:14px 2px">Scanner detections are observations, not confirmed applicable vulnerabilities. Absence from a later scan does not close a finding.</div>
+</main>
+<div id="detail"><div id="drawer"><button class="secondary close" onclick="closeDetail()">Close</button><h2 id="dtitle">Finding</h2><div class="muted" id="dsub"></div><div id="dmeta"></div>
+<div class="section"><h3>Record disposition</h3><form id="decision" class="formgrid"><label>Disposition<select name="disposition"><option>applicable</option><option>not_applicable</option><option>accepted_exception</option><option>needs_review</option></select></label><label>Reviewer<input name="reviewer" required placeholder="Authenticated identity in future release"></label><label class="wide">Rationale<textarea name="rationale" required minlength="3"></textarea></label><label class="wide">Evidence reference<input name="evidence" required placeholder="Ticket, review document or evidence URI"></label><label>Exception review date<input name="review_by" type="date"></label><div><button>Save decision</button></div></form></div>
+<div class="section"><h3>Update remediation</h3><form id="remediation" class="formgrid"><label>Status<select name="status"><option>planned</option><option>in_progress</option><option>fixed</option><option>retest_pending</option><option>verified</option><option>reopened</option><option>not_started</option></select></label><label>Owner<input name="owner" required></label><label class="wide">Rationale<textarea name="rationale" required minlength="3"></textarea></label><label class="wide">Evidence reference<input name="evidence" required placeholder="Pull request, test result, ticket…"></label><div><button>Save progress</button></div></form></div>
+<div class="section"><h3>History</h3><div id="history"></div></div></div></div>
+<input id="file" type="file" accept=".json,application/json" hidden>
+<script>
+let data=null,current=null;
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??"—").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const latest=f=>(f.observation_history||[]).slice(-1)[0]||{};
+async function api(url,opts){const r=await fetch(url,opts);let d;try{d=await r.json()}catch{d={detail:await r.text()}}if(!r.ok)throw Error(d.detail||r.statusText);return d}
+function pill(s){return '<span class="pill '+esc(String(s).toLowerCase())+'">'+esc(s)+'</span>'}
+function render(){const fs=data.findings;$("product").textContent=data.product+" Assurance";$("meta").textContent=data.assessment_history.length+" assessment(s) · "+data.total+" persistent findings · updated "+new Date(data.updated_at).toLocaleString();$("total").textContent=data.total;$("needs").textContent=data.dispositions.needs_review||0;$("verified").textContent=data.remediation.verified||0;
+$("priority").textContent=fs.filter(f=>["critical","high"].includes(String(latest(f).severity||"").toLowerCase())).length;
+const q=$("search").value.toLowerCase(),d=$("disp").value,r=$("rem").value,s=$("sev").value;
+const filtered=fs.filter(f=>[f.finding_id,f.advisory_id,f.package_name,f.package_version].join(" ").toLowerCase().includes(q)&&(!d||f.disposition===d)&&(!r||f.remediation_status===r)&&(!s||String(latest(f).severity||"").toUpperCase()===s));
+$("rows").innerHTML=filtered.length?filtered.map(f=>{let o=latest(f);return '<tr data-id="'+esc(f.finding_id)+'"><td><strong>'+esc(f.finding_id)+'</strong><div class="muted">'+esc(f.advisory_id)+'</div></td><td>'+esc(f.package_name)+'</td><td>'+esc(f.package_version)+'</td><td>'+pill(o.severity||"Unknown")+'</td><td>'+pill(f.disposition)+'</td><td>'+pill(f.remediation_status)+'</td><td>'+esc(f.latest_observation_status)+'</td></tr>'}).join(""):'<tr><td colspan="7" class="empty">No matching findings.</td></tr>';
+document.querySelectorAll("tbody tr[data-id]").forEach(tr=>tr.onclick=()=>openDetail(tr.dataset.id))}
+async function refresh(){data=await api("/api/dashboard");render()}
+async function openDetail(id){current=id;const f=await api("/api/findings/"+encodeURIComponent(id));$("dtitle").textContent=id;$("dsub").textContent=(f.advisory_id||"Unknown advisory")+" · "+(f.package_name||"Unknown package")+" @ "+(f.package_version||"UNKNOWN");$("dmeta").innerHTML='<div class="notice">Disposition and remediation are separate. A fix is not verified until retest evidence is recorded.</div><p>Current disposition: '+pill(f.disposition)+' &nbsp; Remediation: '+pill(f.remediation_status)+'</p><p class="muted">First seen '+esc(f.first_seen)+' · Last seen '+esc(f.last_seen)+' · '+esc(f.latest_observation_status)+'</p>';
+$("decision").elements.disposition.value=f.disposition;$("remediation").elements.status.value=f.remediation_status;
+let events=[];for(const e of f.observation_history||[])events.push({at:e.observed_at,title:"Observed in assessment "+e.assessment_id,body:"Severity: "+(e.severity||"Unknown")+" · Sources: "+(e.scanner_sources||[]).join(", ")});
+for(const e of f.decision_history||[])events.push({at:e.decided_at,title:"Disposition: "+e.from+" → "+e.to,body:e.reviewer+" · "+e.rationale+" · Evidence: "+(e.evidence_references||[]).join(", ")});
+for(const e of f.remediation_history||[])events.push({at:e.recorded_at,title:"Remediation: "+e.from+" → "+e.to,body:e.owner+" · "+e.rationale+" · Evidence: "+(e.evidence_references||[]).join(", ")});
+events.sort((a,b)=>String(a.at).localeCompare(String(b.at)));$("history").innerHTML=events.length?events.map(e=>'<div class="event"><strong>'+esc(e.title)+'</strong><span class="muted">'+esc(e.at)+'</span><div>'+esc(e.body)+'</div></div>').join(""):'<div class="muted">No history recorded.</div>';$("detail").style.display="flex"}
+function closeDetail(){$("detail").style.display="none";current=null}
+async function submitForm(form,url,kind){if(!current)return;const fd=new FormData(form),payload=Object.fromEntries(fd);payload.evidence_references=[payload.evidence];delete payload.evidence;if(!payload.review_by)delete payload.review_by;try{await api(url,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});form.reset();await refresh();await openDetail(current);alert(kind+" saved.")}catch(e){alert(e.message)}}
+$("decision").onsubmit=e=>{e.preventDefault();submitForm(e.target,"/api/findings/"+encodeURIComponent(current)+"/decision","Decision")};
+$("remediation").onsubmit=e=>{e.preventDefault();submitForm(e.target,"/api/findings/"+encodeURIComponent(current)+"/remediation","Remediation")};
+["search","disp","rem","sev"].forEach(id=>$(id).addEventListener(id==="search"?"input":"change",()=>data&&render()));
+$("importBtn").onclick=()=>$("file").click();
+$("file").onchange=async e=>{const file=e.target.files[0];if(!file)return;const assessment=prompt("Assessment ID (for example GitHub Actions run ID):");if(!assessment)return;const commit=prompt("Target source commit (optional):")||"";const fd=new FormData();fd.append("assessment_id",assessment);fd.append("source_commit",commit);fd.append("findings_file",file);try{const r=await api("/api/assessments/ingest",{method:"POST",body:fd});alert("Imported "+r.findings_ingested+" observations.");await refresh()}catch(err){alert(err.message)}e.target.value=""};
+refresh().catch(e=>{$("meta").textContent=e.message});
+</script></body></html>
