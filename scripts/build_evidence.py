@@ -18,6 +18,7 @@ from jsonschema import Draft202012Validator
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from scripts.package_reconciliation import write_reconciliation
+from scripts.vulnerability_normalization import write_findings
 
 
 def sha256_file(path: Path) -> str:
@@ -113,8 +114,10 @@ def build(args) -> tuple[dict, str]:
 
     # Generate reconciliation outputs from raw scanner evidence before hashing.
     write_reconciliation(evidence_dir)
+    vulnerability_result = write_findings(evidence_dir)
     required = raw_required + (
-        "package-reconciliation.json", "package-reconciliation.md"
+        "package-reconciliation.json", "package-reconciliation.md",
+        "vulnerability-findings.json", "vulnerability-report.md"
     )
 
     versions = parse_tool_versions(evidence_dir / "tool-versions.txt")
@@ -235,6 +238,10 @@ These are extraction counts, not a claim that the inventories should match exact
 ## Package inventory reconciliation
 
 See [package-reconciliation.md](package-reconciliation.md) for the summary and package-reconciliation.json for PURL-level details and source-file attribution. Exact PURL differences are investigation leads, not proof of missing coverage.
+
+## Vulnerability normalisation
+
+See [vulnerability-report.md](vulnerability-report.md) for deduplicated OSV observations. The normaliser produced {vulnerability_result['summary']['normalised_findings']} package/advisory records; {vulnerability_result['summary']['reported_by_both_scans']} were reported by both scans. All findings remain applicability-unknown; no exploitability or remediation conclusion is inferred.
 
 ## Evidence
 
