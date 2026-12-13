@@ -1,0 +1,225 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mountaingoat-oss.github.io/enterprise-open-source-assurance/evidence/schemas/finding-triage.schema.json",
+  "title": "EOSA Finding Triage Ledger",
+  "description": "Customer-maintained triage decisions for scanner observations; not a scanner output or security verdict.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "ledger_semantics",
+    "summary",
+    "findings"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "0.1"
+    },
+    "ledger_semantics": {
+      "type": "string"
+    },
+    "summary": {
+      "type": "object",
+      "required": [
+        "total_findings"
+      ],
+      "properties": {
+        "total_findings": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "needs_review": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "applicable": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "not_applicable": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "remediated": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "retested": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "accepted_exception": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/finding"
+      }
+    }
+  },
+  "$defs": {
+    "finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "finding_id",
+        "advisory_ids",
+        "scanner_sources",
+        "source_files",
+        "detection_status",
+        "applicability",
+        "triage_status",
+        "decision_history"
+      ],
+      "properties": {
+        "finding_id": {
+          "type": "string",
+          "pattern": "^EOSA-[0-9a-f]{20}$"
+        },
+        "advisory_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "advisory_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "ecosystem": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "package_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "package_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "purl": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "severity": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scanner_sources": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "source_files": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "detection_status": {
+          "const": "detected"
+        },
+        "applicability": {
+          "enum": [
+            "unknown",
+            "applicable",
+            "not_applicable"
+          ]
+        },
+        "triage_status": {
+          "enum": [
+            "needs_review",
+            "applicable",
+            "not_applicable",
+            "remediated",
+            "retested",
+            "accepted_exception"
+          ]
+        },
+        "decision_history": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/decision"
+          }
+        }
+      }
+    },
+    "decision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "from_state",
+        "to_state",
+        "rationale",
+        "reviewer",
+        "decided_at",
+        "evidence_references"
+      ],
+      "properties": {
+        "from_state": {
+          "enum": [
+            "needs_review",
+            "applicable",
+            "not_applicable",
+            "remediated",
+            "retested",
+            "accepted_exception"
+          ]
+        },
+        "to_state": {
+          "enum": [
+            "needs_review",
+            "applicable",
+            "not_applicable",
+            "remediated",
+            "retested",
+            "accepted_exception"
+          ]
+        },
+        "rationale": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reviewer": {
+          "type": "string",
+          "minLength": 1
+        },
+        "decided_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "evidence_references": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "review_by": {
+          "type": "string",
+          "format": "date"
+        }
+      }
+    }
+  }
+}
