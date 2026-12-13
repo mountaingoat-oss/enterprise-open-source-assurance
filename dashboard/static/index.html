@@ -16,7 +16,7 @@ table{width:100%;border-collapse:collapse;font-size:13px}th{text-align:left;colo
 @media(max-width:800px){.cards{grid-template-columns:repeat(2,1fr)}.top{align-items:flex-start;flex-direction:column}table{min-width:900px}.panel{overflow:auto}}
 </style></head>
 <body>
-<header><div><div class="brand">EOSA <span style="color:#8fb6ff">/</span> Assurance</div><div class="sub">Enterprise Open-Source Assurance</div></div><div class="sub">Customer-controlled findings workspace</div></header>
+<header><div><div class="brand">EOSA <span style="color:#8fb6ff">/</span> Assurance</div><div class="sub">Enterprise Open-Source Assurance</div></div><div style="display:flex;align-items:center;gap:14px"><div class="sub" id="userLabel">Signed in</div><form method="post" action="/logout"><button class="secondary" style="padding:7px 10px">Sign out</button></form></div></header>
 <main>
 <div class="top"><div><h1 id="product">Assurance Dashboard</h1><div class="muted" id="meta">Loading register…</div></div><div><button id="importBtn">Import assessment</button> <a class="button" href="/api/report.md" style="text-decoration:none;display:inline-block">Export report</a></div></div>
 <div class="cards">
@@ -30,7 +30,7 @@ table{width:100%;border-collapse:collapse;font-size:13px}th{text-align:left;colo
 <div class="muted" style="margin:14px 2px">Scanner detections are observations, not confirmed applicable vulnerabilities. Absence from a later scan does not close a finding.</div>
 </main>
 <div id="detail"><div id="drawer"><button class="secondary close" onclick="closeDetail()">Close</button><h2 id="dtitle">Finding</h2><div class="muted" id="dsub"></div><div id="dmeta"></div>
-<div class="section"><h3>Record disposition</h3><form id="decision" class="formgrid"><label>Disposition<select name="disposition"><option>applicable</option><option>not_applicable</option><option>accepted_exception</option><option>needs_review</option></select></label><label>Reviewer<input name="reviewer" required placeholder="Authenticated identity in future release"></label><label class="wide">Rationale<textarea name="rationale" required minlength="3"></textarea></label><label class="wide">Evidence reference<input name="evidence" required placeholder="Ticket, review document or evidence URI"></label><label>Exception review date<input name="review_by" type="date"></label><div><button>Save decision</button></div></form></div>
+<div class="section"><h3>Record disposition</h3><form id="decision" class="formgrid"><label>Disposition<select name="disposition"><option>applicable</option><option>not_applicable</option><option>accepted_exception</option><option>needs_review</option></select></label><label class="wide">Rationale<textarea name="rationale" required minlength="3"></textarea></label><label class="wide">Evidence reference<input name="evidence" required placeholder="Ticket, review document or evidence URI"></label><label>Exception review date<input name="review_by" type="date"></label><div><button>Save decision</button></div></form></div>
 <div class="section"><h3>Update remediation</h3><form id="remediation" class="formgrid"><label>Status<select name="status"><option>planned</option><option>in_progress</option><option>fixed</option><option>retest_pending</option><option>verified</option><option>reopened</option><option>not_started</option></select></label><label>Owner<input name="owner" required></label><label class="wide">Rationale<textarea name="rationale" required minlength="3"></textarea></label><label class="wide">Evidence reference<input name="evidence" required placeholder="Pull request, test result, ticket…"></label><div><button>Save progress</button></div></form></div>
 <div class="section"><h3>History</h3><div id="history"></div></div></div></div>
 <input id="file" type="file" accept=".json,application/json" hidden>
@@ -39,7 +39,7 @@ let data=null,current=null;
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??"—").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const latest=f=>(f.observation_history||[]).slice(-1)[0]||{};
-async function api(url,opts){const r=await fetch(url,opts);let d;try{d=await r.json()}catch{d={detail:await r.text()}}if(!r.ok)throw Error(d.detail||r.statusText);return d}
+async function api(url,opts){const r=await fetch(url,opts);if(r.status===401){window.location="/login";throw Error("Sign-in required")}let d;try{d=await r.json()}catch{d={detail:await r.text()}}if(!r.ok)throw Error(d.detail||r.statusText);return d}
 function pill(s){return '<span class="pill '+esc(String(s).toLowerCase())+'">'+esc(s)+'</span>'}
 function render(){const fs=data.findings;$("product").textContent=data.product+" Assurance";$("meta").textContent=data.assessment_history.length+" assessment(s) · "+data.total+" persistent findings · updated "+new Date(data.updated_at).toLocaleString();$("total").textContent=data.total;$("needs").textContent=data.dispositions.needs_review||0;$("verified").textContent=data.remediation.verified||0;
 $("priority").textContent=fs.filter(f=>["critical","high"].includes(String(latest(f).severity||"").toLowerCase())).length;
@@ -61,5 +61,6 @@ $("remediation").onsubmit=e=>{e.preventDefault();submitForm(e.target,"/api/findi
 ["search","disp","rem","sev"].forEach(id=>$(id).addEventListener(id==="search"?"input":"change",()=>data&&render()));
 $("importBtn").onclick=()=>$("file").click();
 $("file").onchange=async e=>{const file=e.target.files[0];if(!file)return;const assessment=prompt("Assessment ID (for example GitHub Actions run ID):");if(!assessment)return;const commit=prompt("Target source commit (optional):")||"";const fd=new FormData();fd.append("assessment_id",assessment);fd.append("source_commit",commit);fd.append("findings_file",file);try{const r=await api("/api/assessments/ingest",{method:"POST",body:fd});alert("Imported "+r.findings_ingested+" observations.");await refresh()}catch(err){alert(err.message)}e.target.value=""};
+api("/api/me").then(u=>{$("userLabel").textContent=u.email}).catch(()=>{window.location="/login"});
 refresh().catch(e=>{$("meta").textContent=e.message});
 </script></body></html>
