@@ -10,7 +10,7 @@ Enterprise Open-Source Assurance (EOSA) helps an enterprise answer five adoption
 
 1. Is the project and release suitable for the intended use?
 2. What security risks and known vulnerabilities apply to the selected source or artefact?
-3. Are the component and dependency licences compatible with enterprise policy?
+3. Are component and dependency licences compatible with enterprise policy?
 4. Can the product be built, deployed, operated, and maintained responsibly?
 5. Is there a reproducible evidence package supporting the adoption decision?
 
@@ -18,26 +18,43 @@ EOSA orchestrates established tools and adds the assurance profile, policy inter
 
 ## Operating principle: customer-controlled execution
 
-Assessment runs in the customer's environment. Source code, build credentials, production credentials, and primary evidence remain under customer control. The initial implementation is a CI workflow that runs in the repository owner’s GitHub Actions environment.
+Assessment runs in the customer's environment. Source code, build credentials, production credentials, and primary evidence remain under customer control. The prototype in this repository runs in GitHub Actions; a production customer deployment must move execution and evidence retention into the customer's own CI environment.
 
 The provider does not need source-code access or unrestricted access to customer infrastructure. Any future evidence exchange must be explicit, authenticated, minimal, and customer-approved.
 
-## Initial scope
+## First vertical slice: Apache NiFi
 
-The first product profile is **Apache NiFi**. The initial vertical slice will establish:
-- a versioned NiFi assessment profile;
-- a repeatable CI entry point;
-- machine-readable evidence and an assessment manifest;
-- clear separation between observations, applicability decisions, remediation, retesting, and accepted exceptions.
+The first profile targets Apache NiFi as an external source repository. The assessment workflow is manually triggered and performs:
 
-The NiFi project source remains an external assessment target. It is not copied into this repository.
+- **Gitleaks:** secret detection across the selected Git history, with report redaction enabled.
+- **OSV-Scanner:** dependency vulnerability matching against OSV data for supported manifests and lockfiles.
+- **Syft:** CycloneDX JSON SBOM generation from the checked-out source tree.
+- **Evidence builder:** immutable source identity, tool versions, timestamps, SHA-256 digests, schema validation, and a Markdown summary.
+
+The workflow does not run NiFi build scripts, tests, package-manager install hooks, or application code. It does not modify the target repository.
+
+### Run the assessment
+
+1. Open **Actions → NiFi Assurance Assessment**.
+2. Select **Run workflow**.
+3. Enter a public GitHub repository as `owner/name` (default: `apache/nifi`).
+4. Enter a branch, tag, or commit (default: `main`).
+5. Download the `nifi-assessment-<run-id>` artifact after completion.
+
+The workflow uses GitHub-hosted runners for this prototype and retains evidence artifacts for seven days. Do not use it for private or customer source until the authentication, isolation, retention, and data-handling model has been reviewed.
+
+## How to interpret results
+
+Scanner counts are raw observations, not confirmed vulnerabilities or policy violations. OSV matches require applicability and reachability triage. Gitleaks matches require secret validation and appropriate handling. A generated SBOM is an inventory, not a security verdict.
+
+An OSV result indicating that no supported packages were detected is a coverage gap, not a clean dependency scan. A successful scan does not prove that the product is secure or CVE-free.
 
 ## Non-goals for the initial milestone
 
 - A generic vulnerability scanner.
 - A SaaS control plane or multi-tenant dashboard.
 - A Kubernetes operator or managed scanning cluster.
-- A claim that a scan proves software is secure or CVE-free.
+- A claim that automated scans prove software is secure or CVE-free.
 - Automatic modification of customer or upstream source code.
 - Production penetration testing or active runtime probing without explicit scope and authorisation.
 
@@ -45,15 +62,13 @@ The NiFi project source remains an external assessment target. It is not copied 
 
 ```text
 .
-├── .github/workflows/       # Customer-executed CI entry points
-├── docs/architecture/       # Trust model and design decisions
+├── .github/workflows/       # Assessment and framework CI
+├── docs/architecture/       # Trust model and assessment design
 ├── evidence/schemas/        # Machine-readable evidence contracts
-└── product-profiles/nifi/   # NiFi-specific assessment scope
+├── product-profiles/nifi/   # NiFi-specific assessment scope
+├── scripts/                 # Evidence generation and validation
+└── tests/                   # Framework tests
 ```
-
-## Current implementation status
-
-This repository is the product foundation, not yet a complete assurance engine. The workflow and profile are an initial scaffold. Scanner coverage, pinned tool versions, policy thresholds, and report generation must be implemented and validated before describing it as a production-grade assessment.
 
 ## Principles
 
@@ -64,16 +79,13 @@ This repository is the product foundation, not yet a complete assurance engine. 
 - **Evidence integrity:** hash evidence and support customer-side signing; a signature proves integrity and origin, not the correctness of a finding.
 - **No false assurance:** distinguish detected findings from confirmed applicability and verified remediation.
 
-## Getting started
+## Current limitations
 
-1. Review [the architecture and trust boundaries](docs/architecture/customer-controlled-execution.md).
-2. Review the [NiFi product profile](product-profiles/nifi/product.yaml).
-3. Inspect the [evidence manifest schema](evidence/schemas/manifest.schema.json).
-4. The initial workflow can be run manually from the Actions tab. It is intentionally a scaffolding step until scanner execution and report validation are completed.
+The first vertical slice does not yet include SAST, licence policy enforcement, build provenance, runtime assessment, automated finding triage, remediation verification, exception management, or evidence signing. The workflow is a prototype, not a production-ready enterprise service.
 
 ## Security
 
-Do not submit production credentials, proprietary source code, customer artefacts, or confidential findings to this repository. Use a customer-controlled fork or private assessment repository for customer-specific evidence. Report suspected vulnerabilities in this project privately to the repository owner.
+Do not submit production credentials, proprietary source code, customer artefacts, or confidential findings to this repository. Use a customer-controlled private assessment environment for customer-specific evidence. Report suspected vulnerabilities in this project privately to the repository owner.
 
 ## Licence
 
