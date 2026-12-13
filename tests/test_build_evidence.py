@@ -18,7 +18,7 @@ class EvidenceBuilderTests(unittest.TestCase):
                 "sbom.cdx.json": '{"components":[]}',
                 "tool-versions.txt": (
                     "Gitleaks=8.30.1\nOSV-Scanner=2.7.1\nSyft=1.57.2\n"
-                    "Go=go1.27.4\nPython=3.12.0\n"
+                    "Python=3.12.0\n"
                 ),
                 "source-commit.txt": "a" * 40,
                 "started-at.txt": "2026-12-13T10:00:00Z",
