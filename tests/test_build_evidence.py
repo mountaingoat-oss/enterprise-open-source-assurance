@@ -54,12 +54,18 @@ class EvidenceBuilderTests(unittest.TestCase):
                 "package-reconciliation.json",
                 "package-reconciliation.md",
                 "vulnerability-findings.json",
-                "vulnerability-report.md"
+                "vulnerability-report.md",
+                "finding-triage.json", "finding-triage.md"
             }
             self.assertEqual(evidence_paths, set(samples) | generated_evidence)
             self.assertEqual(len(manifest["evidence"]), len(samples) + 4)
             for item in manifest["evidence"]:
                 self.assertEqual(item["sha256"], sha256_file(evidence / item["path"]))
+            self.assertTrue((evidence / "finding-triage.json").is_file())
+            triage = json.loads((evidence / "finding-triage.json").read_text(encoding="utf-8"))
+            self.assertEqual(triage["summary"]["needs_review"], 0)
+            self.assertTrue((evidence / "finding-triage.md").is_file())
+            self.assertIn("Initial findings awaiting review: 0", report)
             self.assertTrue((evidence / "assessment-report.md").is_file())
             self.assertTrue((evidence / "manifest.json").is_file())
 
