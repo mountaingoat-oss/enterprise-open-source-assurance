@@ -1,4 +1,4 @@
-import unittest
+import json\nimport unittest\nfrom pathlib import Path\n\nfrom jsonschema import Draft202012Validator
 
 from scripts.finding_triage import (
     apply_decision, initialise_ledger, stable_finding_id
@@ -67,10 +67,13 @@ class FindingTriageTests(unittest.TestCase):
     def test_exception_requires_review_date(self):
         with self.assertRaisesRegex(ValueError, "review_by"):
             self.decide("accepted_exception")
+        with self.assertRaisesRegex(ValueError, "Invalid triage transition"):
+            self.decide("accepted_exception", review_by="2027-01-31")
+        self.decide("applicable")
         self.decide("accepted_exception", review_by="2027-01-31")
         self.assertEqual(self.ledger["findings"][0]["triage_status"], "accepted_exception")
 
-    def test_unknown_finding_id_is_rejected(self):
+    def test_ledger_conforms_to_schema(self):\n        schema_path = Path(__file__).resolve().parents[1] / "evidence/schemas/finding-triage.schema.json"\n        schema = json.loads(schema_path.read_text(encoding="utf-8"))\n        Draft202012Validator(schema).validate(self.ledger)\n\n    def test_unknown_finding_id_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "found 0"):
             apply_decision(self.ledger, "EOSA-00000000000000000000", "applicable",
                            "Reason", "reviewer", ["evidence.md"])
