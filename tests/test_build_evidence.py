@@ -49,7 +49,7 @@ class EvidenceBuilderTests(unittest.TestCase):
             self.assertEqual(tool_versions["OSV-Scanner"], "2.7.1")
             self.assertEqual(tool_versions["Syft"], "1.57.2")
             self.assertIn("1.57.2", report)
-            self.assertEqual(len(manifest["evidence"]), len(samples))
+            self.assertEqual(len(manifest["evidence"]), len(samples) + 2)
             for item in manifest["evidence"]:
                 self.assertEqual(item["sha256"], sha256_file(evidence / item["path"]))
             self.assertTrue((evidence / "assessment-report.md").is_file())
