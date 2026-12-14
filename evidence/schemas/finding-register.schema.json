@@ -22,7 +22,9 @@
           "assessment_id": {"type": "string", "minLength": 1},
           "source_commit": {"type": ["string", "null"]},
           "observed_at": {"type": "string", "format": "date-time"},
-          "findings_observed": {"type": "integer", "minimum": 0},\n          "payload_sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},\n          "product": {"type": "string"}
+          "findings_observed": {"type": "integer", "minimum": 0},
+          "payload_sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+          "product": {"type": "string"}
         }
       }
     },
