@@ -52,6 +52,14 @@ The command appends observations to existing records and preserves decision and 
 
 A finding not present in the latest assessment receives `latest_observation_status=not_observed_in_latest_assessment`. It is not closed, remediated, or deleted. Investigate whether the package disappeared, scanner coverage changed, or the dependency inventory differs.
 
+### Package-version correlation
+
+Finding IDs include the exact package version, so an upgrade can create a new finding ID. Ingestion correlates records with the same ecosystem, package name and primary advisory ID but different versions. The records remain separate and receive reciprocal `version_correlations` entries marked `review_required=true`. This is an investigation link, not proof that the upgrade fixed the advisory. Changes in canonical advisory IDs are not automatically correlated.
+
+### Retest and verification
+
+When a reviewer has moved a finding to `retest_pending` and a later assessment does not observe it, ingestion adds a `verification_candidates` entry. The state remains `retest_pending`; EOSA does not automatically mark it verified. A reviewer must inspect scan scope and supporting test evidence, then explicitly record `verified`. If a finding previously marked `verified` reappears, ingestion changes it to `reopened` and appends an assessment-linked event.
+
 ## Record a disposition decision
 
 ```bash
