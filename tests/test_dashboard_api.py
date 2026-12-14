@@ -15,6 +15,13 @@ class DashboardApiTests(unittest.TestCase):
     def setUpClass(cls):
         cls.client = TestClient(dashboard_module.app)
 
+    def setUp(self):
+        # Each API test starts from an independent register; SQLite is shared by
+        # the TestClient for the lifetime of this test module.
+        with dashboard_module.database() as conn:
+            dashboard_module.write_state(conn, dashboard_module.new_register("Apache NiFi"))
+        dashboard_module.EOSA_INGEST_TOKEN = ""
+
     def test_health_and_local_identity(self):
         self.assertEqual(self.client.get("/api/health").status_code, 200)
         self.assertEqual(self.client.get("/api/me").json()["email"], "local-development")
@@ -29,6 +36,43 @@ class DashboardApiTests(unittest.TestCase):
             self.assertEqual(self.client.get("/").status_code, 503)
         finally:
             dashboard_module.AUTH_DISABLED = previous
+
+    def test_github_machine_ingestion_auth_idempotency_and_conflict(self):
+        dashboard_module.EOSA_INGEST_TOKEN = "test-machine-token"
+        headers = {"Authorization": "Bearer test-machine-token"}
+        envelope = {
+            "assessment_id": "github-run-9001",
+            "source_commit": "a" * 40,
+            "product": "Apache NiFi",
+            "findings_document": {"schema_version": "1.0", "findings": [{
+                "primary_advisory_id": "GHSA-MACHINE-0001",
+                "ecosystem": "pypi", "package_name": "machine-package",
+                "package_version": "2.0.0", "severity": "HIGH",
+                "scanner_sources": ["osv-source"], "source_files": ["requirements.txt"],
+                "purl": "pkg:pypi/machine-package@2.0.0", "fixed_versions": [],
+                "advisory_ids": ["GHSA-MACHINE-0001"]
+            }]}
+        }
+        url = "/api/assessments/ingest/github"
+        denied = self.client.post(url, json=envelope)
+        self.assertEqual(denied.status_code, 401)
+        first = self.client.post(url, json=envelope, headers=headers)
+        self.assertEqual(first.status_code, 200, first.text)
+        self.assertFalse(first.json()["duplicate"])
+        retry = self.client.post(url, json=envelope, headers=headers)
+        self.assertEqual(retry.status_code, 200, retry.text)
+        self.assertTrue(retry.json()["duplicate"])
+        changed = json.loads(json.dumps(envelope))
+        changed["findings_document"]["findings"][0]["severity"] = "CRITICAL"
+        conflict = self.client.post(url, json=changed, headers=headers)
+        self.assertEqual(conflict.status_code, 409)
+
+    def test_github_machine_ingestion_rejects_invalid_payload(self):
+        dashboard_module.EOSA_INGEST_TOKEN = "test-machine-token"
+        headers = {"Authorization": "Bearer test-machine-token"}
+        response = self.client.post("/api/assessments/ingest/github",
+            content=b"not-json", headers={**headers, "Content-Type": "application/json"})
+        self.assertEqual(response.status_code, 400)
 
     def test_import_decide_remediate_and_history(self):
         finding = {

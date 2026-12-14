@@ -297,3 +297,46 @@ jobs:
 # The target repository is checked out but its build scripts and application code
 # are never executed. Scanner findings are observations, not automatic proof of
 # exploitability or security status. Evidence is retained as a short-lived CI artifact.
+
+      - name: Submit completed findings to private EOSA dashboard
+        if: success()
+        shell: bash
+        env:
+          EOSA_INGEST_URL: ${{ secrets.EOSA_INGEST_URL }}
+          EOSA_INGEST_TOKEN: ${{ secrets.EOSA_INGEST_TOKEN }}
+          ASSESSMENT_ID: ${{ github.run_id }}
+          SOURCE_COMMIT: ${{ steps.source.outputs.commit }}
+          PRODUCT: Apache NiFi
+          FINDINGS_FILE: ${{ github.workspace }}/evidence-output/vulnerability-findings.json
+        run: |
+          set -euo pipefail
+          if [ -z "$EOSA_INGEST_URL" ] || [ -z "$EOSA_INGEST_TOKEN" ]; then
+            echo "::error::Configure EOSA_INGEST_URL and EOSA_INGEST_TOKEN as GitHub Actions secrets."
+            exit 1
+          fi
+          case "$EOSA_INGEST_URL" in
+            https://*/api/assessments/ingest/github) ;;
+            *) echo "::error::EOSA_INGEST_URL must be the HTTPS GitHub ingestion endpoint."; exit 1 ;;
+          esac
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          findings = json.loads(Path(os.environ["FINDINGS_FILE"]).read_text(encoding="utf-8"))
+          envelope = {
+              "assessment_id": os.environ["ASSESSMENT_ID"],
+              "source_commit": os.environ["SOURCE_COMMIT"],
+              "product": os.environ["PRODUCT"],
+              "findings_document": findings,
+          }
+          Path(os.environ["RUNNER_TEMP"], "eosa-ingest-payload.json").write_text(
+              json.dumps(envelope, separators=(",", ":")), encoding="utf-8"
+          )
+          PY
+          curl --fail --silent --show-error \
+            --connect-timeout 15 --max-time 180 \
+            --retry 5 --retry-all-errors --retry-delay 5 \
+            -X POST "$EOSA_INGEST_URL" \
+            -H "Authorization: Bearer $EOSA_INGEST_TOKEN" \
+            -H "Content-Type: application/json" \
+            --data-binary "@$RUNNER_TEMP/eosa-ingest-payload.json"
+          echo "Assessment findings submitted to the private EOSA dashboard." >> "$GITHUB_STEP_SUMMARY"
