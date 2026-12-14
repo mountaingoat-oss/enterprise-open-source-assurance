@@ -100,6 +100,8 @@ def ingest_observations(
 
     for record in register["findings"].values():
         record["latest_observation_status"] = "not_observed_in_latest_assessment"
+        record.setdefault("version_correlations", [])
+        record.setdefault("verification_candidates", [])
 
     observed_ids = []
     for finding in vulnerability_result.get("findings", []):
@@ -131,11 +133,74 @@ def ingest_observations(
                 "observation_history": [],
                 "decision_history": [],
                 "remediation_history": [],
+                "version_correlations": [],
+                "verification_candidates": [],
             }
         record = register["findings"][finding_id]
+        record.setdefault("version_correlations", [])
+        record.setdefault("verification_candidates", [])
         record["last_seen"] = parsed.isoformat()
         record["latest_observation_status"] = "observed"
         record["observation_history"].append(observation)
+
+        # Correlate version changes without merging identities or asserting a fix.
+        package = str(finding.get("package_name") or "").strip().lower()
+        ecosystem = str(finding.get("ecosystem") or "").strip().lower()
+        advisory = str(finding.get("primary_advisory_id") or finding.get("advisory_id") or "").strip().upper()
+        version = str(finding.get("package_version") or "UNKNOWN").strip()
+        if package and advisory:
+            for prior_id, prior in register["findings"].items():
+                if prior_id == finding_id:
+                    continue
+                same_identity = (
+                    str(prior.get("package_name") or "").strip().lower() == package
+                    and str(prior.get("ecosystem") or "").strip().lower() == ecosystem
+                    and str(prior.get("advisory_id") or "").strip().upper() == advisory
+                )
+                prior_version = str(prior.get("package_version") or "UNKNOWN").strip()
+                if same_identity and prior_version != version:
+                    prior.setdefault("version_correlations", [])
+                    correlation = {
+                        "related_finding_id": finding_id,
+                        "relation": "same_package_advisory_different_version",
+                        "assessment_id": assessment_id,
+                        "package_version": version,
+                        "review_required": True,
+                    }
+                    reverse = {
+                        "related_finding_id": prior_id,
+                        "relation": "same_package_advisory_different_version",
+                        "assessment_id": assessment_id,
+                        "package_version": prior_version,
+                        "review_required": True,
+                    }
+                    if correlation not in prior["version_correlations"]:
+                        prior["version_correlations"].append(correlation)
+                    if reverse not in record["version_correlations"]:
+                        record["version_correlations"].append(reverse)
+
+    # Absence after retest creates a candidate, never an automatic verification.
+    for record in register["findings"].values():
+        if record["latest_observation_status"] == "not_observed_in_latest_assessment":
+            if record.get("remediation_status") == "retest_pending":
+                candidate = {
+                    "assessment_id": assessment_id,
+                    "source_commit": source_commit or None,
+                    "observed_at": parsed.isoformat(),
+                    "status": "eligible_for_reviewer_verification",
+                }
+                if candidate not in record["verification_candidates"]:
+                    record["verification_candidates"].append(candidate)
+        elif record.get("remediation_status") == "verified":
+            record["remediation_history"].append({
+                "from": "verified",
+                "to": "reopened",
+                "rationale": "Finding was observed again in a subsequent assessment.",
+                "owner": "EOSA assessment ingestion",
+                "recorded_at": parsed.isoformat(),
+                "evidence_references": [f"assessment/{assessment_id}"],
+            })
+            record["remediation_status"] = "reopened"
 
     register["assessment_history"].append({
         "assessment_id": assessment_id,
