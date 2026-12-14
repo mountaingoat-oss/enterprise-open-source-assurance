@@ -60,6 +60,42 @@ class FindingRegisterTests(unittest.TestCase):
         self.assertEqual(item["remediation_status"], "not_started")
         self.assertIn("not closed", render_report(self.register))
 
+    def test_version_change_is_correlated_without_merging_or_auto_closing(self):
+        old_id = self.finding_id
+        newer = {**self.finding, "package_version": "0.2.18",
+                 "purl": "pkg:npm/loader-utils@0.2.18"}
+        ingest_observations(self.register, {"findings": [newer]}, "assessment-002", "def456",
+                            "2026-12-14T10:00:00Z")
+        new_id = stable_finding_id(newer)
+        self.assertNotEqual(old_id, new_id)
+        self.assertIn(new_id, self.register["findings"])
+        old = self.register["findings"][old_id]
+        self.assertEqual(old["latest_observation_status"], "not_observed_in_latest_assessment")
+        self.assertEqual(old["remediation_status"], "not_started")
+        self.assertEqual(old["version_correlations"][0]["related_finding_id"], new_id)
+        self.assertTrue(old["version_correlations"][0]["review_required"])
+
+    def test_retest_pending_absence_creates_candidate_not_verified_status(self):
+        record_remediation(self.register, self.finding_id, "in_progress", "Upgrade started", "owner", ["pr/1"])
+        record_remediation(self.register, self.finding_id, "fixed", "Upgrade merged", "owner", ["commit/abc"])
+        record_remediation(self.register, self.finding_id, "retest_pending", "Ready for retest", "owner", ["run/2"])
+        ingest_observations(self.register, {"findings": []}, "assessment-002", "def456",
+                            "2026-12-14T10:00:00Z")
+        item = self.register["findings"][self.finding_id]
+        self.assertEqual(item["remediation_status"], "retest_pending")
+        self.assertEqual(item["verification_candidates"][0]["status"], "eligible_for_reviewer_verification")
+
+    def test_verified_finding_reappearing_is_reopened(self):
+        record_remediation(self.register, self.finding_id, "in_progress", "Upgrade started", "owner", ["pr/1"])
+        record_remediation(self.register, self.finding_id, "fixed", "Upgrade merged", "owner", ["commit/abc"])
+        record_remediation(self.register, self.finding_id, "retest_pending", "Ready for retest", "owner", ["run/2"])
+        record_remediation(self.register, self.finding_id, "verified", "Retest passed", "owner", ["run/3"])
+        ingest_observations(self.register, {"findings": [self.finding]}, "assessment-002", "def456",
+                            "2026-12-14T10:00:00Z")
+        item = self.register["findings"][self.finding_id]
+        self.assertEqual(item["remediation_status"], "reopened")
+        self.assertEqual(item["remediation_history"][-1]["to"], "reopened")
+
     def test_duplicate_assessment_ingest_rejected(self):
         with self.assertRaisesRegex(ValueError, "already been ingested"):
             ingest_observations(self.register, {"findings": [self.finding]}, "assessment-001", "abc123")
