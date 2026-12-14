@@ -34,13 +34,30 @@ Only verified Google email addresses in the allowlist can sign in. The authentic
 
 The free Render web service may spin down after inactivity. Neon PostgreSQL, not the Render container filesystem, stores the register. Free-tier availability, compute quotas, connection limits and retention are subject to provider terms and can change.
 
-## 4. Local development
+## 4. GitHub Actions machine ingestion
+
+The NiFi assessment workflow can submit only its normalised `vulnerability-findings.json` to the dashboard after all scanner and evidence-generation checks pass. It does not send source code, raw scanner output, the SBOM, or secret-detection matches.
+
+1. Generate a high-entropy random token locally (at least 32 random bytes). Do not paste it into chat, a GitHub issue, or the repository.
+2. Add it to Render as `EOSA_INGEST_TOKEN`, then redeploy the service.
+3. Add two repository Actions secrets:
+   - `EOSA_INGEST_URL`: `https://eosa-dashboard.onrender.com/api/assessments/ingest/github`
+   - `EOSA_INGEST_TOKEN`: the same token configured in Render.
+4. Run the NiFi Assurance Assessment workflow manually. A successful assessment will POST the normalised findings document over HTTPS.
+
+The endpoint uses a dedicated bearer token, separate from Google browser login. It enforces a 25 MiB request limit, validates the envelope and source commit, compares tokens in constant time, and stores a SHA-256 payload fingerprint for idempotent retries. Repeating the exact same assessment returns `already_ingested`; reusing an assessment ID with different content returns HTTP 409. Rotate the token in both Render and GitHub if it is exposed.
+
+Render's free service may be asleep when GitHub calls it. The workflow retries transient connection and HTTP failures; if the service remains unavailable, the workflow fails rather than silently treating the submission as successful. The assessment artifact remains available for manual recovery.
+
+This endpoint still writes to the existing single-tenant register. It does not provide tenant isolation, per-customer tokens, RBAC, immutable event storage, or production-grade audit controls. Do not send confidential customer or employer findings to this prototype.
+
+## 5. Local development
 
 For local-only development, set `AUTH_DISABLED=true` and omit OIDC settings. Bind Uvicorn to `127.0.0.1` only. Never use this mode on a public or shared network.
 
 Without `DATABASE_URL`, the app uses a local SQLite file under `EOSA_DATA_DIR` (default `./data`). With `DATABASE_URL`, it uses PostgreSQL. The dashboard tests use an isolated temporary SQLite database.
 
-## 5. Data and operational controls
+## 6. Data and operational controls
 
 - The application creates its initial register table at startup; formal versioned database migrations are not yet implemented.
 - Back up the Neon database and test restoration before importing customer evidence.
