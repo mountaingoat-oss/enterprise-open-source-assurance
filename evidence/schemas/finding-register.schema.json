@@ -31,7 +31,7 @@
       "additionalProperties": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["finding_id", "disposition", "remediation_status", "first_seen", "last_seen", "latest_observation_status", "observation_history", "decision_history", "remediation_history"],
+        "required": ["finding_id", "disposition", "remediation_status", "first_seen", "last_seen", "latest_observation_status", "observation_history", "decision_history", "remediation_history", "version_correlations", "verification_candidates"],
         "properties": {
           "finding_id": {"type": "string", "pattern": "^EOSA-[0-9a-f]{20}$"},
           "advisory_id": {"type": ["string", "null"]},
@@ -45,7 +45,34 @@
           "latest_observation_status": {"enum": ["observed", "not_observed_in_latest_assessment"]},
           "observation_history": {"type": "array", "items": {"type": "object"}},
           "decision_history": {"type": "array", "items": {"type": "object"}},
-          "remediation_history": {"type": "array", "items": {"type": "object"}}
+          "remediation_history": {"type": "array", "items": {"type": "object"}},
+          "version_correlations": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["related_finding_id", "relation", "assessment_id", "package_version", "review_required"],
+              "properties": {
+                "related_finding_id": {"type": "string", "pattern": "^EOSA-[0-9a-f]{20}$"},
+                "relation": {"const": "same_package_advisory_different_version"},
+                "assessment_id": {"type": "string"},
+                "package_version": {"type": "string"},
+                "review_required": {"const": true}
+              }
+            }
+          },
+          "verification_candidates": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["assessment_id", "observed_at", "status"],
+              "properties": {
+                "assessment_id": {"type": "string"},
+                "source_commit": {"type": ["string", "null"]},
+                "observed_at": {"type": "string", "format": "date-time"},
+                "status": {"const": "eligible_for_reviewer_verification"}
+              }
+            }
+          }
         }
       }
     }
