@@ -15,6 +15,13 @@ class DashboardApiTests(unittest.TestCase):
     def setUpClass(cls):
         cls.client = TestClient(dashboard_module.app)
 
+    def setUp(self):
+        # Each API test starts from an independent register; SQLite is shared by
+        # the TestClient for the lifetime of this test module.
+        with dashboard_module.database() as conn:
+            dashboard_module.write_state(conn, dashboard_module.new_register("Apache NiFi"))
+        dashboard_module.EOSA_INGEST_TOKEN = ""
+
     def test_health_and_local_identity(self):
         self.assertEqual(self.client.get("/api/health").status_code, 200)
         self.assertEqual(self.client.get("/api/me").json()["email"], "local-development")
