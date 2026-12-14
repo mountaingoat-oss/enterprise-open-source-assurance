@@ -1,6 +1,6 @@
 """EOSA private dashboard: OIDC login, PostgreSQL persistence, and finding workflows."""
 from __future__ import annotations
-import json, os
+import json, os, hashlib, hmac
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -22,6 +22,7 @@ SESSION_SECRET=os.environ.get("SESSION_SECRET","")
 OIDC_CLIENT_ID=os.environ.get("OIDC_CLIENT_ID","")
 OIDC_CLIENT_SECRET=os.environ.get("OIDC_CLIENT_SECRET","")
 OIDC_REDIRECT_URI=os.environ.get("OIDC_REDIRECT_URI","")
+EOSA_INGEST_TOKEN=os.environ.get("EOSA_INGEST_TOKEN","")
 ALLOWED_EMAILS={x.strip().lower() for x in os.environ.get("ALLOWED_EMAILS","").split(",") if x.strip()}
 if not AUTH_DISABLED and not all((SESSION_SECRET,OIDC_CLIENT_ID,OIDC_CLIENT_SECRET,OIDC_REDIRECT_URI,ALLOWED_EMAILS)):
     raise RuntimeError("Private deployment requires SESSION_SECRET, Google OIDC credentials, OIDC_REDIRECT_URI and ALLOWED_EMAILS. Set AUTH_DISABLED=true only for localhost development.")
@@ -41,7 +42,7 @@ if OIDC_CLIENT_ID and OIDC_CLIENT_SECRET:
     oauth.register(name="google",server_metadata_url="https://accounts.google.com/.well-known/openid-configuration",client_id=OIDC_CLIENT_ID,client_secret=OIDC_CLIENT_SECRET,client_kwargs={"scope":"openid email profile"})
 class SameOriginWrites(BaseHTTPMiddleware):
     async def dispatch(self,request,call_next):
-        if request.method in {"POST","PUT","PATCH","DELETE"} and not AUTH_DISABLED:
+        if request.method in {"POST","PUT","PATCH","DELETE"} and not AUTH_DISABLED and request.url.path != "/api/assessments/ingest/github":
             origin=request.headers.get("origin"); host=request.headers.get("host","").split(":")[0].lower()
             origin_host=urlparse(origin).hostname.lower() if origin else ""
             if not origin_host or origin_host!=host: return PlainTextResponse("Cross-origin request rejected",status_code=403)
@@ -130,6 +131,53 @@ def finding_detail(finding_id:str,user:str=Depends(current_user)):
     with database() as conn: item=read_state(conn)["findings"].get(finding_id)
     if item is None: raise HTTPException(404,"Finding not found")
     return item
+
+@app.post("/api/assessments/ingest/github")
+async def ingest_from_github(request:Request):
+    """Authenticated machine ingestion; independent of browser OIDC sessions."""
+    if not EOSA_INGEST_TOKEN: raise HTTPException(503,"Machine ingestion is not configured")
+    supplied=request.headers.get("authorization","")
+    scheme, _, credential=supplied.partition(" ")
+    if scheme.lower() != "bearer" or not credential or not hmac.compare_digest(credential.encode("utf-8"),EOSA_INGEST_TOKEN.encode("utf-8")):
+        raise HTTPException(401,"Invalid ingestion credentials")
+    content_length=request.headers.get("content-length")
+    if content_length:
+        try:
+            if int(content_length)>25*1024*1024: raise HTTPException(413,"Assessment payload exceeds 25 MiB")
+        except ValueError: raise HTTPException(400,"Invalid Content-Length")
+    chunks=[]; total=0
+    async for chunk in request.stream():
+        total+=len(chunk)
+        if total>25*1024*1024: raise HTTPException(413,"Assessment payload exceeds 25 MiB")
+        chunks.append(chunk)
+    try: envelope=json.loads(b"".join(chunks).decode("utf-8"))
+    except (UnicodeDecodeError,json.JSONDecodeError) as exc: raise HTTPException(400,"Request body must be valid UTF-8 JSON") from exc
+    if not isinstance(envelope,dict): raise HTTPException(400,"Expected a JSON object")
+    assessment_id=str(envelope.get("assessment_id") or "").strip()
+    source_commit=str(envelope.get("source_commit") or "").strip()
+    product=str(envelope.get("product") or "").strip()
+    findings_document=envelope.get("findings_document")
+    if not assessment_id or len(assessment_id)>120: raise HTTPException(400,"assessment_id is required and must be at most 120 characters")
+    if len(source_commit) not in (40,64) or any(c not in "0123456789abcdefABCDEF" for c in source_commit): raise HTTPException(400,"source_commit must be a 40- or 64-character hexadecimal commit")
+    if not product or len(product)>200: raise HTTPException(400,"product is required and must be at most 200 characters")
+    if not isinstance(findings_document,dict) or not isinstance(findings_document.get("findings"),list): raise HTTPException(400,"findings_document must contain a findings array")
+    findings=findings_document["findings"]
+    if len(findings)>100000 or any(not isinstance(item,dict) for item in findings): raise HTTPException(400,"findings must be an array of at most 100000 objects")
+    canonical=json.dumps({"assessment_id":assessment_id,"source_commit":source_commit,"product":product,"findings_document":findings_document},sort_keys=True,separators=(",",":"),ensure_ascii=False).encode("utf-8")
+    fingerprint=hashlib.sha256(canonical).hexdigest()
+    with database() as conn:
+        state=read_state(conn,lock=True)
+        existing=next((item for item in state["assessment_history"] if item["assessment_id"]==assessment_id),None)
+        if existing:
+            if existing.get("payload_sha256")==fingerprint:
+                return {"assessment_id":assessment_id,"findings_ingested":existing["findings_observed"],"duplicate":True,"status":"already_ingested"}
+            raise HTTPException(409,"Assessment ID already exists with a different payload")
+        try: ingest_observations(state,findings_document,assessment_id,source_commit)
+        except ValueError as exc: raise HTTPException(400,str(exc)) from exc
+        state["assessment_history"][-1]["payload_sha256"]=fingerprint
+        state["assessment_history"][-1]["product"]=product
+        write_state(conn,state)
+    return {"assessment_id":assessment_id,"findings_ingested":len(findings),"duplicate":False,"status":"ingested"}
 
 @app.post("/api/assessments/ingest")
 async def ingest(assessment_id:str=Form(min_length=1,max_length=120),source_commit:str=Form(default="",max_length=80),findings_file:UploadFile=File(...),user:str=Depends(current_user)):
