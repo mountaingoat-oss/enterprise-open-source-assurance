@@ -58,7 +58,7 @@ def normalize_dot_label(label: str) -> tuple[str, bool, list[str]]:
     cut_points = [p for p in (value.find(" ("), value.find(" - ")) if p >= 0]
     if cut_points:
         cut = min(cut_points)
-        annotations.append(value[cut:].strip().rstrip(")"))
+        annotations.append(value[cut:].strip())
         value = value[:cut].strip()
     value = value.rstrip(")").strip()
     return value, omitted, annotations
@@ -181,6 +181,16 @@ def resolve_module(root_pom: Path, module_pom: Path, output_dir: Path,
     dot_path.write_text(module_dot.read_text(encoding="utf-8", errors="replace"),
                         encoding="utf-8")
     nodes, edges = parse_dot_normalized(dot_path.read_text(encoding="utf-8", errors="replace"))
+    # Maven DOT declares the selected project as G:A:P:V, without a scope.
+    # Keep that root as a first-class node so every edge endpoint is present.
+    root_parts = module.split(":")
+    if len(root_parts) != 3:
+        raise RuntimeError(f"Cannot construct root coordinate for {module}")
+    root_coordinate = f"{root_parts[0]}:{root_parts[1]}:jar:{root_parts[2]}"
+    nodes.setdefault(root_coordinate, {
+        "coordinate": root_coordinate, "omitted_occurrences": 0,
+        "annotations": set(),
+    })
     if not nodes:
         raise RuntimeError(f"dependency:tree produced an empty graph for {module}")
     missing = missing_poms(completed.stdout or "", reactor_coordinates)
@@ -283,7 +293,10 @@ def collect(root_pom: Path, output_dir: Path, mvn: str = "mvn",
             "omitted_occurrences": details["omitted_occurrences"],
             "annotations": sorted(details["annotations"]),
         }
-        if len(parts) == 5:
+        if len(parts) == 4:
+            # Maven DOT root coordinates use G:A:T:V (no dependency scope).
+            node["version"] = parts[3]
+        elif len(parts) == 5:
             node["version"], node["scope"] = parts[3:5]
         elif len(parts) >= 6:
             node["classifier"], node["version"], node["scope"] = parts[3:6]
