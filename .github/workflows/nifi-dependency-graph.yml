@@ -68,6 +68,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+          cache: maven
 
       - name: Show toolchain and runner capacity
         run: |
@@ -76,6 +77,15 @@ jobs:
           python3 --version
           free -h
           nproc
+
+      - name: Build and install NiFi reactor artifacts
+        working-directory: nifi
+        env:
+          MAVEN_OPTS: "-Xms256m -Xmx4g -XX:MaxMetaspaceSize=1g"
+        run: |
+          # Install reactor artifacts locally so standalone module dependency
+          # resolution does not try to download NiFi's own SNAPSHOT artifacts.
+          mvn -B -ntp -DskipTests -DskipITs install
 
       - name: Collect module-aware dependency graph
         working-directory: nifi
