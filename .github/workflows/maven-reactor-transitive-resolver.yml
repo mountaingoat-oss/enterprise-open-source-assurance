@@ -32,7 +32,7 @@ jobs:
   resolve:
     name: Resolve transitive dependencies in NiFi reactor context
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 240
     steps:
       - name: Checkout EOSA
         uses: actions/checkout@v4
