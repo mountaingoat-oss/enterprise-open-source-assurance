@@ -1,4 +1,4 @@
-name: NiFi Assurance Assessment
+name: EOSA Source Assurance Assessment
 
 on:
   workflow_dispatch:
@@ -6,7 +6,12 @@ on:
       source_repository:
         description: "GitHub repository in owner/name form"
         required: true
-        default: "apache/nifi"
+        default: "mountaingoat-oss/nifi"
+        type: string
+      product_name:
+        description: "Display name used by the EOSA dashboard (for example, Apache NiFi)"
+        required: true
+        default: "Apache NiFi"
         type: string
       source_ref:
         description: "Branch, tag, or commit to assess"
@@ -23,7 +28,7 @@ concurrency:
 
 jobs:
   assess:
-    name: Assess selected NiFi source revision
+    name: Assess selected source revision
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -38,6 +43,7 @@ jobs:
         env:
           SOURCE_REPOSITORY: ${{ inputs.source_repository }}
           SOURCE_REF: ${{ inputs.source_ref }}
+          PRODUCT_NAME: ${{ inputs.product_name }}
         run: |
           set -euo pipefail
           python - <<'PY'
@@ -46,8 +52,11 @@ jobs:
 
           repository = os.environ["SOURCE_REPOSITORY"].strip()
           ref = os.environ["SOURCE_REF"].strip()
+          product = os.environ["PRODUCT_NAME"].strip()
           if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
               raise SystemExit("source_repository must be owner/name.")
+          if not product or len(product) > 120:
+              raise SystemExit("product_name must contain 1 to 120 characters.")
           if (not ref or ref.startswith("-") or ".." in ref or "//" in ref
                   or ref.endswith("/") or not re.fullmatch(r"[A-Za-z0-9._/-]+", ref)):
               raise SystemExit("source_ref contains unsupported characters or an invalid ref pattern.")
@@ -83,6 +92,7 @@ jobs:
           {
             echo "## Assessment target"
             echo
+            echo "- Product: ${{ steps.validate.outputs.product }}"
             echo "- Repository: ${{ steps.validate.outputs.repository }}"
             echo "- Requested ref: ${{ steps.validate.outputs.ref }}"
             echo "- Resolved commit: $COMMIT"
@@ -279,7 +289,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: nifi-assessment-${{ github.run_id }}
+          name: eosa-source-assessment-${{ github.run_id }}
           path: ${{ github.workspace }}/evidence-output/
           if-no-files-found: error
           retention-days: 7
@@ -308,7 +318,7 @@ jobs:
           EOSA_INGEST_TOKEN: ${{ secrets.EOSA_INGEST_TOKEN }}
           ASSESSMENT_ID: ${{ github.run_id }}
           SOURCE_COMMIT: ${{ steps.source.outputs.commit }}
-          PRODUCT: Apache NiFi
+          PRODUCT: ${{ inputs.product_name }}
           FINDINGS_FILE: ${{ github.workspace }}/evidence-output/vulnerability-findings.json
         run: |
           set -euo pipefail
