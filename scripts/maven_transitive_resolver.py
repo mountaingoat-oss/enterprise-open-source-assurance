@@ -36,8 +36,13 @@ def module_selector(root_pom: Path, module_pom: Path) -> str:
 
 def command_for_module(root_pom: Path, selector: str, dot_path: Path,
                        mvn: str = "mvn") -> list[str]:
-    return [mvn, "-B", "-ntp", "-f", str(root_pom), "-pl", selector,
-            PLUGIN, "-DoutputType=dot", f"-DoutputFile={dot_path.resolve()}",
+    # -am is essential: -pl alone builds a one-project reactor and prevents
+    # Maven's workspace reader from seeing sibling NiFi SNAPSHOT artifacts.
+    # The project.build.directory expression gives each selected/upstream
+    # reactor project its own output file, avoiding collisions during -am.
+    return [mvn, "-B", "-ntp", "-f", str(root_pom), "-pl", selector, "-am",
+            PLUGIN, "-DoutputType=dot",
+            "-DoutputFile=${project.build.directory}/eosa-dependency-tree.dot",
             "-Dverbose"]
 
 
@@ -165,8 +170,16 @@ def resolve_module(root_pom: Path, module_pom: Path, output_dir: Path,
     print(completed.stdout or "", end="", flush=True)
     if completed.returncode:
         raise RuntimeError(f"dependency:tree failed for {module}; exit={completed.returncode}")
-    if not dot_path.is_file():
-        raise RuntimeError(f"Maven did not create DOT output for {module}")
+    # Maven runs the goal for the selected module and its upstream reactor
+    # prerequisites. Read only the selected module's project-local DOT file.
+    module_dot = module_pom.parent / "target" / "eosa-dependency-tree.dot"
+    if not module_dot.is_file():
+        raise RuntimeError(
+            f"Maven did not create selected-module DOT output: {module_dot}; "
+            "check Maven outputFile interpolation and reactor selection"
+        )
+    dot_path.write_text(module_dot.read_text(encoding="utf-8", errors="replace"),
+                        encoding="utf-8")
     nodes, edges = parse_dot_normalized(dot_path.read_text(encoding="utf-8", errors="replace"))
     if not nodes:
         raise RuntimeError(f"dependency:tree produced an empty graph for {module}")
