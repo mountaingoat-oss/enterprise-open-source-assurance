@@ -195,7 +195,7 @@ def build_graph(root_pom: Path, output_dir: Path, mvn: str = "mvn",
                 for item in modules
             ],
         }
-        (output_dir / "collection-progress.json").write_text(json.dumps(checkpoint, indent=2) + "\\n", encoding="utf-8")
+        (output_dir / "collection-progress.json").write_text(json.dumps(checkpoint, indent=2) + "\n", encoding="utf-8")
         print("[EOSA] Progress: " + str(index) + "/" + str(total) + " processed; collected=" + str(len(modules)) + "; failed=" + str(len(failures)), flush=True)
     node_modules: dict[str, set[str]] = defaultdict(set)
     for module in modules:
@@ -204,6 +204,7 @@ def build_graph(root_pom: Path, output_dir: Path, mvn: str = "mvn",
 
     graph = {
         "schema_version": "1.1",
+        "collection_status": "incomplete" if failures else "complete",
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "root_pom": str(root_pom),
         "maven_dependency_plugin": "3.8.1",
