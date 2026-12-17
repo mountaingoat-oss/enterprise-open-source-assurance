@@ -1,0 +1,31 @@
+name: Maven Dependency Graph Engine CI
+
+on:
+  pull_request:
+    paths:
+      - "scripts/maven_dependency_graph.py"
+      - "tests/test_maven_dependency_graph.py"
+      - ".github/workflows/dependency-graph-ci.yml"
+  push:
+    branches: [main]
+    paths:
+      - "scripts/maven_dependency_graph.py"
+      - "tests/test_maven_dependency_graph.py"
+      - ".github/workflows/dependency-graph-ci.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout EOSA
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run dependency graph unit tests
+        run: python -m unittest discover -s tests -p "test_maven_dependency_graph.py" -v
