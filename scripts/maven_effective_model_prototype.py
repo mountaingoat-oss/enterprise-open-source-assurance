@@ -165,15 +165,19 @@ def collect(root_pom: Path, output_dir: Path, mvn: str = "mvn",
 
     module_coordinates = {item["project"] for item in models}
     edges = []
+    management_entries = []
     for model in models:
         for dep in model["dependencies"]:
             edges.append({
                 "from": model["project"], "to": dep["coordinate"],
                 "scope": dep["scope"], "optional": dep["optional"],
+                "exclusions": dep["exclusions"],
                 "reactor_dependency": dep["coordinate"] in module_coordinates,
             })
+        for dep in model["dependency_management"]:
+            management_entries.append({"from": model["project"], **dep})
     graph = {
-        "schema_version": "0.1-prototype",
+        "schema_version": "0.2-prototype",
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "root_pom": str(root_pom),
         "modules_discovered": len(poms),
@@ -184,11 +188,14 @@ def collect(root_pom: Path, output_dir: Path, mvn: str = "mvn",
         "resolution_kind": "effective-model-direct-dependencies-only",
         "models": models,
         "edges": edges,
+        "dependency_management_entries": management_entries,
+        "dependency_management_entry_count": len(management_entries),
         "failures": failures,
         "limitations": [
-            "Prototype captures effective POM direct dependencies only; it does not yet resolve transitive artifacts.",
+            "Prototype captures effective POM direct dependencies and dependency-management declarations; it does not yet resolve transitive artifacts.",
             "A bounded module sample is not a complete reactor graph.",
-            "Dependency management is reflected only where Maven has materialized versions into project dependencies.",
+            "Dependency-management entries describe Maven version constraints and imported BOMs; they are not resolved dependency edges.",
+            "Exclusions are preserved as model metadata but are not yet applied to a transitive dependency traversal.",
             "Profiles and Maven settings affect the effective model.",
             "Maven POM extensions may load during model building; use an isolated credential-free runner.",
         ],
