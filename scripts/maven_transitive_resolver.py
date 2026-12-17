@@ -46,12 +46,11 @@ def command_for_module(root_pom: Path, selector: str, dot_path: Path,
                "-DoutputFile=${project.build.directory}/eosa-dependency-tree.dot",
                "-Dverbose"]
     if force_update:
-        # Earlier module runs may have cached "not found" results for reactor
-        # artifacts that are produced later in the selected upstream reactor.
-        # Force Maven to re-check them rather than trusting stale negative cache.
+        # Prior module invocations can cache failed SNAPSHOT lookups before
+        # the reactor module that produces those artifacts has been resolved.
+        # -U forces Maven to re-check those coordinates in later invocations.
         command.insert(1, "-U")
     return command
-
 
 def normalize_dot_label(label: str) -> tuple[str, bool, list[str]]:
     """Strip DOT's omitted/mediation annotations without corrupting GAVTC."""
