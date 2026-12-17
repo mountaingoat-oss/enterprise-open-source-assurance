@@ -320,7 +320,12 @@ def collect(root_pom: Path, output_dir: Path, mvn: str = "mvn",
         selector = module_selector(root_pom, pom)
         module = module_coordinates(pom)
         if selector in completed:
-            results.append(completed[selector])
+            restored = dict(completed[selector])
+            # Checkpoints come from a different runner workspace; keep paths
+            # in the generated graph valid for the current checkout.
+            restored["pom"] = str(pom)
+            restored["module_selector"] = selector
+            results.append(restored)
             continue
         try:
             result = resolve_module(root_pom, pom, output_dir, mvn,
