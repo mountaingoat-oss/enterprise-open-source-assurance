@@ -18,12 +18,12 @@ on:
         description: "Comma-separated exact NiFi module artifactIds, reactor paths, or GAVs (overrides max_modules)"
         required: false
         type: string
-        default: "nifi-expression-language,nifi-flow-encryptor,nifi-custom-ui-utils"
+        default: ""
       max_modules:
         description: "Maximum modules to resolve when modules input is blank (0 means all)"
         required: true
-        type: number
-        default: 10
+        type: string
+        default: "10"
 
 permissions:
   contents: read
@@ -79,8 +79,8 @@ jobs:
         env:
           MAVEN_OPTS: "-Xms128m -Xmx3g -XX:MaxMetaspaceSize=768m"
           PYTHONUNBUFFERED: "1"
-          RESOLVER_MAX_MODULES: ${{ inputs.max_modules || 10 }}
-          RESOLVER_MODULES: ${{ inputs.modules || 'nifi-expression-language,nifi-flow-encryptor,nifi-custom-ui-utils' }}
+          RESOLVER_MAX_MODULES: ${{ inputs.max_modules || '10' }}
+          RESOLVER_MODULES: ${{ inputs.modules || '' }}
         run: |
           python3 ../eosa/scripts/maven_transitive_resolver.py \
             --pom pom.xml \
