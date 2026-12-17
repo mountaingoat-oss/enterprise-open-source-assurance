@@ -242,9 +242,50 @@ def aggregate_node_records(module_results: list[dict]) -> tuple[dict[str, dict],
     return all_nodes, node_modules
 
 
+def checkpoint_fingerprint(root_pom: Path, selected: list[Path], source_commit: str | None) -> str:
+    """Bind resumable results to the exact source and resolver inputs."""
+    payload = {
+        "schema_version": "1",
+        "source_commit": source_commit or "unspecified",
+        "root_pom_sha256": hashlib.sha256(root_pom.read_bytes()).hexdigest(),
+        "selected_modules": [module_selector(root_pom, pom) for pom in selected],
+        "maven_dependency_plugin": "3.8.1",
+    }
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(canonical).hexdigest()
+
+
+def write_checkpoint(path: Path, payload: dict) -> None:
+    """Atomically persist completed module results after every module."""
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(json.dumps(payload, indent=2) + "\\n", encoding="utf-8")
+    temporary.replace(path)
+
+
+def load_checkpoint(path: Path, fingerprint: str) -> dict:
+    if not path.is_file():
+        print("[RESOLVER] No checkpoint found; starting from the first module.", flush=True)
+        return {"completed": {}, "failures": []}
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Cannot read resolver checkpoint {path}: {exc}") from exc
+    if payload.get("schema_version") != "1" or payload.get("fingerprint") != fingerprint:
+        raise ValueError(
+            "Checkpoint does not match this NiFi source commit, root POM, "
+            "selected modules, or resolver schema; refusing unsafe resume."
+        )
+    completed = payload.get("completed")
+    if not isinstance(completed, dict):
+        raise ValueError("Resolver checkpoint has an invalid completed-module map.")
+    print(f"[RESOLVER] Resuming from checkpoint: {len(completed)} completed modules.", flush=True)
+    return {"completed": completed, "failures": []}
+
+
 def collect(root_pom: Path, output_dir: Path, mvn: str = "mvn",
             timeout: int = 600, max_modules: int = 10,
-            requested_modules: str | None = None) -> dict:
+            requested_modules: str | None = None, resume: bool = False,
+            source_commit: str | None = None) -> dict:
     root_pom = root_pom.resolve()
     if not root_pom.is_file():
         raise FileNotFoundError(f"Root POM not found: {root_pom}")
@@ -263,25 +304,50 @@ def collect(root_pom: Path, output_dir: Path, mvn: str = "mvn",
         pass
     else:
         selected = poms[:max_modules] if max_modules > 0 else poms
-    results, failures = [], []
-    for index, pom in enumerate(selected, 1):
+    fingerprint = checkpoint_fingerprint(root_pom, selected, source_commit)
+    checkpoint_path = output_dir / "resolver-checkpoint.json"
+    saved = load_checkpoint(checkpoint_path, fingerprint) if resume else {
+        "completed": {}, "failures": []
+    }
+    completed = saved["completed"]
+    failures = []
+    results = []
+    for pom in selected:
+        selector = module_selector(root_pom, pom)
+        module = module_coordinates(pom)
+        if selector in completed:
+            results.append(completed[selector])
+            continue
         try:
-            results.append(resolve_module(root_pom, pom, output_dir, mvn,
-                                          timeout, reactor_coordinates))
+            result = resolve_module(root_pom, pom, output_dir, mvn,
+                                    timeout, reactor_coordinates)
+            results.append(result)
+            completed[selector] = result
         except Exception as exc:
-            failures.append({"pom": str(pom), "error": str(exc)})
+            failures.append({"pom": str(pom), "module": module, "error": str(exc)})
             print(f"[RESOLVER] FAILED {pom}: {exc}", file=sys.stderr, flush=True)
+        checkpoint = {
+            "schema_version": "1",
+            "fingerprint": fingerprint,
+            "source_commit": source_commit or "unspecified",
+            "modules_selected": len(selected),
+            "completed": completed,
+            "failures": failures,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+        write_checkpoint(checkpoint_path, checkpoint)
         progress = {
             "schema_version": "1.1-reactor-transitive",
             "status": "incomplete", "modules_discovered": len(poms),
-            "modules_selected": len(selected), "modules_processed": index,
-            "modules_resolved": len(results), "modules_failed": len(failures),
+            "modules_selected": len(selected),
+            "modules_processed": len(completed) + len(failures),
+            "modules_resolved": len(completed), "modules_failed": len(failures),
             "failures": failures,
         }
         (output_dir / "resolver-progress.json").write_text(
-            json.dumps(progress, indent=2) + "\n", encoding="utf-8")
-        print(f"[RESOLVER] Progress {index}/{len(selected)}; "
-              f"resolved={len(results)}; failed={len(failures)}", flush=True)
+            json.dumps(progress, indent=2) + "\\n", encoding="utf-8")
+        print(f"[RESOLVER] Progress {len(completed) + len(failures)}/{len(selected)}; "
+              f"resolved={len(completed)}; failed={len(failures)}", flush=True)
 
     all_nodes, node_modules = aggregate_node_records(results)
     all_edges: set[tuple[str, str]] = set()
@@ -362,10 +428,15 @@ def main() -> int:
                         help="Maximum modules; 0 means all (ignored when --modules is set)")
     parser.add_argument("--modules", default=None,
                         help="Comma-separated exact module artifactIds, reactor-relative paths, or GAVs")
+    parser.add_argument("--resume", action="store_true",
+                        help="Resume from a compatible resolver-checkpoint.json in the output directory")
+    parser.add_argument("--source-commit", default=None,
+                        help="Exact source repository commit SHA used to validate resume checkpoints")
     args = parser.parse_args()
     try:
         graph = collect(Path(args.pom), Path(args.output_dir), args.maven,
-                        args.timeout, args.max_modules, args.modules)
+                        args.timeout, args.max_modules, args.modules,
+                        args.resume, args.source_commit)
         print(f"Resolved modules: {graph['modules_resolved']}/{graph['modules_selected']}")
         print(f"Unique nodes: {graph['summary']['unique_nodes']}")
         print(f"Unique edges: {graph['summary']['unique_edges']}")
