@@ -19,12 +19,14 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 
-from scripts.maven_dependency_graph import (
-    discover_poms,
-    module_coordinates,
-    parse_coordinate,
-    parse_dot,
-)
+try:
+    from scripts.maven_dependency_graph import (
+        discover_poms, module_coordinates, parse_coordinate, parse_dot,
+    )
+except ImportError:
+    from maven_dependency_graph import (
+        discover_poms, module_coordinates, parse_coordinate, parse_dot,
+    )
 
 PLUGIN = "org.apache.maven.plugins:maven-dependency-plugin:3.8.1:tree"
 
