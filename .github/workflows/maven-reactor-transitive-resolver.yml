@@ -24,9 +24,15 @@ on:
         required: true
         type: string
         default: "10"
+      resume_run_id:
+        description: "Optional previous workflow run ID containing a compatible resolver checkpoint"
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   resolve:
@@ -56,6 +62,16 @@ jobs:
           echo "source_commit=$sha" >> "$GITHUB_OUTPUT"
           echo "NiFi source commit: $sha"
 
+      - name: Download previous resolver checkpoint
+        if: ${{ inputs.resume_run_id != '' }}
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: nifi-transitive-resolver-${{ steps.source.outputs.source_commit }}
+          run-id: ${{ inputs.resume_run_id }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          path: nifi/transitive-dependency-graph
       - name: Set up Java 21 and Maven cache
         uses: actions/setup-java@v4
         with:
@@ -81,12 +97,20 @@ jobs:
           PYTHONUNBUFFERED: "1"
           RESOLVER_MAX_MODULES: ${{ inputs.max_modules || '10' }}
           RESOLVER_MODULES: ${{ inputs.modules || '' }}
+          SOURCE_COMMIT: ${{ steps.source.outputs.source_commit }}
+          RESUME_RUN_ID: ${{ inputs.resume_run_id || '' }}
         run: |
+          RESUME_ARGS=()
+          if [[ -n "$RESUME_RUN_ID" ]]; then
+            RESUME_ARGS+=(--resume)
+          fi
           python3 ../eosa/scripts/maven_transitive_resolver.py \
             --pom pom.xml \
             --output-dir transitive-dependency-graph \
             --max-modules "$RESOLVER_MAX_MODULES" \
-            --modules "$RESOLVER_MODULES"
+            --modules "$RESOLVER_MODULES" \
+            --source-commit "$SOURCE_COMMIT" \
+            "${RESUME_ARGS[@]}"
 
       - name: Write resolver metadata
         if: always()

@@ -4,11 +4,45 @@ from pathlib import Path
 
 from scripts.maven_transitive_resolver import (
     aggregate_node_records, command_for_module, missing_poms, module_selector, select_modules,
-    normalize_dot_label, parse_dot_normalized,
+    normalize_dot_label, parse_dot_normalized, checkpoint_fingerprint,
+    load_checkpoint, write_checkpoint,
 )
 
 
 class ReactorTransitiveResolverTests(unittest.TestCase):
+
+    def test_checkpoint_round_trip_and_fingerprint_validation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "pom.xml"
+            root.write_text("<project><modelVersion>4.0.0</modelVersion></project>")
+            module = Path(tmp) / "module" / "pom.xml"
+            module.parent.mkdir()
+            module.write_text("<project><modelVersion>4.0.0</modelVersion></project>")
+            fingerprint = checkpoint_fingerprint(root, [root, module], "source-sha")
+            checkpoint_path = Path(tmp) / "resolver-checkpoint.json"
+            payload = {
+                "schema_version": "1",
+                "fingerprint": fingerprint,
+                "completed": {"module": {"module": "org.example:module:1"}},
+            }
+            write_checkpoint(checkpoint_path, payload)
+            loaded = load_checkpoint(checkpoint_path, fingerprint)
+            self.assertEqual(payload["completed"], loaded["completed"])
+            with self.assertRaisesRegex(ValueError, "does not match"):
+                load_checkpoint(checkpoint_path, "different-fingerprint")
+
+    def test_checkpoint_fingerprint_changes_when_module_pom_changes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "pom.xml"
+            root.write_text("<project><modelVersion>4.0.0</modelVersion></project>")
+            module = Path(tmp) / "module" / "pom.xml"
+            module.parent.mkdir()
+            module.write_text("<project><modelVersion>4.0.0</modelVersion></project>")
+            before = checkpoint_fingerprint(root, [root, module], "source-sha")
+            module.write_text("<project><modelVersion>4.0.0</modelVersion><name>changed</name></project>")
+            after = checkpoint_fingerprint(root, [root, module], "source-sha")
+            self.assertNotEqual(before, after)
+
     def test_module_selector_is_relative_to_reactor(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "pom.xml"
