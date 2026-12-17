@@ -75,7 +75,10 @@ class MavenDependencyGraphTests(unittest.TestCase):
             output = Path("relative-out") / root.name
             resolved_output = Path.cwd() / output
 
+            commands = []
+
             def fake_maven(command, cwd, timeout, check):
+                commands.append(command)
                 output_file = next(arg.split("=", 1)[1] for arg in command
                                    if arg.startswith("-DoutputFile="))
                 output_path = Path(output_file)
@@ -95,6 +98,7 @@ class MavenDependencyGraphTests(unittest.TestCase):
                 graph = build_graph(root / "pom.xml", output, timeout=10)
 
             self.assertEqual("complete", graph["collection_status"])
+            self.assertTrue(all("-N" in command for command in commands))
             self.assertEqual(2, graph["modules_collected"])
             self.assertTrue((resolved_output / "collection-progress.json").is_file())
             self.assertTrue(all((resolved_output / item["dot_file"]).is_file()
