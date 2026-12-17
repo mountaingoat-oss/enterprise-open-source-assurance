@@ -73,12 +73,15 @@ jobs:
         env:
           MAVEN_OPTS: "-Xms128m -Xmx3g -XX:MaxMetaspaceSize=768m"
           PYTHONUNBUFFERED: "1"
+        env:
+          RESOLVER_MAX_MODULES: ${{ inputs.max_modules }}
+          RESOLVER_MODULES: ${{ inputs.modules }}
         run: |
           python3 ../eosa/scripts/maven_transitive_resolver.py \
             --pom pom.xml \
             --output-dir transitive-dependency-graph \
-            --max-modules "${{ inputs.max_modules }}" \
-            --modules "${{ inputs.modules }}"
+            --max-modules "$RESOLVER_MAX_MODULES" \
+            --modules "$RESOLVER_MODULES"
 
       - name: Write resolver metadata
         if: always()
