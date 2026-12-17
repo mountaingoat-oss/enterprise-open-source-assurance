@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 from scripts.maven_transitive_resolver import (
-    command_for_module, missing_poms, module_selector, select_modules,
+    aggregate_node_records, command_for_module, missing_poms, module_selector, select_modules,
     normalize_dot_label, parse_dot_normalized,
 )
 
@@ -35,6 +35,28 @@ class ReactorTransitiveResolverTests(unittest.TestCase):
             module.write_text("<project><modelVersion>4.0.0</modelVersion><groupId>org.apache.nifi</groupId><artifactId>module</artifactId><version>1</version></project>")
             with self.assertRaisesRegex(ValueError, "matched 0 modules"):
                 select_modules([root, module], "not-a-real-module")
+
+    def test_aggregation_merges_node_metadata_from_module_results(self):
+        module_results = [
+            {"module": "module-a", "nodes": [
+                {"coordinate": "org.example:lib:jar:1.0:compile",
+                 "omitted_occurrences": 1, "annotations": ["omitted for duplicate"]}
+            ]},
+            {"module": "module-b", "nodes": [
+                {"coordinate": "org.example:lib:jar:1.0:compile",
+                 "omitted_occurrences": 2, "annotations": ["version managed from 0.9"]},
+                {"coordinate": "org.example:other:jar:2.0:test",
+                 "omitted_occurrences": 0, "annotations": []}
+            ]},
+        ]
+        nodes, modules = aggregate_node_records(module_results)
+        self.assertEqual(3, nodes["org.example:lib:jar:1.0:compile"]["omitted_occurrences"])
+        self.assertEqual(
+            {"omitted for duplicate", "version managed from 0.9"},
+            nodes["org.example:lib:jar:1.0:compile"]["annotations"],
+        )
+        self.assertEqual({"module-a", "module-b"}, modules["org.example:lib:jar:1.0:compile"])
+        self.assertIn("org.example:other:jar:2.0:test", nodes)
 
     def test_root_module_selector(self):
         with tempfile.TemporaryDirectory() as tmp:
