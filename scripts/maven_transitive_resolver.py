@@ -109,6 +109,40 @@ def missing_poms(output: str, reactor_coordinates: dict[str, str]) -> list[dict]
     return found
 
 
+def select_modules(poms: list[Path], requested: str | None) -> list[Path]:
+    """Select reactor modules by artifactId, relative path, or full GAV.
+
+    Every requested token must match exactly one discovered module. Ambiguous
+    or unknown selectors fail closed rather than silently testing another set.
+    """
+    if not requested or not requested.strip():
+        return poms
+    wanted = [item.strip() for item in requested.split(",") if item.strip()]
+    if not wanted:
+        return poms
+    selected: list[Path] = []
+    used: set[Path] = set()
+    for token in wanted:
+        matches = [
+            pom for pom in poms
+            if token in {
+                module_selector(poms[0], pom),
+                module_coordinates(pom),
+                module_coordinates(pom).split(":")[1],
+            }
+        ]
+        if len(matches) != 1:
+            raise ValueError(
+                f"Module selector {token!r} matched {len(matches)} modules; "
+                "use an exact artifactId, reactor-relative path, or GAV"
+            )
+        if matches[0] in used:
+            raise ValueError(f"Duplicate module selector: {token}")
+        used.add(matches[0])
+        selected.append(matches[0])
+    return selected
+
+
 def resolve_module(root_pom: Path, module_pom: Path, output_dir: Path,
                    mvn: str, timeout: int, reactor_coordinates: dict[str, str]) -> dict:
     module = module_coordinates(module_pom)
@@ -137,30 +171,46 @@ def resolve_module(root_pom: Path, module_pom: Path, output_dir: Path,
     if not nodes:
         raise RuntimeError(f"dependency:tree produced an empty graph for {module}")
     missing = missing_poms(completed.stdout or "", reactor_coordinates)
+    # Preserve node metadata as JSON-safe records. Returning only coordinate
+    # strings here caused collect() to call .items() on a list during merge.
+    node_records = [
+        {
+            "coordinate": coordinate,
+            "omitted_occurrences": details["omitted_occurrences"],
+            "annotations": sorted(details["annotations"]),
+        }
+        for coordinate, details in sorted(nodes.items())
+    ]
     return {
         "module": module, "module_selector": selector, "pom": str(module_pom),
-        "dot_file": dot_path.name, "nodes": sorted(nodes),
+        "dot_file": dot_path.name, "nodes": node_records,
         "edges": [{"from": a, "to": b} for a, b in sorted(edges)],
-        "node_count": len(nodes), "edge_count": len(edges),
+        "node_count": len(node_records), "edge_count": len(edges),
         "missing_poms": missing, "elapsed_seconds": elapsed,
     }
 
 
 def collect(root_pom: Path, output_dir: Path, mvn: str = "mvn",
-            timeout: int = 600, max_modules: int = 10) -> dict:
+            timeout: int = 600, max_modules: int = 10,
+            requested_modules: str | None = None) -> dict:
     root_pom = root_pom.resolve()
     if not root_pom.is_file():
         raise FileNotFoundError(f"Root POM not found: {root_pom}")
     output_dir = output_dir.resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
     poms = discover_poms(root_pom)
+    selected = select_modules(poms, requested_modules)
     reactor_coordinates = {}
     for pom in poms:
         coordinate = module_coordinates(pom)
         parts = coordinate.split(":")
         if len(parts) == 3:
             reactor_coordinates[f"{parts[0]}:{parts[1]}:{parts[2]}"] = coordinate
-    selected = poms[:max_modules] if max_modules > 0 else poms
+    if requested_modules and requested_modules.strip():
+        # Explicit module selection takes precedence over the bounded sample.
+        pass
+    else:
+        selected = poms[:max_modules] if max_modules > 0 else poms
     results, failures = [], []
     for index, pom in enumerate(selected, 1):
         try:
@@ -186,9 +236,9 @@ def collect(root_pom: Path, output_dir: Path, mvn: str = "mvn",
     node_modules: dict[str, set[str]] = defaultdict(set)
     unresolved_internal: dict[str, dict] = {}
     for result in results:
-        for coordinate in result["nodes"]:
+        for details in result["nodes"]:
+            coordinate = details["coordinate"]
             node_modules[coordinate].add(result["module"])
-        for coordinate, details in result["nodes"].items():
             current = all_nodes.setdefault(coordinate, {
                 "coordinate": coordinate, "omitted_occurrences": 0,
                 "annotations": set(),
@@ -227,6 +277,7 @@ def collect(root_pom: Path, output_dir: Path, mvn: str = "mvn",
         "root_pom": str(root_pom), "maven_dependency_plugin": "3.8.1",
         "resolution_mode": "root-reactor-selected-module",
         "modules_discovered": len(poms), "modules_selected": len(selected),
+        "selected_module_selectors": [module_selector(root_pom, p) for p in selected],
         "modules_resolved": len(results), "modules_failed": len(failures),
         "collection_status": status,
         "resolution_completeness": {
@@ -263,11 +314,13 @@ def main() -> int:
     parser.add_argument("--maven", default="mvn")
     parser.add_argument("--timeout", type=int, default=600)
     parser.add_argument("--max-modules", type=int, default=10,
-                        help="Maximum modules; 0 means all")
+                        help="Maximum modules; 0 means all (ignored when --modules is set)")
+    parser.add_argument("--modules", default=None,
+                        help="Comma-separated exact module artifactIds, reactor-relative paths, or GAVs")
     args = parser.parse_args()
     try:
         graph = collect(Path(args.pom), Path(args.output_dir), args.maven,
-                        args.timeout, args.max_modules)
+                        args.timeout, args.max_modules, args.modules)
         print(f"Resolved modules: {graph['modules_resolved']}/{graph['modules_selected']}")
         print(f"Unique nodes: {graph['summary']['unique_nodes']}")
         print(f"Unique edges: {graph['summary']['unique_edges']}")
