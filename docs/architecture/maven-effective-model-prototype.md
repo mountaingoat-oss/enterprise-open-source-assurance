@@ -21,11 +21,13 @@ Use `--max-modules 0` only after validating the bounded sample.
 
 ## Output and interpretation
 
-- `effective-model-graph.json`: effective project coordinates and direct dependency edges.
+- `effective-model-graph.json`: effective project coordinates, direct dependency edges, and dependency-management records.
+- Direct dependency records preserve scope, optionality, exclusions, type, and classifier.
+- Dependency-management records preserve managed versions, scope, type, classifier, optionality, and imported-BOM markers. They are model constraints, not resolved dependency edges.
 - `prototype-progress.json`: progress and module failures.
 - Per-module effective POM XML files: raw Maven model evidence.
 
-This is intentionally not called a complete dependency graph. It captures direct dependencies from effective POMs and marks dependencies that point to another selected reactor module. It does not yet resolve transitive artifacts or prove the complete runtime dependency closure.
+This is intentionally not called a complete dependency graph. It captures direct dependencies and dependency-management declarations from effective POMs, including imported BOM declarations and dependency exclusions. It marks direct dependencies that point to another selected reactor module. It does not yet resolve transitive artifacts, apply exclusions during traversal, or prove the complete runtime dependency closure.
 
 ## Acceptance criteria for this prototype
 
@@ -38,7 +40,7 @@ This is intentionally not called a complete dependency graph. It captures direct
 
 ## Next engineering step
 
-If this prototype succeeds, implement a dedicated Maven Resolver-based transitive resolution layer with a reactor-aware workspace reader. Do not claim transitive completeness from this prototype. The resolver must validate internal reactor artifacts and external transitive dependencies separately before it replaces the existing collector.
+Implement a Maven Resolver-based transitive resolution layer with a reactor-aware workspace reader. It must apply Maven version mediation, scopes, optional dependencies, exclusions, and imported BOM constraints. Validate its output against Maven's `dependency:tree` for a bounded set of modules. Do not claim transitive completeness from this prototype. The resolver must validate internal reactor artifacts and external transitive dependencies separately before it replaces the existing collector.
 
 ## Security
 
