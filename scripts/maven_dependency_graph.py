@@ -129,7 +129,7 @@ def run_module(pom: Path, output_dir: Path, mvn: str, timeout: int) -> dict:
     safe_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", module)
     dot_path = output_dir / f"{safe_name}.dot"
     command = [
-        mvn, "-B", "-ntp", "-f", str(pom),
+        mvn, "-B", "-ntp", "-N", "-f", str(pom),
         PLUGIN, "-DoutputType=dot", f"-DoutputFile={dot_path}",
         "-Dverbose",
     ]
