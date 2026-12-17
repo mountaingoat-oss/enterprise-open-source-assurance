@@ -18,6 +18,7 @@ class ReactorTransitiveResolverTests(unittest.TestCase):
     def test_explicit_module_selection_matches_artifact_ids(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "pom.xml"
+            root.write_text("<project><modelVersion>4.0.0</modelVersion><groupId>org.apache.nifi</groupId><artifactId>nifi-root</artifactId><version>2.14.0-SNAPSHOT</version></project>")
             module_a = Path(tmp) / "nifi-commons" / "nifi-expression-language" / "pom.xml"
             module_b = Path(tmp) / "nifi-commons" / "nifi-flow-encryptor" / "pom.xml"
             module_a.parent.mkdir(parents=True)
@@ -30,6 +31,7 @@ class ReactorTransitiveResolverTests(unittest.TestCase):
     def test_explicit_module_selection_fails_closed_for_unknown_or_ambiguous(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "pom.xml"
+            root.write_text("<project><modelVersion>4.0.0</modelVersion><groupId>org.apache.nifi</groupId><artifactId>nifi-root</artifactId><version>2.14.0-SNAPSHOT</version></project>")
             module = Path(tmp) / "module" / "pom.xml"
             module.parent.mkdir()
             module.write_text("<project><modelVersion>4.0.0</modelVersion><groupId>org.apache.nifi</groupId><artifactId>module</artifactId><version>1</version></project>")
