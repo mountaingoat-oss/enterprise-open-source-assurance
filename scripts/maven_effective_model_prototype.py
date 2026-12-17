@@ -51,6 +51,48 @@ def coordinate(group: str | None, artifact: str | None,
     return ":".join(parts)
 
 
+def parse_dependency(dep: ET.Element, project: str, *, managed: bool = False) -> dict:
+    fields = {
+        "group_id": value(dep, "groupId"),
+        "artifact_id": value(dep, "artifactId"),
+        "version": value(dep, "version"),
+        "type": value(dep, "type") or "jar",
+        "classifier": value(dep, "classifier"),
+        "scope": value(dep, "scope") or ("import" if value(dep, "type") == "pom" else "compile"),
+        "optional": (value(dep, "optional") or "false").lower() == "true",
+    }
+    unresolved = [v for v in fields.values()
+                  if isinstance(v, str) and UNRESOLVED.search(v)]
+    if unresolved:
+        kind = "dependency-management entry" if managed else "dependency"
+        raise ValueError(f"Unresolved property in {kind} for {project}: {fields}")
+    if not fields["group_id"] or not fields["artifact_id"]:
+        raise ValueError(f"Incomplete dependency coordinates in {project}: {fields}")
+
+    exclusions = []
+    for exclusion in dep.findall("m:exclusions/m:exclusion", NS):
+        item = {
+            "group_id": value(exclusion, "groupId"),
+            "artifact_id": value(exclusion, "artifactId"),
+        }
+        if not item["group_id"] or not item["artifact_id"]:
+            raise ValueError(f"Incomplete exclusion in {project}: {item}")
+        exclusions.append(item)
+
+    result = {**fields, "exclusions": exclusions}
+    if fields["version"]:
+        result["coordinate"] = coordinate(
+            fields["group_id"], fields["artifact_id"], fields["version"],
+            fields["type"], fields["classifier"])
+    else:
+        # Keep versionless management declarations visible instead of silently
+        # dropping them. Maven may supply the version through imported BOMs.
+        result["coordinate"] = None
+    if managed:
+        result["imported_bom"] = fields["type"] == "pom" and fields["scope"] == "import"
+    return result
+
+
 def parse_effective_pom(path: Path) -> dict:
     root = ET.parse(path).getroot()
     group = value(root, "groupId")
@@ -59,28 +101,25 @@ def parse_effective_pom(path: Path) -> dict:
     packaging = value(root, "packaging") or "jar"
     project = coordinate(group, artifact, version, packaging)
 
-    dependencies = []
-    for dep in root.findall("m:dependencies/m:dependency", NS):
-        fields = {
-            "group_id": value(dep, "groupId"),
-            "artifact_id": value(dep, "artifactId"),
-            "version": value(dep, "version"),
-            "type": value(dep, "type") or "jar",
-            "classifier": value(dep, "classifier"),
-            "scope": value(dep, "scope") or "compile",
-            "optional": (value(dep, "optional") or "false").lower() == "true",
-        }
-        unresolved = [v for v in fields.values()
-                      if isinstance(v, str) and UNRESOLVED.search(v)]
-        if unresolved:
-            raise ValueError(f"Unresolved dependency property in {project}: {fields}")
-        target = coordinate(fields["group_id"], fields["artifact_id"],
-                             fields["version"], fields["type"], fields["classifier"])
-        dependencies.append({"coordinate": target, **fields})
+    dependencies = [
+        parse_dependency(dep, project)
+        for dep in root.findall("m:dependencies/m:dependency", NS)
+    ]
+    managed_dependencies = [
+        parse_dependency(dep, project, managed=True)
+        for dep in root.findall(
+            "m:dependencyManagement/m:dependencies/m:dependency", NS)
+    ]
 
-    return {"project": project, "group_id": group, "artifact_id": artifact,
-            "version": version, "packaging": packaging, "dependencies": dependencies}
-
+    return {
+        "project": project,
+        "group_id": group,
+        "artifact_id": artifact,
+        "version": version,
+        "packaging": packaging,
+        "dependencies": dependencies,
+        "dependency_management": managed_dependencies,
+    }
 
 def resolve_effective_model(pom: Path, output_dir: Path, mvn: str,
                             timeout: int) -> dict:
