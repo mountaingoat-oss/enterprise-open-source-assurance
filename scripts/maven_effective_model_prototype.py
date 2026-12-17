@@ -189,7 +189,7 @@ def collect(root_pom: Path, output_dir: Path, mvn: str = "mvn",
             "failures": failures,
         }
         (output_dir / "prototype-progress.json").write_text(
-            json.dumps(progress, indent=2) + "\\n", encoding="utf-8")
+            json.dumps(progress, indent=2) + "\n", encoding="utf-8")
         print(f"[MODEL] Progress {index}/{len(selected)}; resolved={len(models)}; failed={len(failures)}", flush=True)
 
     module_coordinates = {item["project"] for item in models}
@@ -235,7 +235,7 @@ def collect(root_pom: Path, output_dir: Path, mvn: str = "mvn",
     canonical = json.dumps(graph, sort_keys=True, separators=(",", ":")).encode()
     graph["sha256"] = hashlib.sha256(canonical).hexdigest()
     (output_dir / "effective-model-graph.json").write_text(
-        json.dumps(graph, indent=2) + "\\n", encoding="utf-8")
+        json.dumps(graph, indent=2) + "\n", encoding="utf-8")
     return graph
 
 
