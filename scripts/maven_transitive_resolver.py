@@ -190,6 +190,23 @@ def resolve_module(root_pom: Path, module_pom: Path, output_dir: Path,
     }
 
 
+def aggregate_node_records(module_results: list[dict]) -> tuple[dict[str, dict], dict[str, set[str]]]:
+    """Merge JSON-safe per-module node records without losing metadata."""
+    all_nodes: dict[str, dict] = {}
+    node_modules: dict[str, set[str]] = defaultdict(set)
+    for result in module_results:
+        for details in result["nodes"]:
+            coordinate = details["coordinate"]
+            node_modules[coordinate].add(result["module"])
+            current = all_nodes.setdefault(coordinate, {
+                "coordinate": coordinate, "omitted_occurrences": 0,
+                "annotations": set(),
+            })
+            current["omitted_occurrences"] += details["omitted_occurrences"]
+            current["annotations"].update(details["annotations"])
+    return all_nodes, node_modules
+
+
 def collect(root_pom: Path, output_dir: Path, mvn: str = "mvn",
             timeout: int = 600, max_modules: int = 10,
             requested_modules: str | None = None) -> dict:
@@ -231,20 +248,10 @@ def collect(root_pom: Path, output_dir: Path, mvn: str = "mvn",
         print(f"[RESOLVER] Progress {index}/{len(selected)}; "
               f"resolved={len(results)}; failed={len(failures)}", flush=True)
 
-    all_nodes: dict[str, dict] = {}
+    all_nodes, node_modules = aggregate_node_records(results)
     all_edges: set[tuple[str, str]] = set()
-    node_modules: dict[str, set[str]] = defaultdict(set)
     unresolved_internal: dict[str, dict] = {}
     for result in results:
-        for details in result["nodes"]:
-            coordinate = details["coordinate"]
-            node_modules[coordinate].add(result["module"])
-            current = all_nodes.setdefault(coordinate, {
-                "coordinate": coordinate, "omitted_occurrences": 0,
-                "annotations": set(),
-            })
-            current["omitted_occurrences"] += details["omitted_occurrences"]
-            current["annotations"].update(details["annotations"])
         for edge in result["edges"]:
             all_edges.add((edge["from"], edge["to"]))
         for missing in result["missing_poms"]:
