@@ -81,6 +81,7 @@ jobs:
         working-directory: nifi
         env:
           MAVEN_OPTS: "-Xms256m -Xmx4g -XX:MaxMetaspaceSize=1g"
+          PYTHONUNBUFFERED: "1"
         run: |
           python3 ../eosa/scripts/maven_dependency_graph.py \
             --pom pom.xml \

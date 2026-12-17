@@ -12,6 +12,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 import xml.etree.ElementTree as ET
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -132,15 +133,19 @@ def run_module(pom: Path, output_dir: Path, mvn: str, timeout: int) -> dict:
         PLUGIN, "-DoutputType=dot", f"-DoutputFile={dot_path}",
         "-Dverbose",
     ]
-    completed = subprocess.run(
-        command, cwd=pom.parent, text=True, stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT, timeout=timeout, check=False,
-    )
+    print("[MAVEN] Starting module: " + module, flush=True)
+    print("[MAVEN] POM: " + str(pom), flush=True)
+    started = time.monotonic()
+    try:
+        # Inherit stdout/stderr so Maven output streams into GitHub Actions.
+        completed = subprocess.run(command, cwd=pom.parent, timeout=timeout, check=False)
+    except subprocess.TimeoutExpired as exc:
+        elapsed = round(time.monotonic() - started, 2)
+        raise RuntimeError("Maven timed out for " + str(pom) + " after " + str(elapsed) + "s") from exc
+    elapsed = round(time.monotonic() - started, 2)
+    print("[MAVEN] Finished module: " + module + "; exit=" + str(completed.returncode) + "; elapsed=" + str(elapsed) + "s", flush=True)
     if completed.returncode != 0:
-        raise RuntimeError(
-            f"Maven dependency graph failed for {pom} (exit {completed.returncode}).\n"
-            f"Command: {' '.join(command)}\n{completed.stdout[-12000:]}"
-        )
+        raise RuntimeError("Maven dependency graph failed for " + str(pom) + " (exit " + str(completed.returncode) + ")")
     if not dot_path.is_file():
         raise RuntimeError(f"Maven did not create expected DOT output: {dot_path}")
     nodes, edges = parse_dot(dot_path.read_text(encoding="utf-8", errors="replace"))
@@ -150,6 +155,7 @@ def run_module(pom: Path, output_dir: Path, mvn: str, timeout: int) -> dict:
         "dot_file": dot_path.name,
         "nodes": nodes,
         "edges": edges,
+        "elapsed_seconds": elapsed,
     }
 
 
@@ -162,7 +168,9 @@ def build_graph(root_pom: Path, output_dir: Path, mvn: str = "mvn",
     poms = discover_poms(root_pom)
     modules, all_nodes, all_edges = [], set(), set()
     failures = []
-    for pom in poms:
+    total = len(poms)
+    for index, pom in enumerate(poms, start=1):
+        print("\\n[EOSA] Module " + str(index) + "/" + str(total) + ": " + str(pom), flush=True)
         try:
             result = run_module(pom, output_dir, mvn, timeout)
             modules.append(result)
@@ -170,18 +178,39 @@ def build_graph(root_pom: Path, output_dir: Path, mvn: str = "mvn",
             all_edges.update(result["edges"])
         except Exception as exc:
             failures.append({"pom": str(pom), "error": str(exc)})
+            print("[EOSA] FAILED module " + str(index) + ": " + str(exc), file=sys.stderr, flush=True)
+        checkpoint = {
+            "schema_version": "1.1",
+            "collection_status": "incomplete",
+            "modules_discovered": total,
+            "modules_processed": index,
+            "modules_collected": len(modules),
+            "modules_failed": len(failures),
+            "last_processed_pom": str(pom),
+            "failures": failures,
+            "module_results": [
+                {"module": item["module"], "pom": item["pom"],
+                 "node_count": len(item["nodes"]), "edge_count": len(item["edges"]),
+                 "elapsed_seconds": item["elapsed_seconds"], "dot_file": item["dot_file"]}
+                for item in modules
+            ],
+        }
+        (output_dir / "collection-progress.json").write_text(json.dumps(checkpoint, indent=2) + "\n", encoding="utf-8")
+        print("[EOSA] Progress: " + str(index) + "/" + str(total) + " processed; collected=" + str(len(modules)) + "; failed=" + str(len(failures)), flush=True)
     node_modules: dict[str, set[str]] = defaultdict(set)
     for module in modules:
         for node in module["nodes"]:
             node_modules[node].add(module["module"])
 
     graph = {
-        "schema_version": "1.0",
+        "schema_version": "1.1",
+        "collection_status": "incomplete" if failures else "complete",
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "root_pom": str(root_pom),
         "maven_dependency_plugin": "3.8.1",
         "collection_mode": "per-reactor-module",
         "modules_discovered": len(poms),
+        "modules_processed": len(poms),
         "modules_collected": len(modules),
         "modules_failed": len(failures),
         "nodes": [
@@ -195,7 +224,7 @@ def build_graph(root_pom: Path, output_dir: Path, mvn: str = "mvn",
         "module_results": [
             {"module": item["module"], "pom": item["pom"],
              "node_count": len(item["nodes"]), "edge_count": len(item["edges"]),
-             "dot_file": item["dot_file"]}
+             "elapsed_seconds": item["elapsed_seconds"], "dot_file": item["dot_file"]}
             for item in modules
         ],
         "failures": failures,
