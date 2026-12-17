@@ -71,7 +71,7 @@ def parse_dot_normalized(dot_text: str) -> tuple[dict[str, dict], set[tuple[str,
 
     def add(label: str) -> str:
         coordinate, omitted, annotations = normalize_dot_label(label)
-        if not coordinate or coordinate.count(":") < 4:
+        if not coordinate or coordinate.count(":") < 3:
             return coordinate
         entry = nodes.setdefault(coordinate, {
             "coordinate": coordinate, "omitted_occurrences": 0,
