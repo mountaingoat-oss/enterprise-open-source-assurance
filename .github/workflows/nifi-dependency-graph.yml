@@ -4,13 +4,19 @@ on:
   workflow_dispatch:
     inputs:
       source_ref:
-        description: "Exact NiFi commit SHA to assess"
+        description: "NiFi branch, tag, or exact commit SHA (main resolves to latest at run start)"
         required: true
         type: string
-        default: "c2ca197c8f21e9b822b49174e49f45ccfb6c0d20"
+        default: "main"
+  repository_dispatch:
+    types: [nifi-source-updated]
 
 permissions:
   contents: read
+
+concurrency:
+  group: nifi-dependency-graph-${{ github.event.client_payload.source_sha || inputs.source_ref || 'main' }}
+  cancel-in-progress: false
 
 jobs:
   collect-dependency-graph:
@@ -18,6 +24,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
+      - name: Resolve requested NiFi ref
+        id: requested
+        env:
+          DISPATCH_SHA: ${{ github.event.client_payload.source_sha }}
+          INPUT_REF: ${{ inputs.source_ref }}
+        run: |
+          requested="${DISPATCH_SHA:-${INPUT_REF:-main}}"
+          echo "ref=$requested" >> "$GITHUB_OUTPUT"
+          echo "Requested NiFi ref: $requested"
+
       - name: Checkout EOSA
         uses: actions/checkout@v4
         with:
@@ -28,22 +44,24 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: mountaingoat-oss/nifi
-          ref: ${{ inputs.source_ref }}
+          ref: ${{ steps.requested.outputs.ref }}
           path: nifi
           persist-credentials: false
 
-      - name: Verify source revision
+      - name: Verify and record immutable source revision
+        id: source
         working-directory: nifi
+        env:
+          REQUESTED_REF: ${{ steps.requested.outputs.ref }}
         run: |
           actual="$(git rev-parse HEAD)"
-          expected="${{ inputs.source_ref }}"
-          if [ "$actual" != "$expected" ]; then
-            echo "::error::Checked out $actual but expected $expected"
+          if [[ "$REQUESTED_REF" =~ ^[0-9a-fA-F]{40}$ ]] && [ "$actual" != "$REQUESTED_REF" ]; then
+            echo "::error::Checked out $actual but expected exact commit $REQUESTED_REF"
             exit 1
           fi
-          echo "NiFi source commit: $actual"
+          echo "Requested ref: $REQUESTED_REF"
+          echo "Resolved NiFi commit: $actual"
           echo "source_commit=$actual" >> "$GITHUB_OUTPUT"
-        id: source
 
       - name: Set up Java 21
         uses: actions/setup-java@v4
@@ -74,11 +92,13 @@ jobs:
         working-directory: nifi
         env:
           SOURCE_COMMIT: ${{ steps.source.outputs.source_commit }}
+          REQUESTED_REF: ${{ steps.requested.outputs.ref }}
         run: |
           mkdir -p eosa-dependency-graph
           {
             echo "NiFi repository: mountaingoat-oss/nifi"
-            echo "NiFi commit: ${SOURCE_COMMIT:-unresolved}"
+            echo "Requested ref: ${REQUESTED_REF}"
+            echo "Resolved NiFi commit: ${SOURCE_COMMIT:-unresolved}"
             echo "EOSA commit: ${GITHUB_SHA}"
             echo "Workflow run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
             echo "Generated at (UTC): $(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -88,7 +108,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: nifi-dependency-graph-${{ github.run_id }}
+          name: nifi-dependency-graph-${{ steps.source.outputs.source_commit || github.run_id }}
           path: nifi/eosa-dependency-graph/
           if-no-files-found: warn
-          retention-days: 14
+          retention-days: 90
