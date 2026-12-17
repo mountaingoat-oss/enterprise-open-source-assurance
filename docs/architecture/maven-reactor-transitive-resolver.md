@@ -1,76 +1,62 @@
-# Maven Reactor Transitive Resolver Prototype
+# Maven Reactor Transitive Resolver — normalization and completeness
 
-## Goal
+## Why this increment exists
 
-Resolve a selected NiFi module's complete Maven dependency tree while Maven is
-running in the context of the root NiFi reactor. This prototype is intended to
-test whether reactor workspace resolution avoids the missing internal SNAPSHOT
-artifacts that affected the earlier per-POM collector.
+The first 10-module run succeeded as a workflow, but inspection of its artifact
+showed Maven DOT labels such as:
 
-## How it works
+- `(org.junit.jupiter:junit-jupiter-api:jar:6.1.3:test - omitted for duplicate)`
+- `org.slf4j:slf4j-api:jar:2.0.20:compile (version managed from 1.7.36)`
 
-For each selected module, EOSA invokes the pinned Maven Dependency Plugin
-3.8.1 from the root reactor POM and selects the module with Maven's `-pl`
-project selector. Maven Dependency Plugin uses Maven Resolver for dependency
-resolution. The root reactor model is loaded for each invocation so Maven can
-make reactor project metadata available to its workspace reader.
+The previous parser treated these explanatory annotations as coordinate data.
+That corrupted group IDs and scopes and made the graph unsuitable for matching.
 
-The workflow does not run NiFi `compile`, `test`, `package`, `install`,
-or `deploy` lifecycle phases. It does not install NiFi reactor artifacts into
-the local Maven repository.
+The run also emitted missing-POM warnings for NiFi SNAPSHOT dependencies. A
+successful dependency:tree goal did not mean those internal dependencies had
+been resolved.
 
-## Run
+## Changes
 
-From the NiFi source root:
+The resolver now:
 
-```bash
-python3 /path/to/eosa/scripts/maven_transitive_resolver.py \
-  --pom pom.xml \
-  --output-dir transitive-dependency-graph \
-  --max-modules 10
-```
+1. Normalizes DOT labels into canonical Maven coordinates.
+2. Preserves mediation/omission explanations separately from coordinates.
+3. Counts omitted duplicate occurrences without turning them into distinct
+   malformed components.
+4. Captures Maven output and identifies missing-POM warnings.
+5. Compares missing POM coordinates against the declared NiFi reactor modules.
+6. Records unresolved internal reactor dependencies explicitly.
+7. Marks graph evidence incomplete when the sample is bounded, a module fails,
+   or an internal reactor POM is reported missing.
+8. Returns a non-zero exit code when internal reactor dependencies are
+   explicitly reported unresolved.
 
-Use `--max-modules 0` only after the sample demonstrates reliable reactor
-resolution and reasonable execution time.
+## Run and evidence
 
-## Evidence
+Run the workflow with a bounded sample first. Inspect:
 
-The output contains:
-- one verbose DOT dependency tree per selected module;
-- normalized graph nodes and edges;
-- module ownership for each resolved node;
-- per-module progress and failures;
-- a SHA-256 digest of the normalized graph.
+- `transitive-dependency-graph.json`
+- `resolver-progress.json`
+- per-module DOT files
 
-A partial sample is always labelled `incomplete`. Any module failure is
-recorded and produces a non-zero process exit code. Downstream vulnerability
-assessment must reject incomplete graph evidence.
+The graph exposes `resolution_completeness` and
+`unresolved_internal_reactor_dependencies`. Missing external POMs are
+reported in each module result but are not misclassified as internal reactor
+failures.
 
-## Validation requirements
+## Validation boundaries
 
-1. Run a representative sample including a module that depends on another
-   NiFi reactor module and one with external transitive dependencies.
-2. Confirm the internal reactor dependency resolves without a prior
-   `mvn install`.
-3. Compare each selected module's resolved coordinates and edges with an
-   independently run Maven `dependency:tree` invocation.
-4. Inspect scopes, optional dependencies, exclusions, classifiers and
-   conflict mediation in the emitted verbose tree.
-5. Only after these checks pass, expand the sample to the complete reactor.
+This is warning-based detection, not a proof of completeness. Maven may omit
+information without emitting the exact missing-POM warning pattern, and
+absence of warnings must not be interpreted as proof that all internal
+artifacts resolved.
 
-## Important distinction
+The next validation run must select modules known to depend on other NiFi
+reactor modules. Confirm their internal dependencies are present in the
+resolved dependency tree without a prior `mvn install`. Compare selected
+results with an independent Maven invocation. Do not run vulnerability
+correlation against the graph until that validation succeeds.
 
-This is a Maven Resolver-backed prototype using Maven Dependency Plugin; it is
-not a standalone custom Maven Resolver implementation. It is the safer next
-experiment because Maven owns effective model building, mediation and
-resolution semantics. If reactor workspace resolution proves insufficient,
-the next step is a dedicated Java resolver with an explicit reactor
-`WorkspaceReader`, not a return to running the full NiFi install lifecycle.
-
-## Security and limitations
-
-Maven model building may load POM extensions and contact remote repositories.
-Run against untrusted source in an isolated credential-free runner. Profiles,
-settings, mirrors, JDK, Maven version and command-line options affect results.
-A resolved dependency graph does not prove vulnerable code is reachable or
-exploitable.
+A full 720-module collection is not the next step. First establish correctness
+on a small, deliberately chosen set of modules with internal and external
+transitive dependencies.
