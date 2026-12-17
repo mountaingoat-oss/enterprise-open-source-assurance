@@ -21,7 +21,9 @@ except ImportError:
 
 PLUGIN = "org.apache.maven.plugins:maven-dependency-plugin:3.8.1:tree"
 EDGE_RE = re.compile(r'^\s*"(?P<source>.+?)"\s*->\s*"(?P<target>.+?)"')
-NODE_RE = re.compile(r'^\s*"(?P<node>.+?)"\s*;?\s*
+NODE_RE = re.compile(r'^\s*"(?P<node>.+?)"\s*;?\s*$')
+DIGRAPH_RE = re.compile(r'^\s*digraph\s+"(?P<root>[^"]+)"')
+MISSING_POM_RE = re.compile(
     r"The POM for (?P<group>[^:\s]+):(?P<artifact>[^:\s]+):"
     r"(?P<type>[^:\s]+):(?P<version>[^\s]+) is missing"
 )
@@ -59,7 +61,7 @@ def normalize_dot_label(label: str) -> tuple[str, bool, list[str]]:
         cut = min(cut_points)
         annotations.append(value[cut:].strip())
         value = value[:cut].strip()
-    value = value.rstrip(")").strip()
+    value = value.strip()
     return value, omitted, annotations
 
 
@@ -418,7 +420,7 @@ def normalize_dot_label(label: str) -> tuple[str, bool, list[str]]:
         cut = min(cut_points)
         annotations.append(value[cut:].strip())
         value = value[:cut].strip()
-    value = value.rstrip(")").strip()
+    value = value.strip()
     return value, omitted, annotations
 
 
@@ -777,7 +779,7 @@ def normalize_dot_label(label: str) -> tuple[str, bool, list[str]]:
         cut = min(cut_points)
         annotations.append(value[cut:].strip())
         value = value[:cut].strip()
-    value = value.rstrip(")").strip()
+    value = value.strip()
     return value, omitted, annotations
 
 
@@ -1136,7 +1138,7 @@ def normalize_dot_label(label: str) -> tuple[str, bool, list[str]]:
         cut = min(cut_points)
         annotations.append(value[cut:].strip())
         value = value[:cut].strip()
-    value = value.rstrip(")").strip()
+    value = value.strip()
     return value, omitted, annotations
 
 
