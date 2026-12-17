@@ -349,7 +349,7 @@ def collect(root_pom: Path, output_dir: Path, mvn: str = "mvn",
             "failures": failures,
         }
         (output_dir / "resolver-progress.json").write_text(
-            json.dumps(progress, indent=2) + "\\n", encoding="utf-8")
+            json.dumps(progress, indent=2) + "\n", encoding="utf-8")
         print(f"[RESOLVER] Progress {len(completed) + len(failures)}/{len(selected)}; "
               f"resolved={len(completed)}; failed={len(failures)}", flush=True)
 
