@@ -63,6 +63,7 @@ jobs:
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
               output.write(f"repository={repository}\n")
               output.write(f"ref={ref}\n")
+              output.write(f"product={product}\n")
           PY
 
       - name: Checkout assurance framework
