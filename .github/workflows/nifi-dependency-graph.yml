@@ -70,10 +70,16 @@ jobs:
           java-version: "21"
           cache: maven
 
-      - name: Show toolchain and runner capacity
+      - name: Set up Maven 3.10.2
+        uses: stCarolas/setup-maven@v5
+        with:
+          maven-version: "3.10.2"
+
+      - name: Verify toolchain and runner capacity
         run: |
           java -version
           mvn -version
+          mvn -version | grep -F "Apache Maven 3.10.2"
           python3 --version
           free -h
           nproc
