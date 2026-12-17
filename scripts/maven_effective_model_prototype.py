@@ -19,7 +19,10 @@ import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from pathlib import Path
 
-from maven_dependency_graph import discover_poms
+try:
+    from scripts.maven_dependency_graph import discover_poms
+except ImportError:  # Direct script execution from the scripts directory
+    from maven_dependency_graph import discover_poms
 
 HELP_PLUGIN = "org.apache.maven.plugins:maven-help-plugin:3.5.1:effective-pom"
 NS = {"m": "http://maven.apache.org/POM/4.0.0"}
