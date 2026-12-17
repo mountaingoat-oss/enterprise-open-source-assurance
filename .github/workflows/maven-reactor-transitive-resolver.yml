@@ -1,6 +1,12 @@
 name: Maven Reactor Transitive Resolver Prototype
 
 on:
+  pull_request:
+    paths:
+      - "scripts/maven_transitive_resolver.py"
+      - "scripts/maven_dependency_graph.py"
+      - "tests/test_maven_transitive_resolver.py"
+      - ".github/workflows/maven-reactor-transitive-resolver.yml"
   workflow_dispatch:
     inputs:
       source_ref:
@@ -38,7 +44,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: mountaingoat-oss/nifi
-          ref: ${{ inputs.source_ref }}
+          ref: ${{ inputs.source_ref || 'main' }}
           path: nifi
           persist-credentials: false
 
@@ -73,8 +79,8 @@ jobs:
         env:
           MAVEN_OPTS: "-Xms128m -Xmx3g -XX:MaxMetaspaceSize=768m"
           PYTHONUNBUFFERED: "1"
-          RESOLVER_MAX_MODULES: ${{ inputs.max_modules }}
-          RESOLVER_MODULES: ${{ inputs.modules }}
+          RESOLVER_MAX_MODULES: ${{ inputs.max_modules || 10 }}
+          RESOLVER_MODULES: ${{ inputs.modules || 'nifi-expression-language,nifi-flow-encryptor,nifi-custom-ui-utils' }}
         run: |
           python3 ../eosa/scripts/maven_transitive_resolver.py \
             --pom pom.xml \
