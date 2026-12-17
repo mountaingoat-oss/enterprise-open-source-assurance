@@ -4,7 +4,9 @@ on:
   pull_request:
     paths:
       - "scripts/maven_dependency_graph.py"
+      - "scripts/maven_transitive_resolver.py"
       - "tests/test_maven_dependency_graph.py"
+      - "tests/test_maven_transitive_resolver.py"
       - ".github/workflows/dependency-graph-ci.yml"
   push:
     branches: [main]
@@ -28,4 +30,4 @@ jobs:
         with:
           python-version: "3.12"
       - name: Run dependency graph unit tests
-        run: python -m unittest discover -s tests -p "test_maven_dependency_graph.py" -v
+        run: python -m unittest discover -s tests -p "test_maven_*.py" -v
