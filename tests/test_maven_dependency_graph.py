@@ -76,7 +76,13 @@ class MavenDependencyGraphTests(unittest.TestCase):
             def fake_maven(command, cwd, timeout, check):
                 output_file = next(arg.split("=", 1)[1] for arg in command
                                    if arg.startswith("-DoutputFile="))
-                Path(output_file).write_text(
+                output_path = Path(output_file)
+                # Maven resolves relative -DoutputFile values against cwd,
+                # not the Python process working directory.
+                if not output_path.is_absolute():
+                    output_path = Path(cwd) / output_path
+                output_path.parent.mkdir(parents=True, exist_ok=True)
+                output_path.write_text(
                     'digraph "org.example:demo:jar:1" {\\n'
                     ' "org.example:demo:jar:1" -> "org.example:lib:jar:2:compile";\\n'
                     '}\\n', encoding="utf-8")
