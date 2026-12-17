@@ -1,3 +1,4 @@
+import shutil
 import tempfile
 import unittest
 from unittest.mock import patch, Mock
@@ -71,7 +72,8 @@ class MavenDependencyGraphTests(unittest.TestCase):
                 '<parent><groupId>org.example</groupId><artifactId>root</artifactId>'
                 '<version>1</version></parent><artifactId>child</artifactId></project>',
                 encoding="utf-8")
-            output = root / "out"
+            output = Path("relative-out") / root.name
+            resolved_output = Path.cwd() / output
 
             def fake_maven(command, cwd, timeout, check):
                 output_file = next(arg.split("=", 1)[1] for arg in command
@@ -94,7 +96,10 @@ class MavenDependencyGraphTests(unittest.TestCase):
 
             self.assertEqual("complete", graph["collection_status"])
             self.assertEqual(2, graph["modules_collected"])
-            self.assertTrue((output / "collection-progress.json").is_file())
+            self.assertTrue((resolved_output / "collection-progress.json").is_file())
+            self.assertTrue(all((resolved_output / item["dot_file"]).is_file()
+                                for item in graph["module_results"]))
+            shutil.rmtree(resolved_output)
             self.assertEqual(2, len(graph["module_results"]))
             self.assertTrue(all("elapsed_seconds" in item
                                 for item in graph["module_results"]))
