@@ -189,6 +189,8 @@ def resolve_module(root_pom: Path, module_pom: Path, output_dir: Path,
     dot_path.write_text(module_dot.read_text(encoding="utf-8", errors="replace"),
                         encoding="utf-8")
     nodes, edges = parse_dot_normalized(dot_path.read_text(encoding="utf-8", errors="replace"))
+    if not nodes:
+        raise RuntimeError(f"dependency:tree produced an empty graph for {module}")
     # Maven DOT declares the selected project as G:A:P:V, without a scope.
     # Keep that root as a first-class node so every edge endpoint is present.
     root_coordinate = module_root_coordinate(module_pom)
@@ -196,8 +198,6 @@ def resolve_module(root_pom: Path, module_pom: Path, output_dir: Path,
         "coordinate": root_coordinate, "omitted_occurrences": 0,
         "annotations": set(),
     })
-    if not nodes:
-        raise RuntimeError(f"dependency:tree produced an empty graph for {module}")
     missing = missing_poms(completed.stdout or "", reactor_coordinates)
     # Preserve node metadata as JSON-safe records. Returning only coordinate
     # strings here caused collect() to call .items() on a list during merge.
