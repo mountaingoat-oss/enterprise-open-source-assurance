@@ -2,8 +2,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from scripts.maven_transitive_resolver import command_for_module, module_selector
-from scripts.maven_dependency_graph import parse_dot
+from scripts.maven_transitive_resolver import (
+    command_for_module, missing_poms, module_selector,
+    normalize_dot_label, parse_dot_normalized,
+)
 
 
 class ReactorTransitiveResolverTests(unittest.TestCase):
@@ -11,10 +13,7 @@ class ReactorTransitiveResolverTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "pom.xml"
             module = Path(tmp) / "nifi-commons" / "nifi-utils" / "pom.xml"
-            self.assertEqual(
-                "nifi-commons/nifi-utils",
-                module_selector(root, module),
-            )
+            self.assertEqual("nifi-commons/nifi-utils", module_selector(root, module))
 
     def test_root_module_selector(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -24,7 +23,6 @@ class ReactorTransitiveResolverTests(unittest.TestCase):
     def test_command_uses_root_reactor_and_selected_module(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "pom.xml"
-            module = Path(tmp) / "module" / "pom.xml"
             command = command_for_module(root, "module", Path(tmp) / "out.dot")
         self.assertIn("-f", command)
         self.assertIn(str(root), command)
@@ -34,19 +32,46 @@ class ReactorTransitiveResolverTests(unittest.TestCase):
         self.assertNotIn("-N", command)
         self.assertNotIn("install", command)
 
-    def test_parses_transitive_dot_edges(self):
-        dot = '''digraph "org.example:app:jar:1" {
-          "org.example:app:jar:1:compile" -> "org.example:direct:jar:2:compile";
-          "org.example:direct:jar:2:compile" -> "org.example:transitive:jar:3:runtime";
+    def test_normalizes_omitted_duplicate_and_mediation_annotations(self):
+        label = "(org.junit.jupiter:junit-jupiter-api:jar:6.1.3:test - version managed from 5.13.4; omitted for duplicate)"
+        coordinate, omitted, annotations = normalize_dot_label(label)
+        self.assertEqual("org.junit.jupiter:junit-jupiter-api:jar:6.1.3:test", coordinate)
+        self.assertTrue(omitted)
+        self.assertIn("version managed from 5.13.4; omitted for duplicate", annotations[0])
+
+    def test_normalizes_managed_version_without_omitted_marker(self):
+        coordinate, omitted, _ = normalize_dot_label(
+            "org.slf4j:slf4j-api:jar:2.0.20:compile (version managed from 1.7.36)"
+        )
+        self.assertEqual("org.slf4j:slf4j-api:jar:2.0.20:compile", coordinate)
+        self.assertFalse(omitted)
+
+    def test_parses_edges_using_canonical_coordinates(self):
+        dot = '''digraph "app" {
+          "org.example:app:jar:1:compile" -> "(org.example:lib:jar:2:compile - omitted for duplicate)" ;
+          "org.example:app:jar:1:compile" -> "org.example:lib:jar:2:compile (version managed from 1.0)" ;
         }'''
-        nodes, edges = parse_dot(dot)
-        self.assertEqual(3, len(nodes))
-        self.assertEqual(2, len(edges))
+        nodes, edges = parse_dot_normalized(dot)
+        self.assertIn("org.example:lib:jar:2:compile", nodes)
+        self.assertNotIn("(org.example:lib:jar:2:compile - omitted for duplicate)", nodes)
         self.assertIn(
-            ("org.example:direct:jar:2:compile",
-             "org.example:transitive:jar:3:runtime"),
+            ("org.example:app:jar:1:compile", "org.example:lib:jar:2:compile"),
             edges,
         )
+        self.assertEqual(1, nodes["org.example:lib:jar:2:compile"]["omitted_occurrences"])
+
+    def test_identifies_missing_internal_reactor_pom(self):
+        log = "[WARNING] The POM for org.apache.nifi:nifi-utils:jar:2.14.0-SNAPSHOT is missing, no dependency information available"
+        known = {"org.apache.nifi:nifi-utils:2.14.0-SNAPSHOT":
+                 "org.apache.nifi:nifi-utils:2.14.0-SNAPSHOT"}
+        found = missing_poms(log, known)
+        self.assertEqual(1, len(found))
+        self.assertTrue(found[0]["is_internal_reactor_dependency"])
+        self.assertEqual("unresolved_missing_pom", found[0]["resolution_status"])
+
+    def test_external_missing_pom_is_not_misclassified_as_internal(self):
+        log = "[WARNING] The POM for org.example:external:jar:1.2.3 is missing, no dependency information available"
+        self.assertFalse(missing_poms(log, {})[0]["is_internal_reactor_dependency"])
 
 
 if __name__ == "__main__":
