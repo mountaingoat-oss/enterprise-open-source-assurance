@@ -164,6 +164,9 @@ def build_graph(root_pom: Path, output_dir: Path, mvn: str = "mvn",
     root_pom = root_pom.resolve()
     if not root_pom.is_file():
         raise FileNotFoundError(f"Root POM not found: {root_pom}")
+    # Maven runs with each module directory as cwd. Resolve this once so
+    # -DoutputFile always points to the same absolute workspace location.
+    output_dir = output_dir.resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
     poms = discover_poms(root_pom)
     modules, all_nodes, all_edges = [], set(), set()
