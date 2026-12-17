@@ -1,14 +1,14 @@
-# Maven Effective-Model Resolver Prototype
+# Maven Effective-Model Resolver
 
 ## Purpose
 
-This prototype tests whether EOSA can extract Maven's effective project model and direct dependency declarations without executing NiFi's application build lifecycle.
-
-It invokes the pinned Maven Help Plugin goal `help:effective-pom` in non-recursive mode for a bounded sample of reactor POMs. It does not invoke `compile`, `test`, `package`, `install`, or `deploy`.
+This stage extracts Maven's effective project model and preserves both direct
+dependency declarations and the effective `dependencyManagement` section.
+It invokes the pinned Maven Help Plugin goal `help:effective-pom` in
+non-recursive mode for selected reactor POMs. It does not invoke
+`compile`, `test`, `package`, `install`, or `deploy` lifecycle phases.
 
 ## Run
-
-From an EOSA checkout:
 
 ```bash
 python3 scripts/maven_effective_model_prototype.py \
@@ -17,29 +17,41 @@ python3 scripts/maven_effective_model_prototype.py \
   --max-modules 10
 ```
 
-Use `--max-modules 0` only after validating the bounded sample.
+Use `--max-modules 0` only after validating a representative sample.
 
-## Output and interpretation
+## Output
 
-- `effective-model-graph.json`: effective project coordinates and direct dependency edges.
+- `effective-model-graph.json`: project coordinates, direct dependencies,
+  dependency-management declarations, imported BOM declarations, exclusions,
+  and links from direct dependencies to matching management declarations.
 - `prototype-progress.json`: progress and module failures.
 - Per-module effective POM XML files: raw Maven model evidence.
 
-This is intentionally not called a complete dependency graph. It captures direct dependencies from effective POMs and marks dependencies that point to another selected reactor module. It does not yet resolve transitive artifacts or prove the complete runtime dependency closure.
+Dependency-management entries are deliberately retained as declarations,
+not converted into dependency edges. An imported BOM is represented with
+`type=pom`, `scope=import`, and `imported_bom=true`. Multiple matching
+management entries are preserved rather than silently collapsed.
 
-## Acceptance criteria for this prototype
+## What this proves—and what it does not
 
-1. Parent POM inheritance and property interpolation are resolved by Maven.
-2. Imported dependency management is reflected in dependency versions where Maven materializes them in the effective project dependencies.
-3. Internal reactor module coordinates are recognized without installing NiFi artifacts.
-4. No NiFi compile/test/package/install lifecycle is executed.
-5. Any failed model resolution is explicit and results in an incomplete prototype.
-6. The sample's coordinates and direct dependencies are compared with Maven's effective POM output.
+This stage proves that Maven can produce effective models for the selected
+POMs and that EOSA can extract their direct declarations and management
+metadata. It does **not** resolve transitive artifacts, apply full Maven
+version mediation, or prove the complete runtime dependency closure.
+A bounded sample is never labelled complete for the full reactor.
 
-## Next engineering step
+## Validation sequence
 
-If this prototype succeeds, implement a dedicated Maven Resolver-based transitive resolution layer with a reactor-aware workspace reader. Do not claim transitive completeness from this prototype. The resolver must validate internal reactor artifacts and external transitive dependencies separately before it replaces the existing collector.
+1. Validate parent inheritance, property interpolation, dependency management,
+   imported BOMs, exclusions, and profiles on a representative sample.
+2. Implement Maven Resolver collection with a reactor-aware workspace reader.
+3. Compare resolved coordinates, scopes, and mediation against Maven's
+   `dependency:tree` output for selected modules.
+4. Test reactor-internal dependencies and external transitive dependencies
+   separately before scaling to the full reactor.
 
 ## Security
 
-Maven model building can load POM extensions and contact remote repositories. Run untrusted source in an isolated, credential-free runner with no deployment secrets.
+Maven model building can load POM extensions and contact remote repositories.
+Run untrusted source in an isolated, credential-free runner. Do not expose
+deployment credentials to this workflow.
