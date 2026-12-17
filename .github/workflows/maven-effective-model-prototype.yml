@@ -1,0 +1,99 @@
+name: Maven Effective Model Resolver Prototype
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: "NiFi branch, tag, or exact commit SHA"
+        required: true
+        type: string
+        default: "main"
+      max_modules:
+        description: "Maximum reactor POMs to inspect (0 means all)"
+        required: true
+        type: number
+        default: 10
+
+permissions:
+  contents: read
+
+jobs:
+  prototype:
+    name: Resolve bounded NiFi effective-model sample
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout EOSA
+        uses: actions/checkout@v4
+        with:
+          path: eosa
+          persist-credentials: false
+
+      - name: Checkout NiFi source
+        uses: actions/checkout@v4
+        with:
+          repository: mountaingoat-oss/nifi
+          ref: ${{ inputs.source_ref }}
+          path: nifi
+          persist-credentials: false
+
+      - name: Record source revision
+        id: source
+        working-directory: nifi
+        run: |
+          sha="$(git rev-parse HEAD)"
+          echo "source_commit=$sha" >> "$GITHUB_OUTPUT"
+          echo "NiFi source commit: $sha"
+
+      - name: Set up Java 21 and Maven cache
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
+      - name: Set up Maven 3.10.2
+        uses: stCarolas/setup-maven@v5
+        with:
+          maven-version: "3.10.2"
+
+      - name: Verify toolchain
+        run: |
+          java -version
+          mvn -version
+          mvn -version | grep -F "Apache Maven 3.10.2"
+
+      - name: Resolve effective models without application build lifecycle
+        working-directory: nifi
+        env:
+          MAVEN_OPTS: "-Xms128m -Xmx2g -XX:MaxMetaspaceSize=512m"
+          PYTHONUNBUFFERED: "1"
+        run: |
+          python3 ../eosa/scripts/maven_effective_model_prototype.py \
+            --pom pom.xml \
+            --output-dir effective-model-prototype \
+            --max-modules "${{ inputs.max_modules }}"
+
+      - name: Write prototype metadata
+        if: always()
+        working-directory: nifi
+        env:
+          SOURCE_COMMIT: ${{ steps.source.outputs.source_commit }}
+        run: |
+          mkdir -p effective-model-prototype
+          {
+            echo "NiFi repository: mountaingoat-oss/nifi"
+            echo "Resolved NiFi commit: ${SOURCE_COMMIT:-unresolved}"
+            echo "EOSA commit: ${GITHUB_SHA}"
+            echo "Workflow run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            echo "Generated at (UTC): $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          } > effective-model-prototype/prototype-metadata.txt
+
+      - name: Upload prototype evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nifi-effective-model-prototype-${{ steps.source.outputs.source_commit || github.run_id }}
+          path: nifi/effective-model-prototype/
+          if-no-files-found: warn
+          retention-days: 30
