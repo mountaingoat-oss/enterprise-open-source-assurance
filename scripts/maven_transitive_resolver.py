@@ -148,6 +148,14 @@ def select_modules(poms: list[Path], requested: str | None) -> list[Path]:
     return selected
 
 
+def module_root_coordinate(module_pom: Path) -> str:
+    """Return Maven's root G:A:P:V coordinate (root nodes have no scope)."""
+    gav = module_coordinates(module_pom).split(":")
+    pom_root = ET.parse(module_pom).getroot()
+    packaging = (pom_root.findtext("m:packaging", default="jar", namespaces=POM_NS) or "jar").strip()
+    return f"{gav[0]}:{gav[1]}:{packaging}:{gav[2]}"
+
+
 def resolve_module(root_pom: Path, module_pom: Path, output_dir: Path,
                    mvn: str, timeout: int, reactor_coordinates: dict[str, str]) -> dict:
     module = module_coordinates(module_pom)
