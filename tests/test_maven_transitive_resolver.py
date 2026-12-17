@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 from scripts.maven_transitive_resolver import (
-    command_for_module, missing_poms, module_selector,
+    aggregate_node_records, command_for_module, missing_poms, module_selector, select_modules,
     normalize_dot_label, parse_dot_normalized,
 )
 
@@ -14,6 +14,51 @@ class ReactorTransitiveResolverTests(unittest.TestCase):
             root = Path(tmp) / "pom.xml"
             module = Path(tmp) / "nifi-commons" / "nifi-utils" / "pom.xml"
             self.assertEqual("nifi-commons/nifi-utils", module_selector(root, module))
+
+    def test_explicit_module_selection_matches_artifact_ids(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "pom.xml"
+            root.write_text("<project><modelVersion>4.0.0</modelVersion><groupId>org.apache.nifi</groupId><artifactId>nifi-root</artifactId><version>2.14.0-SNAPSHOT</version></project>")
+            module_a = Path(tmp) / "nifi-commons" / "nifi-expression-language" / "pom.xml"
+            module_b = Path(tmp) / "nifi-commons" / "nifi-flow-encryptor" / "pom.xml"
+            module_a.parent.mkdir(parents=True)
+            module_b.parent.mkdir(parents=True)
+            module_a.write_text("<project><modelVersion>4.0.0</modelVersion><groupId>org.apache.nifi</groupId><artifactId>nifi-expression-language</artifactId><version>2.14.0-SNAPSHOT</version></project>")
+            module_b.write_text("<project><modelVersion>4.0.0</modelVersion><groupId>org.apache.nifi</groupId><artifactId>nifi-flow-encryptor</artifactId><version>2.14.0-SNAPSHOT</version></project>")
+            selected = select_modules([root, module_a, module_b], "nifi-expression-language,nifi-flow-encryptor")
+            self.assertEqual([module_a, module_b], selected)
+
+    def test_explicit_module_selection_fails_closed_for_unknown_or_ambiguous(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "pom.xml"
+            root.write_text("<project><modelVersion>4.0.0</modelVersion><groupId>org.apache.nifi</groupId><artifactId>nifi-root</artifactId><version>2.14.0-SNAPSHOT</version></project>")
+            module = Path(tmp) / "module" / "pom.xml"
+            module.parent.mkdir()
+            module.write_text("<project><modelVersion>4.0.0</modelVersion><groupId>org.apache.nifi</groupId><artifactId>module</artifactId><version>1</version></project>")
+            with self.assertRaisesRegex(ValueError, "matched 0 modules"):
+                select_modules([root, module], "not-a-real-module")
+
+    def test_aggregation_merges_node_metadata_from_module_results(self):
+        module_results = [
+            {"module": "module-a", "nodes": [
+                {"coordinate": "org.example:lib:jar:1.0:compile",
+                 "omitted_occurrences": 1, "annotations": ["omitted for duplicate"]}
+            ]},
+            {"module": "module-b", "nodes": [
+                {"coordinate": "org.example:lib:jar:1.0:compile",
+                 "omitted_occurrences": 2, "annotations": ["version managed from 0.9"]},
+                {"coordinate": "org.example:other:jar:2.0:test",
+                 "omitted_occurrences": 0, "annotations": []}
+            ]},
+        ]
+        nodes, modules = aggregate_node_records(module_results)
+        self.assertEqual(3, nodes["org.example:lib:jar:1.0:compile"]["omitted_occurrences"])
+        self.assertEqual(
+            {"omitted for duplicate", "version managed from 0.9"},
+            nodes["org.example:lib:jar:1.0:compile"]["annotations"],
+        )
+        self.assertEqual({"module-a", "module-b"}, modules["org.example:lib:jar:1.0:compile"])
+        self.assertIn("org.example:other:jar:2.0:test", nodes)
 
     def test_root_module_selector(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -27,7 +72,9 @@ class ReactorTransitiveResolverTests(unittest.TestCase):
         self.assertIn("-f", command)
         self.assertIn(str(root), command)
         self.assertIn("-pl", command)
+        self.assertIn("-am", command)
         self.assertIn("module", command)
+        self.assertIn("-DoutputFile=${project.build.directory}/eosa-dependency-tree.dot", command)
         self.assertIn("-DoutputType=dot", command)
         self.assertNotIn("-N", command)
         self.assertNotIn("install", command)
