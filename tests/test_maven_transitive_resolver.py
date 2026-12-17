@@ -87,11 +87,32 @@ class ReactorTransitiveResolverTests(unittest.TestCase):
         self.assertIn("version managed from 5.13.4; omitted for duplicate", annotations[0])
 
     def test_normalizes_managed_version_without_omitted_marker(self):
-        coordinate, omitted, _ = normalize_dot_label(
+        coordinate, omitted, annotations = normalize_dot_label(
             "org.slf4j:slf4j-api:jar:2.0.20:compile (version managed from 1.7.36)"
         )
         self.assertEqual("org.slf4j:slf4j-api:jar:2.0.20:compile", coordinate)
         self.assertFalse(omitted)
+        self.assertEqual(["(version managed from 1.7.36)"], annotations)
+
+    def test_preserves_complete_annotation_parentheses(self):
+        coordinate, omitted, annotations = normalize_dot_label(
+            "org.example:lib:jar:2.0:compile (scope not updated to runtime)"
+        )
+        self.assertEqual("org.example:lib:jar:2.0:compile", coordinate)
+        self.assertFalse(omitted)
+        self.assertEqual(["(scope not updated to runtime)"], annotations)
+
+    def test_parses_root_coordinate_without_scope(self):
+        dot = '''digraph "org.example:app:jar:1.0" {
+          "org.example:app:jar:1.0" -> "org.example:lib:jar:2.0:compile" ;
+        }'''
+        nodes, edges = parse_dot_normalized(dot)
+        self.assertIn("org.example:app:jar:1.0", nodes)
+        self.assertIn("org.example:lib:jar:2.0:compile", nodes)
+        self.assertIn(
+            ("org.example:app:jar:1.0", "org.example:lib:jar:2.0:compile"),
+            edges,
+        )
 
     def test_parses_edges_using_canonical_coordinates(self):
         dot = '''digraph "app" {

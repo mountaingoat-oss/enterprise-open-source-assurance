@@ -22,6 +22,7 @@ except ImportError:
 PLUGIN = "org.apache.maven.plugins:maven-dependency-plugin:3.8.1:tree"
 EDGE_RE = re.compile(r'^\s*"(?P<source>.+?)"\s*->\s*"(?P<target>.+?)"')
 NODE_RE = re.compile(r'^\s*"(?P<node>.+?)"\s*;?\s*$')
+DIGRAPH_RE = re.compile(r'^\s*digraph\s+"(?P<root>[^"]+)"')
 MISSING_POM_RE = re.compile(
     r"The POM for (?P<group>[^:\s]+):(?P<artifact>[^:\s]+):"
     r"(?P<type>[^:\s]+):(?P<version>[^\s]+) is missing"
@@ -58,9 +59,9 @@ def normalize_dot_label(label: str) -> tuple[str, bool, list[str]]:
     cut_points = [p for p in (value.find(" ("), value.find(" - ")) if p >= 0]
     if cut_points:
         cut = min(cut_points)
-        annotations.append(value[cut:].strip().rstrip(")"))
+        annotations.append(value[cut:].strip())
         value = value[:cut].strip()
-    value = value.rstrip(")").strip()
+    value = value.strip()
     return value, omitted, annotations
 
 
@@ -70,7 +71,7 @@ def parse_dot_normalized(dot_text: str) -> tuple[dict[str, dict], set[tuple[str,
 
     def add(label: str) -> str:
         coordinate, omitted, annotations = normalize_dot_label(label)
-        if not coordinate or coordinate.count(":") < 4:
+        if not coordinate or coordinate.count(":") < 3:
             return coordinate
         entry = nodes.setdefault(coordinate, {
             "coordinate": coordinate, "omitted_occurrences": 0,
@@ -82,6 +83,12 @@ def parse_dot_normalized(dot_text: str) -> tuple[dict[str, dict], set[tuple[str,
         return coordinate
 
     for line in dot_text.splitlines():
+        graph_header = DIGRAPH_RE.match(line)
+        if graph_header:
+            # Maven encodes the selected project root in the digraph name,
+            # not as a standalone DOT node declaration.
+            add(graph_header.group("root"))
+            continue
         edge = EDGE_RE.match(line)
         if edge:
             source, target = add(edge.group("source")), add(edge.group("target"))
@@ -148,6 +155,14 @@ def select_modules(poms: list[Path], requested: str | None) -> list[Path]:
     return selected
 
 
+def module_root_coordinate(module_pom: Path) -> str:
+    """Return Maven's root G:A:P:V coordinate (root nodes have no scope)."""
+    gav = module_coordinates(module_pom).split(":")
+    pom_root = ET.parse(module_pom).getroot()
+    packaging = (pom_root.findtext("m:packaging", default="jar", namespaces=POM_NS) or "jar").strip()
+    return f"{gav[0]}:{gav[1]}:{packaging}:{gav[2]}"
+
+
 def resolve_module(root_pom: Path, module_pom: Path, output_dir: Path,
                    mvn: str, timeout: int, reactor_coordinates: dict[str, str]) -> dict:
     module = module_coordinates(module_pom)
@@ -183,6 +198,13 @@ def resolve_module(root_pom: Path, module_pom: Path, output_dir: Path,
     nodes, edges = parse_dot_normalized(dot_path.read_text(encoding="utf-8", errors="replace"))
     if not nodes:
         raise RuntimeError(f"dependency:tree produced an empty graph for {module}")
+    # Maven DOT declares the selected project as G:A:P:V, without a scope.
+    # Keep that root as a first-class node so every edge endpoint is present.
+    root_coordinate = module_root_coordinate(module_pom)
+    nodes.setdefault(root_coordinate, {
+        "coordinate": root_coordinate, "omitted_occurrences": 0,
+        "annotations": set(),
+    })
     missing = missing_poms(completed.stdout or "", reactor_coordinates)
     # Preserve node metadata as JSON-safe records. Returning only coordinate
     # strings here caused collect() to call .items() on a list during merge.
@@ -283,7 +305,10 @@ def collect(root_pom: Path, output_dir: Path, mvn: str = "mvn",
             "omitted_occurrences": details["omitted_occurrences"],
             "annotations": sorted(details["annotations"]),
         }
-        if len(parts) == 5:
+        if len(parts) == 4:
+            # Maven DOT root coordinates use G:A:T:V (no dependency scope).
+            node["version"] = parts[3]
+        elif len(parts) == 5:
             node["version"], node["scope"] = parts[3:5]
         elif len(parts) >= 6:
             node["classifier"], node["version"], node["scope"] = parts[3:6]
