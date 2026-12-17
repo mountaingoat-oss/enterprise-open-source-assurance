@@ -21,9 +21,10 @@ class MavenDependencyGraphTests(unittest.TestCase):
                 '<artifactId>child</artifactId></project>', encoding="utf-8")
             (root / "unlisted").mkdir()
             (root / "unlisted" / "pom.xml").write_text("<project/>", encoding="utf-8")
+            discovered = discover_poms(root / "pom.xml")
             self.assertEqual(
-                ["root", "child"],
-                [p.parent.name for p in discover_poms(root / "pom.xml")],
+                [ (root / "pom.xml").resolve(), (root / "child" / "pom.xml").resolve() ],
+                discovered,
             )
 
     def test_module_coordinates_inherits_parent_group_and_version(self):
