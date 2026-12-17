@@ -7,7 +7,6 @@ on:
       - "scripts/maven_transitive_resolver.py"
       - "tests/test_maven_transitive_resolver.py"
       - "tests/test_maven_dependency_graph.py"
-      - "tests/test_maven_transitive_resolver.py"
       - ".github/workflows/dependency-graph-ci.yml"
   push:
     branches: [main]
