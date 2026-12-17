@@ -123,6 +123,15 @@ class ReactorTransitiveResolverTests(unittest.TestCase):
         self.assertIn("-U", command)
         self.assertLess(command.index("-U"), command.index("-f"))
 
+    def test_command_can_force_maven_update_after_cached_snapshot_miss(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "pom.xml"
+            command = command_for_module(
+                root, "module", Path(tmp) / "out.dot", force_update=True
+            )
+        self.assertIn("-U", command)
+        self.assertLess(command.index("-U"), command.index("-f"))
+
     def test_normalizes_omitted_duplicate_and_mediation_annotations(self):
         label = "(org.junit.jupiter:junit-jupiter-api:jar:6.1.3:test - version managed from 5.13.4; omitted for duplicate)"
         coordinate, omitted, annotations = normalize_dot_label(label)
