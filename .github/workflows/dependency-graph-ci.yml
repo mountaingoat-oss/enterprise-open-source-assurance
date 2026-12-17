@@ -5,6 +5,7 @@ on:
     paths:
       - "scripts/maven_dependency_graph.py"
       - "scripts/maven_transitive_resolver.py"
+      - "tests/test_maven_transitive_resolver.py"
       - "tests/test_maven_dependency_graph.py"
       - "tests/test_maven_transitive_resolver.py"
       - ".github/workflows/dependency-graph-ci.yml"
@@ -12,7 +13,9 @@ on:
     branches: [main]
     paths:
       - "scripts/maven_dependency_graph.py"
+      - "scripts/maven_transitive_resolver.py"
       - "tests/test_maven_dependency_graph.py"
+      - "tests/test_maven_transitive_resolver.py"
       - ".github/workflows/dependency-graph-ci.yml"
 
 permissions:
