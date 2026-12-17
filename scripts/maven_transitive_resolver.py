@@ -247,9 +247,13 @@ def checkpoint_fingerprint(root_pom: Path, selected: list[Path], source_commit: 
     payload = {
         "schema_version": "1",
         "source_commit": source_commit or "unspecified",
-        "root_pom_sha256": hashlib.sha256(root_pom.read_bytes()).hexdigest(),
+        "pom_sha256": {
+            module_selector(root_pom, pom): hashlib.sha256(pom.read_bytes()).hexdigest()
+            for pom in selected
+        },
         "selected_modules": [module_selector(root_pom, pom) for pom in selected],
         "maven_dependency_plugin": "3.8.1",
+        "resolver_implementation": "maven-transitive-resolver-v1",
     }
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
     return hashlib.sha256(canonical).hexdigest()
@@ -258,7 +262,7 @@ def checkpoint_fingerprint(root_pom: Path, selected: list[Path], source_commit: 
 def write_checkpoint(path: Path, payload: dict) -> None:
     """Atomically persist completed module results after every module."""
     temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(json.dumps(payload, indent=2) + "\\n", encoding="utf-8")
+    temporary.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     temporary.replace(path)
 
 
