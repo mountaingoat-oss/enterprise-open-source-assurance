@@ -183,10 +183,7 @@ def resolve_module(root_pom: Path, module_pom: Path, output_dir: Path,
     nodes, edges = parse_dot_normalized(dot_path.read_text(encoding="utf-8", errors="replace"))
     # Maven DOT declares the selected project as G:A:P:V, without a scope.
     # Keep that root as a first-class node so every edge endpoint is present.
-    root_parts = module.split(":")
-    if len(root_parts) != 3:
-        raise RuntimeError(f"Cannot construct root coordinate for {module}")
-    root_coordinate = f"{root_parts[0]}:{root_parts[1]}:jar:{root_parts[2]}"
+    root_coordinate = module_root_coordinate(module_pom)
     nodes.setdefault(root_coordinate, {
         "coordinate": root_coordinate, "omitted_occurrences": 0,
         "annotations": set(),
