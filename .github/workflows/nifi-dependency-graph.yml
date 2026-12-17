@@ -1,0 +1,94 @@
+name: NiFi Maven Dependency Graph Integration
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: "Exact NiFi commit SHA to assess"
+        required: true
+        type: string
+        default: "c2ca197c8f21e9b822b49174e49f45ccfb6c0d20"
+
+permissions:
+  contents: read
+
+jobs:
+  collect-dependency-graph:
+    name: Collect NiFi dependency graph
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Checkout EOSA
+        uses: actions/checkout@v4
+        with:
+          path: eosa
+          persist-credentials: false
+
+      - name: Checkout NiFi source
+        uses: actions/checkout@v4
+        with:
+          repository: mountaingoat-oss/nifi
+          ref: ${{ inputs.source_ref }}
+          path: nifi
+          persist-credentials: false
+
+      - name: Verify source revision
+        working-directory: nifi
+        run: |
+          actual="$(git rev-parse HEAD)"
+          expected="${{ inputs.source_ref }}"
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::Checked out $actual but expected $expected"
+            exit 1
+          fi
+          echo "NiFi source commit: $actual"
+          echo "source_commit=$actual" >> "$GITHUB_OUTPUT"
+        id: source
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Show toolchain and runner capacity
+        run: |
+          java -version
+          mvn -version
+          python3 --version
+          free -h
+          nproc
+
+      - name: Collect module-aware dependency graph
+        working-directory: nifi
+        env:
+          MAVEN_OPTS: "-Xms256m -Xmx4g -XX:MaxMetaspaceSize=1g"
+        run: |
+          python3 ../eosa/scripts/maven_dependency_graph.py \
+            --pom pom.xml \
+            --output-dir eosa-dependency-graph \
+            --timeout 900
+
+      - name: Write collection metadata
+        if: always()
+        working-directory: nifi
+        env:
+          SOURCE_COMMIT: ${{ steps.source.outputs.source_commit }}
+        run: |
+          mkdir -p eosa-dependency-graph
+          {
+            echo "NiFi repository: mountaingoat-oss/nifi"
+            echo "NiFi commit: ${SOURCE_COMMIT:-unresolved}"
+            echo "EOSA commit: ${GITHUB_SHA}"
+            echo "Workflow run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            echo "Generated at (UTC): $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          } > eosa-dependency-graph/collection-metadata.txt
+
+      - name: Upload dependency graph evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nifi-dependency-graph-${{ github.run_id }}
+          path: nifi/eosa-dependency-graph/
+          if-no-files-found: warn
+          retention-days: 14
