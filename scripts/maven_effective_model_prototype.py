@@ -25,7 +25,7 @@ except ImportError:
 
 HELP_PLUGIN = "org.apache.maven.plugins:maven-help-plugin:3.5.1:effective-pom"
 NS = {"m": "http://maven.apache.org/POM/4.0.0"}
-UNRESOLVED = re.compile(r"\\$\\{[^}]+\\}")
+UNRESOLVED = re.compile(r"\$\{[^}]+\}")
 
 
 def value(parent: ET.Element, name: str) -> str | None:
