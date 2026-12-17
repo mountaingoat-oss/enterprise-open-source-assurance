@@ -36,15 +36,21 @@ def module_selector(root_pom: Path, module_pom: Path) -> str:
 
 
 def command_for_module(root_pom: Path, selector: str, dot_path: Path,
-                       mvn: str = "mvn") -> list[str]:
+                       mvn: str = "mvn", *, force_update: bool = False) -> list[str]:
     # -am is essential: -pl alone builds a one-project reactor and prevents
     # Maven's workspace reader from seeing sibling NiFi SNAPSHOT artifacts.
     # The project.build.directory expression gives each selected/upstream
     # reactor project its own output file, avoiding collisions during -am.
-    return [mvn, "-B", "-ntp", "-f", str(root_pom), "-pl", selector, "-am",
-            PLUGIN, "-DoutputType=dot",
-            "-DoutputFile=${project.build.directory}/eosa-dependency-tree.dot",
-            "-Dverbose"]
+    command = [mvn, "-B", "-ntp", "-f", str(root_pom), "-pl", selector, "-am",
+               PLUGIN, "-DoutputType=dot",
+               "-DoutputFile=${project.build.directory}/eosa-dependency-tree.dot",
+               "-Dverbose"]
+    if force_update:
+        # Earlier module runs may have cached "not found" results for reactor
+        # artifacts that are produced later in the selected upstream reactor.
+        # Force Maven to re-check them rather than trusting stale negative cache.
+        command.insert(1, "-U")
+    return command
 
 
 def normalize_dot_label(label: str) -> tuple[str, bool, list[str]]:
@@ -164,12 +170,14 @@ def module_root_coordinate(module_pom: Path) -> str:
 
 
 def resolve_module(root_pom: Path, module_pom: Path, output_dir: Path,
-                   mvn: str, timeout: int, reactor_coordinates: dict[str, str]) -> dict:
+                   mvn: str, timeout: int, reactor_coordinates: dict[str, str],
+                   force_update: bool = False) -> dict:
     module = module_coordinates(module_pom)
     selector = module_selector(root_pom, module_pom)
     safe_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", module)
     dot_path = output_dir / f"{safe_name}.dot"
-    command = command_for_module(root_pom, selector, dot_path, mvn)
+    command = command_for_module(root_pom, selector, dot_path, mvn,
+                                 force_update=force_update)
     print(f"[RESOLVER] Module: {module}", flush=True)
     print(f"[RESOLVER] Reactor selector: {selector}", flush=True)
     print(f"[RESOLVER] Command: {' '.join(command)}", flush=True)
@@ -316,6 +324,10 @@ def collect(root_pom: Path, output_dir: Path, mvn: str = "mvn",
     completed = saved["completed"]
     failures = []
     results = []
+    # SNAPSHOT dependencies can be checked before the reactor module that
+    # produces them has run. Maven then caches the negative lookup in the
+    # local repository; force an update for subsequent module invocations.
+    force_update = False
     for pom in selected:
         selector = module_selector(root_pom, pom)
         module = module_coordinates(pom)
@@ -329,11 +341,17 @@ def collect(root_pom: Path, output_dir: Path, mvn: str = "mvn",
             continue
         try:
             result = resolve_module(root_pom, pom, output_dir, mvn,
-                                    timeout, reactor_coordinates)
+                                    timeout, reactor_coordinates,
+                                    force_update=force_update)
             results.append(result)
             completed[selector] = result
         except Exception as exc:
-            failures.append({"pom": str(pom), "module": module, "error": str(exc)})
+            error = str(exc)
+            failures.append({"pom": str(pom), "module": module, "error": error})
+            if "was not found in" in error or "Could not find artifact" in error:
+                force_update = True
+                print("[RESOLVER] Enabling Maven -U for subsequent modules after "
+                      "a cached/missing artifact resolution failure.", flush=True)
             print(f"[RESOLVER] FAILED {pom}: {exc}", file=sys.stderr, flush=True)
         checkpoint = {
             "schema_version": "1",
