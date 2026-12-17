@@ -82,6 +82,12 @@ def parse_dot_normalized(dot_text: str) -> tuple[dict[str, dict], set[tuple[str,
         return coordinate
 
     for line in dot_text.splitlines():
+        graph_header = DIGRAPH_RE.match(line)
+        if graph_header:
+            # Maven encodes the selected project root in the digraph name,
+            # not as a standalone DOT node declaration.
+            add(graph_header.group("root"))
+            continue
         edge = EDGE_RE.match(line)
         if edge:
             source, target = add(edge.group("source")), add(edge.group("target"))
