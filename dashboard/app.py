@@ -67,6 +67,7 @@ with database() as conn:
     if conn.execute(text("SELECT 1 FROM register_state WHERE id=1")).fetchone() is None:
         conn.execute(text("INSERT INTO register_state(id,document) VALUES(1,:document)"),{"document":json.dumps(new_register("Apache NiFi"))})
     conn.execute(text("""CREATE TABLE IF NOT EXISTS graph_snapshots (assessment_id VARCHAR(120) PRIMARY KEY, source_commit VARCHAR(64) NOT NULL, product VARCHAR(200) NOT NULL, schema_version VARCHAR(100) NOT NULL, graph_document TEXT NOT NULL, node_count INTEGER NOT NULL, edge_count INTEGER NOT NULL, module_count INTEGER NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)"""))
+    conn.execute(text("""CREATE TABLE IF NOT EXISTS graph_upload_chunks (assessment_id VARCHAR(120) NOT NULL, chunk_index INTEGER NOT NULL, total_chunks INTEGER NOT NULL, metadata TEXT NOT NULL, modules TEXT NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (assessment_id, chunk_index))"""))
 
 def current_user(request:Request):
     if AUTH_DISABLED: return "local-development"
@@ -311,6 +312,153 @@ async def ingest_graph_from_github(request: Request):
             {"id": assessment_id, "commit": source_commit, "product": product,
              "schema": graph["schema_version"], "document": document,
              "nodes": node_count, "edges": edge_count, "modules": len(modules)})
+    return {"assessment_id": assessment_id, "duplicate": False, "modules": len(modules),
+            "nodes": node_count, "edges": edge_count, "status": "persisted"}
+
+
+
+def _verify_graph_ingest_token(request: Request):
+    if not EOSA_INGEST_TOKEN:
+        raise HTTPException(503, "Machine ingestion is not configured")
+    scheme, _, credential = request.headers.get("authorization", "").partition(" ")
+    if scheme.lower() != "bearer" or not credential or not hmac.compare_digest(
+        credential.encode("utf-8"), EOSA_INGEST_TOKEN.encode("utf-8")
+    ):
+        raise HTTPException(401, "Invalid ingestion credentials")
+
+
+async def _read_bounded_json(request: Request, limit: int = 10 * 1024 * 1024):
+    chunks, total = [], 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > limit:
+            raise HTTPException(413, "Graph upload chunk exceeds 10 MiB")
+        chunks.append(chunk)
+    try:
+        value = json.loads(b"".join(chunks).decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise HTTPException(400, "Request body must be valid UTF-8 JSON") from exc
+    if not isinstance(value, dict):
+        raise HTTPException(400, "Expected a JSON object")
+    return value
+
+
+@app.post("/api/graphs/ingest/github/chunk")
+async def ingest_graph_chunk(request: Request):
+    """Stage one bounded group of modules; staged data is not visible as a graph."""
+    _verify_graph_ingest_token(request)
+    envelope = await _read_bounded_json(request)
+    assessment_id = str(envelope.get("assessment_id") or "").strip()
+    source_commit = str(envelope.get("source_commit") or "").strip()
+    product = str(envelope.get("product") or "").strip()
+    index, total = envelope.get("chunk_index"), envelope.get("total_chunks")
+    metadata = envelope.get("graph_metadata")
+    modules = envelope.get("module_results", [])
+    nodes = envelope.get("nodes", [])
+    edges = envelope.get("edges", [])
+    if not assessment_id or len(assessment_id) > 120:
+        raise HTTPException(400, "assessment_id is required")
+    if len(source_commit) not in (40, 64) or any(x not in "0123456789abcdefABCDEF" for x in source_commit):
+        raise HTTPException(400, "source_commit must be a hexadecimal commit")
+    if not product or not isinstance(metadata, dict) or not isinstance(modules, list) or not isinstance(nodes, list) or not isinstance(edges, list) or not (modules or nodes or edges):
+        raise HTTPException(400, "product, graph_metadata and at least one graph array are required")
+    if not isinstance(index, int) or not isinstance(total, int) or total < 1 or total > 1000 or index < 0 or index >= total:
+        raise HTTPException(400, "Invalid chunk_index or total_chunks")
+    if metadata.get("source_commit") != source_commit:
+        raise HTTPException(409, "Graph source_commit does not match the envelope")
+    if metadata.get("schema_version") != "1.4-reactor-transitive-batched-occurrences":
+        raise HTTPException(422, "Unsupported dependency graph schema")
+    if metadata.get("collection_status") != "complete":
+        raise HTTPException(422, "Incomplete dependency graphs cannot be staged")
+    metadata_json = json.dumps(metadata, separators=(",", ":"), ensure_ascii=False)
+    modules_json = json.dumps({"module_results": modules, "nodes": nodes, "edges": edges}, separators=(",", ":"), ensure_ascii=False)
+    with database() as conn:
+        if conn.execute(text("SELECT 1 FROM graph_snapshots WHERE assessment_id=:id"), {"id": assessment_id}).fetchone():
+            raise HTTPException(409, "Assessment graph is already finalized")
+        prior = conn.execute(text("SELECT total_chunks, metadata, modules FROM graph_upload_chunks WHERE assessment_id=:id AND chunk_index=:idx"),
+                             {"id": assessment_id, "idx": index}).fetchone()
+        if prior:
+            if prior[0] == total and prior[1] == metadata_json and prior[2] == modules_json:
+                return {"assessment_id": assessment_id, "chunk_index": index, "duplicate": True, "status": "staged"}
+            raise HTTPException(409, "Chunk index already exists with different content")
+        existing = conn.execute(text("SELECT total_chunks, metadata FROM graph_upload_chunks WHERE assessment_id=:id LIMIT 1"),
+                                 {"id": assessment_id}).fetchone()
+        if existing and (existing[0] != total or existing[1] != metadata_json):
+            raise HTTPException(409, "Chunk metadata does not match this assessment upload")
+        conn.execute(text("""INSERT INTO graph_upload_chunks
+            (assessment_id,chunk_index,total_chunks,metadata,modules)
+            VALUES (:id,:idx,:total,:metadata,:modules)"""),
+            {"id": assessment_id, "idx": index, "total": total, "metadata": metadata_json, "modules": modules_json})
+        received = conn.execute(text("SELECT COUNT(*) FROM graph_upload_chunks WHERE assessment_id=:id"),
+                                 {"id": assessment_id}).scalar_one()
+    return {"assessment_id": assessment_id, "chunk_index": index, "received_chunks": received,
+            "total_chunks": total, "status": "staged"}
+
+
+@app.post("/api/graphs/ingest/github/finalize")
+async def finalize_graph_upload(request: Request):
+    """Publish a graph only after every chunk and all graph invariants validate."""
+    _verify_graph_ingest_token(request)
+    envelope = await _read_bounded_json(request, 1024 * 1024)
+    assessment_id = str(envelope.get("assessment_id") or "").strip()
+    expected_modules = envelope.get("expected_modules")
+    if not assessment_id or not isinstance(expected_modules, int) or expected_modules < 1:
+        raise HTTPException(400, "assessment_id and positive expected_modules are required")
+    with database() as conn:
+        rows = conn.execute(text("""SELECT chunk_index,total_chunks,metadata,modules
+            FROM graph_upload_chunks WHERE assessment_id=:id ORDER BY chunk_index"""),
+            {"id": assessment_id}).fetchall()
+        if not rows:
+            raise HTTPException(409, "No graph chunks have been staged")
+        total = rows[0][1]
+        if len(rows) != total or [r[0] for r in rows] != list(range(total)):
+            raise HTTPException(409, f"Graph upload incomplete: received {len(rows)} of {total} chunks")
+        if any(r[1] != total or r[2] != rows[0][2] for r in rows):
+            raise HTTPException(409, "Graph chunks have inconsistent metadata")
+        metadata = json.loads(rows[0][2])
+        modules, graph_nodes, graph_edges = [], [], []
+        for row in rows:
+            part = json.loads(row[3])
+            if not isinstance(part, dict) or any(not isinstance(part.get(k, []), list) for k in ("module_results", "nodes", "edges")):
+                raise HTTPException(422, "Invalid staged graph chunk")
+            modules.extend(part.get("module_results", []))
+            graph_nodes.extend(part.get("nodes", []))
+            graph_edges.extend(part.get("edges", []))
+        if len(modules) != expected_modules:
+            raise HTTPException(409, f"Expected {expected_modules} modules but received {len(modules)}")
+        discovered, selected, resolved = (metadata.get(k) for k in
+            ("modules_discovered", "modules_selected", "modules_resolved"))
+        if not (isinstance(discovered, int) and discovered > 0 and discovered == selected == resolved == len(modules)):
+            raise HTTPException(422, "Graph module coverage is inconsistent")
+        if metadata.get("modules_failed") != 0 or metadata.get("integrity_errors"):
+            raise HTTPException(422, "Graph contains failed modules or integrity errors")
+        selectors, node_count, edge_count = set(), 0, 0
+        for module in modules:
+            if not isinstance(module, dict) or not isinstance(module.get("nodes"), list) or not isinstance(module.get("edges"), list):
+                raise HTTPException(422, "Every module must contain nodes and edges arrays")
+            selector = str(module.get("module_selector") or module.get("module") or "")
+            if not selector or selector in selectors:
+                raise HTTPException(422, "Module selectors must be present and unique")
+            selectors.add(selector)
+            node_count += len(module["nodes"])
+            edge_count += len(module["edges"])
+        graph = {**metadata, "nodes": graph_nodes, "edges": graph_edges, "module_results": modules}
+        document = json.dumps(graph, separators=(",", ":"), ensure_ascii=False)
+        prior = conn.execute(text("SELECT source_commit,graph_document FROM graph_snapshots WHERE assessment_id=:id"),
+                             {"id": assessment_id}).fetchone()
+        if prior:
+            if prior[0] == metadata.get("source_commit") and prior[1] == document:
+                conn.execute(text("DELETE FROM graph_upload_chunks WHERE assessment_id=:id"), {"id": assessment_id})
+                return {"assessment_id": assessment_id, "duplicate": True, "modules": len(modules),
+                        "nodes": node_count, "edges": edge_count, "status": "persisted"}
+            raise HTTPException(409, "Assessment graph already exists with different content")
+        conn.execute(text("""INSERT INTO graph_snapshots
+            (assessment_id,source_commit,product,schema_version,graph_document,node_count,edge_count,module_count)
+            VALUES (:id,:commit,:product,:schema,:document,:nodes,:edges,:modules)"""),
+            {"id": assessment_id, "commit": metadata["source_commit"], "product": envelope.get("product") or "Apache NiFi",
+             "schema": metadata["schema_version"], "document": document,
+             "nodes": node_count, "edges": edge_count, "modules": len(modules)})
+        conn.execute(text("DELETE FROM graph_upload_chunks WHERE assessment_id=:id"), {"id": assessment_id})
     return {"assessment_id": assessment_id, "duplicate": False, "modules": len(modules),
             "nodes": node_count, "edges": edge_count, "status": "persisted"}
 
