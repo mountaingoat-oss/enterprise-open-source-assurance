@@ -75,7 +75,7 @@ class DashboardApiTests(unittest.TestCase):
         self.assertEqual(retry.status_code, 200, retry.text)
         self.assertTrue(retry.json()["duplicate"])
         changed = json.loads(json.dumps(envelope))
-        changed["findings_document"]["findings"][0]["severity"] = "CRITICAL"
+        changed["impact_document"]["out_of_scope_findings"][0]["reason"] = "Changed impact evidence"
         conflict = self.client.post(url, json=changed, headers=headers)
         self.assertEqual(conflict.status_code, 409)
 
