@@ -138,6 +138,13 @@ jobs:
             --graph graph-evidence/transitive-dependency-graph.json \
             --findings source-evidence/vulnerability-findings.json \
             --output-dir vulnerability-impact
+      - name: Find module candidates for unknown-version Maven findings
+        run: |
+          set -euo pipefail
+          python scripts/vulnerability_package_candidates.py \
+            --graph graph-evidence/transitive-dependency-graph.json \
+            --findings source-evidence/vulnerability-findings.json \
+            --output-dir vulnerability-package-candidates
       - name: Assemble unified assessment package
         shell: bash
         env:
@@ -149,6 +156,7 @@ jobs:
           cp -a source-evidence unified-assessment/source-evidence
           cp -a graph-evidence unified-assessment/dependency-graph
           cp -a vulnerability-impact unified-assessment/vulnerability-impact
+          cp -a vulnerability-package-candidates unified-assessment/vulnerability-package-candidates
           {
             echo "# EOSA Unified NiFi Assessment"
             echo
@@ -164,6 +172,9 @@ jobs:
             echo
             echo "## Vulnerability-to-module impact analysis"
             cat vulnerability-impact/vulnerability-impact.md
+            echo
+            echo "## Unknown-version package candidates"
+            cat vulnerability-package-candidates/vulnerability-package-candidates.md
             echo
             echo "## Interpretation"
             echo "Selected Maven paths establish dependency presence, not vulnerable-code reachability or exploitability. Findings without selected-path matches remain unresolved for applicability and must not be automatically marked not affected. Human review is required before remediation or deployment decisions."
