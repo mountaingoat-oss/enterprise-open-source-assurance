@@ -473,48 +473,44 @@ async def finalize_graph_upload(request: Request):
             # PostgreSQL performs the large JSON aggregation. Only the final
             # database row is materialized by the application, avoiding Python
             # copies of the complete graph (which can exceed Render's RAM limit).
-            assembled = conn.execute(text("""SELECT (
-                CAST(:metadata AS jsonb)
-                || jsonb_build_object(
-                    'module_results', COALESCE((
-                        SELECT jsonb_agg(item ORDER BY chunk_index, ordinal)
-                        FROM graph_upload_chunks c
-                        CROSS JOIN LATERAL jsonb_array_elements(
-                            CAST(c.modules AS jsonb)->'module_results'
-                        ) WITH ORDINALITY AS e(item, ordinal)
-                        WHERE c.assessment_id=:id
-                    ), '[]'::jsonb),
-                    'nodes', COALESCE((
-                        SELECT jsonb_agg(item ORDER BY chunk_index, ordinal)
-                        FROM graph_upload_chunks c
-                        CROSS JOIN LATERAL jsonb_array_elements(
-                            CAST(c.modules AS jsonb)->'nodes'
-                        ) WITH ORDINALITY AS e(item, ordinal)
-                        WHERE c.assessment_id=:id
-                    ), '[]'::jsonb),
-                    'edges', COALESCE((
-                        SELECT jsonb_agg(item ORDER BY chunk_index, ordinal)
-                        FROM graph_upload_chunks c
-                        CROSS JOIN LATERAL jsonb_array_elements(
-                            CAST(c.modules AS jsonb)->'edges'
-                        ) WITH ORDINALITY AS e(item, ordinal)
-                        WHERE c.assessment_id=:id
-                    ), '[]'::jsonb)
-                )
-            )::text"""), {"metadata": metadata_json, "id": assessment_id}).scalar_one()
             if prior:
-                if prior[0] == metadata.get("source_commit") and prior[1] == assembled:
-                    conn.execute(text("DELETE FROM graph_upload_chunks WHERE assessment_id=:id"),
-                                 {"id": assessment_id})
-                    return {"assessment_id": assessment_id, "duplicate": True, "modules": module_count,
-                            "nodes": node_count, "edges": edge_count, "status": "persisted"}
                 raise HTTPException(409, "Assessment graph already exists with different content")
             conn.execute(text("""INSERT INTO graph_snapshots
                 (assessment_id,source_commit,product,schema_version,graph_document,node_count,edge_count,module_count)
-                VALUES (:id,:commit,:product,:schema,:document,:nodes,:edges,:modules)"""),
+                SELECT :id,:commit,:product,:schema,
+                    (
+                        CAST(:metadata AS jsonb)
+                        || jsonb_build_object(
+                            'module_results', COALESCE((
+                                SELECT jsonb_agg(item ORDER BY chunk_index, ordinal)
+                                FROM graph_upload_chunks c
+                                CROSS JOIN LATERAL jsonb_array_elements(
+                                    CAST(c.modules AS jsonb)->'module_results'
+                                ) WITH ORDINALITY AS e(item, ordinal)
+                                WHERE c.assessment_id=:id
+                            ), '[]'::jsonb),
+                            'nodes', COALESCE((
+                                SELECT jsonb_agg(item ORDER BY chunk_index, ordinal)
+                                FROM graph_upload_chunks c
+                                CROSS JOIN LATERAL jsonb_array_elements(
+                                    CAST(c.modules AS jsonb)->'nodes'
+                                ) WITH ORDINALITY AS e(item, ordinal)
+                                WHERE c.assessment_id=:id
+                            ), '[]'::jsonb),
+                            'edges', COALESCE((
+                                SELECT jsonb_agg(item ORDER BY chunk_index, ordinal)
+                                FROM graph_upload_chunks c
+                                CROSS JOIN LATERAL jsonb_array_elements(
+                                    CAST(c.modules AS jsonb)->'edges'
+                                ) WITH ORDINALITY AS e(item, ordinal)
+                                WHERE c.assessment_id=:id
+                            ), '[]'::jsonb)
+                        )
+                    )::text,
+                    :nodes,:edges,:modules"""),
                 {"id": assessment_id, "commit": metadata["source_commit"],
                  "product": envelope.get("product") or "Apache NiFi",
-                 "schema": metadata["schema_version"], "document": assembled,
+                 "schema": metadata["schema_version"], "metadata": metadata_json,
                  "nodes": node_count, "edges": edge_count, "modules": module_count})
         else:
             # SQLite is used for local development/tests; its small fixtures can
