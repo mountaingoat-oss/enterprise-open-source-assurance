@@ -23,8 +23,9 @@ The workflow pins the branch/tag to a commit before starting either assessment b
 
 ## Reusable components
 
-- maven-reactor-transitive-resolver.yml remains independently runnable and is also callable by the orchestrator.
-- nifi-assessment.yml remains independently runnable and is also callable by the orchestrator.
+- maven-reactor-transitive-resolver.yml is an internal reusable component and remains covered by pull-request validation.
+- nifi-assessment.yml is an internal reusable component.
+- Neither component exposes a separate manual trigger; the unified workflow is the only manual assessment entry point.
 - The unified workflow calls both reusable workflows in the same GitHub Actions run, so their artifacts can be consumed by the final impact/report job.
 
 ## Output
