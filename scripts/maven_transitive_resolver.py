@@ -11,6 +11,7 @@ import sys
 import time
 import xml.etree.ElementTree as ET
 from collections import defaultdict
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -163,6 +164,69 @@ def module_root_coordinate(module_pom: Path) -> str:
     return f"{gav[0]}:{gav[1]}:{packaging}:{gav[2]}"
 
 
+
+def _children(element: ET.Element, name: str) -> list[ET.Element]:
+    """Return direct XML children by local tag name, namespace-independent."""
+    return [child for child in list(element)
+            if child.tag.rsplit("}", 1)[-1] == name]
+
+
+@contextmanager
+def without_maven_plugin_dependencies(poms: list[Path]):
+    """Temporarily remove build-plugin dependencies while collecting project deps.
+
+    Plugin dependencies are not application dependencies. Maven nevertheless
+    resolves them while constructing project plugin realms; this can make a
+    metadata-only dependency:tree fail when a plugin depends on reactor-built
+    artifacts (for example NiFi's assembly ZIP and NARs). Remove only
+    <build>/<plugins>/<plugin>/<dependencies> and pluginManagement equivalents.
+    Project <dependencies>, dependencyManagement, profiles and parent models
+    remain intact. Every POM is restored byte-for-byte, including on failure.
+    """
+    originals: dict[Path, bytes] = {}
+    removed = 0
+    try:
+        for pom in poms:
+            original = pom.read_bytes()
+            try:
+                root = ET.fromstring(original)
+            except ET.ParseError:
+                continue
+
+            builds = _children(root, "build")
+            for profiles in _children(root, "profiles"):
+                for profile in _children(profiles, "profile"):
+                    builds.extend(_children(profile, "build"))
+
+            changed = False
+            for build in builds:
+                plugin_containers = _children(build, "plugins")
+                for management in _children(build, "pluginManagement"):
+                    plugin_containers.extend(_children(management, "plugins"))
+                for plugins in plugin_containers:
+                    for plugin in _children(plugins, "plugin"):
+                        for dependencies in _children(plugin, "dependencies"):
+                            plugin.remove(dependencies)
+                            removed += 1
+                            changed = True
+
+            if changed:
+                originals[pom] = original
+                # ElementTree otherwise invents an ns0 prefix for Maven's
+                # default namespace. Maven's model reader expects the POM
+                # root element in the default namespace (<project ...>).
+                namespace = root.tag[1:].split("}", 1)[0] if root.tag.startswith("{") else ""
+                if namespace:
+                    ET.register_namespace("", namespace)
+                ET.ElementTree(root).write(
+                    pom, encoding="utf-8", xml_declaration=True
+                )
+        yield removed
+    finally:
+        for pom, original in originals.items():
+            pom.write_bytes(original)
+
+
 def resolve_module(root_pom: Path, module_pom: Path, output_dir: Path,
                    mvn: str, timeout: int, reactor_coordinates: dict[str, str]) -> dict:
     module = module_coordinates(module_pom)
@@ -264,24 +328,31 @@ def collect(root_pom: Path, output_dir: Path, mvn: str = "mvn",
     else:
         selected = poms[:max_modules] if max_modules > 0 else poms
     results, failures = [], []
-    for index, pom in enumerate(selected, 1):
-        try:
-            results.append(resolve_module(root_pom, pom, output_dir, mvn,
-                                          timeout, reactor_coordinates))
-        except Exception as exc:
-            failures.append({"pom": str(pom), "error": str(exc)})
-            print(f"[RESOLVER] FAILED {pom}: {exc}", file=sys.stderr, flush=True)
-        progress = {
-            "schema_version": "1.1-reactor-transitive",
-            "status": "incomplete", "modules_discovered": len(poms),
-            "modules_selected": len(selected), "modules_processed": index,
-            "modules_resolved": len(results), "modules_failed": len(failures),
-            "failures": failures,
-        }
-        (output_dir / "resolver-progress.json").write_text(
-            json.dumps(progress, indent=2) + "\n", encoding="utf-8")
-        print(f"[RESOLVER] Progress {index}/{len(selected)}; "
-              f"resolved={len(results)}; failed={len(failures)}", flush=True)
+    # Plugin dependencies are unrelated to the application dependency graph.
+    # Sanitize the reactor once for the whole collection, not once per module.
+    with without_maven_plugin_dependencies(poms) as stripped:
+        if stripped:
+            print(f"[RESOLVER] Temporarily excluded {stripped} build-plugin "
+                  "dependency block(s); these are not project dependencies",
+                  flush=True)
+        for index, pom in enumerate(selected, 1):
+            try:
+                results.append(resolve_module(root_pom, pom, output_dir, mvn,
+                                              timeout, reactor_coordinates))
+            except Exception as exc:
+                failures.append({"pom": str(pom), "error": str(exc)})
+                print(f"[RESOLVER] FAILED {pom}: {exc}", file=sys.stderr, flush=True)
+            progress = {
+                "schema_version": "1.1-reactor-transitive",
+                "status": "incomplete", "modules_discovered": len(poms),
+                "modules_selected": len(selected), "modules_processed": index,
+                "modules_resolved": len(results), "modules_failed": len(failures),
+                "failures": failures,
+            }
+            (output_dir / "resolver-progress.json").write_text(
+                json.dumps(progress, indent=2) + "\n", encoding="utf-8")
+            print(f"[RESOLVER] Progress {index}/{len(selected)}; "
+                  f"resolved={len(results)}; failed={len(failures)}", flush=True)
 
     all_nodes, node_modules = aggregate_node_records(results)
     all_edges: set[tuple[str, str]] = set()
