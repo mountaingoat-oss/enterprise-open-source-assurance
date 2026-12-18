@@ -99,6 +99,18 @@ class ReactorTransitiveResolverTests(unittest.TestCase):
             root = Path(tmp) / "pom.xml"
             self.assertEqual(".", module_selector(root, root))
 
+    def test_command_materializes_upstream_snapshots_before_dependency_tree(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "pom.xml"
+            command = command_for_module(root, "nifi-connectors", Path(tmp) / "out.dot")
+        install_index = command.index("install")
+        plugin_index = command.index("org.apache.maven.plugins:maven-dependency-plugin:3.8.1:tree")
+        self.assertLess(install_index, plugin_index)
+        self.assertIn("-am", command)
+        self.assertIn("-DskipTests", command)
+        self.assertNotIn("package", command)
+        self.assertNotIn("verify", command)
+
     def test_command_uses_root_reactor_and_selected_module(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "pom.xml"
