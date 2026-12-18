@@ -28,7 +28,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: eosa-unified-nifi-\${{ github.ref }}-\${{ github.run_id }}
+  group: eosa-unified-nifi-${{ github.ref }}-${{ github.run_id }}
   cancel-in-progress: false
 
 jobs:
@@ -36,13 +36,13 @@ jobs:
     name: Pin NiFi source revision
     runs-on: ubuntu-latest
     outputs:
-      source_commit: \${{ steps.source.outputs.commit }}
+      source_commit: ${{ steps.source.outputs.commit }}
     steps:
       - name: Checkout requested NiFi revision
         uses: actions/checkout@v4
         with:
           repository: mountaingoat-oss/nifi
-          ref: \${{ inputs.source_ref }}
+          ref: ${{ inputs.source_ref }}
           path: nifi
           persist-credentials: false
       - name: Record immutable source commit
@@ -59,11 +59,11 @@ jobs:
     needs: resolve-source
     uses: ./.github/workflows/maven-reactor-transitive-resolver.yml
     with:
-      source_ref: \${{ needs.resolve-source.outputs.source_commit }}
+      source_ref: ${{ needs.resolve-source.outputs.source_commit }}
       modules: ""
       max_modules: "0"
-      batch_count: \${{ inputs.batch_count }}
-      max_parallel: \${{ inputs.max_parallel }}
+      batch_count: ${{ inputs.batch_count }}
+      max_parallel: ${{ inputs.max_parallel }}
     secrets: inherit
 
   security-assessment:
@@ -72,20 +72,20 @@ jobs:
     uses: ./.github/workflows/nifi-assessment.yml
     with:
       source_repository: mountaingoat-oss/nifi
-      product_name: \${{ inputs.product_name }}
-      source_ref: \${{ needs.resolve-source.outputs.source_commit }}
+      product_name: ${{ inputs.product_name }}
+      source_ref: ${{ needs.resolve-source.outputs.source_commit }}
       submit_dashboard: false
     secrets: inherit
 
   impact-and-report:
     name: Analyze vulnerability impact and publish unified report
     needs: [resolve-source, dependency-graph, security-assessment]
-    if: \${{ needs.resolve-source.result == 'success' && needs.dependency-graph.result == 'success' && needs.security-assessment.result == 'success' }}
+    if: ${{ needs.resolve-source.result == 'success' && needs.dependency-graph.result == 'success' && needs.security-assessment.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      EOSA_INGEST_URL: \${{ secrets.EOSA_INGEST_URL }}
-      EOSA_INGEST_TOKEN: \${{ secrets.EOSA_INGEST_TOKEN }}
+      EOSA_INGEST_URL: ${{ secrets.EOSA_INGEST_URL }}
+      EOSA_INGEST_TOKEN: ${{ secrets.EOSA_INGEST_TOKEN }}
     steps:
       - name: Checkout EOSA
         uses: actions/checkout@v4
@@ -94,17 +94,17 @@ jobs:
       - name: Download complete dependency graph
         uses: actions/download-artifact@v4
         with:
-          name: nifi-transitive-dependency-graph-\${{ needs.resolve-source.outputs.source_commit }}
+          name: nifi-transitive-dependency-graph-${{ needs.resolve-source.outputs.source_commit }}
           path: graph-evidence
       - name: Download source assessment evidence
         uses: actions/download-artifact@v4
         with:
-          name: eosa-source-assessment-\${{ github.run_id }}
+          name: eosa-source-assessment-${{ github.run_id }}
           path: source-evidence
       - name: Verify evidence belongs to the same source commit
         shell: bash
         env:
-          EXPECTED_COMMIT: \${{ needs.resolve-source.outputs.source_commit }}
+          EXPECTED_COMMIT: ${{ needs.resolve-source.outputs.source_commit }}
         run: |
           set -euo pipefail
           test "$(cat source-evidence/source-commit.txt)" = "$EXPECTED_COMMIT"
@@ -141,8 +141,8 @@ jobs:
       - name: Assemble unified assessment package
         shell: bash
         env:
-          SOURCE_COMMIT: \${{ needs.resolve-source.outputs.source_commit }}
-          PRODUCT_NAME: \${{ inputs.product_name }}
+          SOURCE_COMMIT: ${{ needs.resolve-source.outputs.source_commit }}
+          PRODUCT_NAME: ${{ inputs.product_name }}
         run: |
           set -euo pipefail
           mkdir -p unified-assessment
@@ -172,18 +172,18 @@ jobs:
       - name: Upload single unified assessment artifact
         uses: actions/upload-artifact@v4
         with:
-          name: eosa-unified-nifi-assessment-\${{ github.run_id }}
+          name: eosa-unified-nifi-assessment-${{ github.run_id }}
           path: unified-assessment/
           if-no-files-found: error
           retention-days: 90
       - name: Submit normalized findings to EOSA dashboard
-        if: \${{ env.EOSA_INGEST_URL != '' && env.EOSA_INGEST_TOKEN != '' }}
+        if: ${{ env.EOSA_INGEST_URL != '' && env.EOSA_INGEST_TOKEN != '' }}
         shell: bash
         env:
-          ASSESSMENT_ID: \${{ github.run_id }}
-          SOURCE_COMMIT: \${{ needs.resolve-source.outputs.source_commit }}
-          PRODUCT: \${{ inputs.product_name }}
-          FINDINGS_FILE: \${{ github.workspace }}/source-evidence/vulnerability-findings.json
+          ASSESSMENT_ID: ${{ github.run_id }}
+          SOURCE_COMMIT: ${{ needs.resolve-source.outputs.source_commit }}
+          PRODUCT: ${{ inputs.product_name }}
+          FINDINGS_FILE: ${{ github.workspace }}/source-evidence/vulnerability-findings.json
         run: |
           set -euo pipefail
           case "$EOSA_INGEST_URL" in
@@ -212,5 +212,5 @@ jobs:
             -H "Content-Type: application/json" \
             --data-binary "@$RUNNER_TEMP/eosa-ingest-payload.json"
       - name: Explain dashboard submission was skipped
-        if: \${{ env.EOSA_INGEST_URL == '' || env.EOSA_INGEST_TOKEN == '' }}
+        if: ${{ env.EOSA_INGEST_URL == '' || env.EOSA_INGEST_TOKEN == '' }}
         run: echo "Dashboard ingestion skipped because EOSA_INGEST_URL or EOSA_INGEST_TOKEN is not configured."
