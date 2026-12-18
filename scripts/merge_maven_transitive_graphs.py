@@ -16,9 +16,8 @@ def merge_graphs(manifest: dict, shard_graphs: list[tuple[str, dict]]) -> dict:
     selector_counts: dict[str, int] = defaultdict(int)
     module_results, failures = [], []
     nodes: dict[str, dict] = {}
-    edges: set[tuple[str, str]] = set()
-    edge_modules: dict[tuple[str, str], set[str]] = defaultdict(set)
-    edge_module_selectors: dict[tuple[str, str], set[str]] = defaultdict(set)
+    edge_occurrences: dict[tuple, dict] = {}
+    edge_provenance: dict[tuple, set[tuple[str, str]]] = defaultdict(set)
     unresolved: dict[str, dict] = {}
     batch_status = []
 
@@ -28,18 +27,26 @@ def merge_graphs(manifest: dict, shard_graphs: list[tuple[str, dict]]) -> dict:
             selector_counts[selector] += 1
         shard_module_results = graph.get("module_results", [])
         module_results.extend(shard_module_results)
-        # Preserve the module-level provenance while building the consolidated
-        # edge set. A global edge can be shared by many NiFi modules.
+        # Keep occurrence status in the identity: the same coordinate pair can
+        # be selected on one path and omitted on another.
         for module_result in shard_module_results:
-            module_gav = module_result.get("module")
-            module_selector = module_result.get("module_selector")
+            module_gav = module_result.get("module") or "unknown"
+            module_selector = module_result.get("module_selector") or "unknown"
             for module_edge in module_result.get("edges", []):
                 source, target = module_edge.get("from"), module_edge.get("to")
-                if source and target:
-                    key = (source, target)
-                    edge_modules[key].add(module_gav or module_selector or "unknown")
-                    if module_selector:
-                        edge_module_selectors[key].add(module_selector)
+                if not source or not target:
+                    continue
+                status = module_edge.get("resolution_status", "selected")
+                reason = module_edge.get("omission_reason")
+                annotations = tuple(sorted(module_edge.get("annotations", [])))
+                key = (source, target, status, reason, annotations)
+                edge_occurrences.setdefault(key, {
+                    "from": source, "to": target,
+                    "resolution_status": status,
+                    "omission_reason": reason,
+                    "annotations": list(annotations),
+                })
+                edge_provenance[key].add((module_gav, module_selector))
         failures.extend([{**failure, "batch_id": batch_id}
                          for failure in graph.get("failures", [])])
         for node in graph.get("nodes", []):
@@ -92,6 +99,7 @@ def merge_graphs(manifest: dict, shard_graphs: list[tuple[str, dict]]) -> dict:
         if item.get("module_selector")
     }
     unresolved_selectors = sorted(expected_set - resolved_selectors)
+    edges = {(item["from"], item["to"]) for item in edge_occurrences.values()}
     missing_edge_endpoints = sorted(
         {endpoint for edge in edges for endpoint in edge if endpoint not in nodes}
     )
@@ -103,11 +111,9 @@ def merge_graphs(manifest: dict, shard_graphs: list[tuple[str, dict]]) -> dict:
     )
     integrity_errors = []
     edges_without_module_provenance = sorted(
-        [list(edge) for edge in edges if not edge_modules.get(edge)]
+        [list(key) for key in edge_occurrences if not edge_provenance.get(key)]
     )
-    module_edges_missing_from_shard_union = sorted(
-        [list(edge) for edge in edge_modules if edge not in edges]
-    )
+    module_edges_missing_from_shard_union = []
     if edges_without_module_provenance:
         integrity_errors.append({
             "type": "edge_missing_module_provenance",
@@ -133,17 +139,16 @@ def merge_graphs(manifest: dict, shard_graphs: list[tuple[str, dict]]) -> dict:
     )
     complete = all_resolved_once and not failures and not unresolved and not integrity_errors
     node_list = [nodes[key] for key in sorted(nodes)]
-    edge_list = [
-        {
-            "from": source,
-            "to": target,
-            "modules": sorted(edge_modules[(source, target)]),
-            "module_selectors": sorted(edge_module_selectors[(source, target)]),
-        }
-        for source, target in sorted(edges)
-    ]
+    edge_list = []
+    for key in sorted(edge_occurrences, key=lambda item: tuple("" if v is None else str(v) for v in item)):
+        edge = dict(edge_occurrences[key])
+        edge["provenance"] = [
+            {"module": module, "module_selector": selector}
+            for module, selector in sorted(edge_provenance[key])
+        ]
+        edge_list.append(edge)
     graph = {
-        "schema_version": "1.3-reactor-transitive-batched-provenance",
+        "schema_version": "1.4-reactor-transitive-batched-occurrences",
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "source_commit": manifest.get("source_commit"),
         "root_pom": "pom.xml",
@@ -164,7 +169,10 @@ def merge_graphs(manifest: dict, shard_graphs: list[tuple[str, dict]]) -> dict:
             "note": "A complete status requires every manifest module to resolve exactly once, no failed modules, no unresolved internal reactor dependencies, and valid edge endpoints. Absence of missing-POM warnings alone is not proof of completeness.",
         },
         "summary": {
-            "unique_nodes": len(node_list), "unique_edges": len(edge_list),
+            "unique_nodes": len(node_list),
+            "unique_edges": len(edge_list),
+            "selected_edge_occurrences": sum(e["resolution_status"] == "selected" for e in edge_list),
+            "omitted_edge_occurrences": sum(e["resolution_status"] == "omitted" for e in edge_list),
             "module_graphs": len(module_results),
             "batches_expected": manifest.get("batch_count", len(shard_graphs)),
             "batches_received": len(shard_graphs),
@@ -178,6 +186,7 @@ def merge_graphs(manifest: dict, shard_graphs: list[tuple[str, dict]]) -> dict:
         "limitations": [
             "Maven Dependency Plugin uses Maven Resolver; this is not a custom standalone Resolver.",
             "Maven warning detection records missing POMs; it cannot prove every possible resolution failure is represented by a warning.",
+            "Only edges with resolution_status=selected represent Maven-selected paths; omitted occurrences are retained for diagnostics and must not be traversed for resolved-path impact analysis.",
             "Resolved dependencies do not prove vulnerable code is reachable or exploitable.",
             "Profiles, settings, mirrors, JDK, Maven version and command-line options affect the graph.",
             "Untrusted POM model building must run in an isolated credential-free runner.",
