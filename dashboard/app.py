@@ -352,13 +352,16 @@ async def ingest_graph_chunk(request: Request):
     source_commit = str(envelope.get("source_commit") or "").strip()
     product = str(envelope.get("product") or "").strip()
     index, total = envelope.get("chunk_index"), envelope.get("total_chunks")
-    metadata, modules = envelope.get("graph_metadata"), envelope.get("module_results")
+    metadata = envelope.get("graph_metadata")
+    modules = envelope.get("module_results", [])
+    nodes = envelope.get("nodes", [])
+    edges = envelope.get("edges", [])
     if not assessment_id or len(assessment_id) > 120:
         raise HTTPException(400, "assessment_id is required")
     if len(source_commit) not in (40, 64) or any(x not in "0123456789abcdefABCDEF" for x in source_commit):
         raise HTTPException(400, "source_commit must be a hexadecimal commit")
-    if not product or not isinstance(metadata, dict) or not isinstance(modules, list) or not modules:
-        raise HTTPException(400, "product, graph_metadata and non-empty module_results are required")
+    if not product or not isinstance(metadata, dict) or not isinstance(modules, list) or not isinstance(nodes, list) or not isinstance(edges, list) or not (modules or nodes or edges):
+        raise HTTPException(400, "product, graph_metadata and at least one graph array are required")
     if not isinstance(index, int) or not isinstance(total, int) or total < 1 or total > 1000 or index < 0 or index >= total:
         raise HTTPException(400, "Invalid chunk_index or total_chunks")
     if metadata.get("source_commit") != source_commit:
@@ -368,7 +371,7 @@ async def ingest_graph_chunk(request: Request):
     if metadata.get("collection_status") != "complete":
         raise HTTPException(422, "Incomplete dependency graphs cannot be staged")
     metadata_json = json.dumps(metadata, separators=(",", ":"), ensure_ascii=False)
-    modules_json = json.dumps(modules, separators=(",", ":"), ensure_ascii=False)
+    modules_json = json.dumps({"module_results": modules, "nodes": nodes, "edges": edges}, separators=(",", ":"), ensure_ascii=False)
     with database() as conn:
         if conn.execute(text("SELECT 1 FROM graph_snapshots WHERE assessment_id=:id"), {"id": assessment_id}).fetchone():
             raise HTTPException(409, "Assessment graph is already finalized")
@@ -413,12 +416,14 @@ async def finalize_graph_upload(request: Request):
         if any(r[1] != total or r[2] != rows[0][2] for r in rows):
             raise HTTPException(409, "Graph chunks have inconsistent metadata")
         metadata = json.loads(rows[0][2])
-        modules = []
+        modules, graph_nodes, graph_edges = [], [], []
         for row in rows:
             part = json.loads(row[3])
-            if not isinstance(part, list):
-                raise HTTPException(422, "Invalid staged module chunk")
-            modules.extend(part)
+            if not isinstance(part, dict) or any(not isinstance(part.get(k, []), list) for k in ("module_results", "nodes", "edges")):
+                raise HTTPException(422, "Invalid staged graph chunk")
+            modules.extend(part.get("module_results", []))
+            graph_nodes.extend(part.get("nodes", []))
+            graph_edges.extend(part.get("edges", []))
         if len(modules) != expected_modules:
             raise HTTPException(409, f"Expected {expected_modules} modules but received {len(modules)}")
         discovered, selected, resolved = (metadata.get(k) for k in
@@ -437,7 +442,7 @@ async def finalize_graph_upload(request: Request):
             selectors.add(selector)
             node_count += len(module["nodes"])
             edge_count += len(module["edges"])
-        graph = {**metadata, "module_results": modules}
+        graph = {**metadata, "nodes": graph_nodes, "edges": graph_edges, "module_results": modules}
         document = json.dumps(graph, separators=(",", ":"), ensure_ascii=False)
         prior = conn.execute(text("SELECT source_commit,graph_document FROM graph_snapshots WHERE assessment_id=:id"),
                              {"id": assessment_id}).fetchone()
