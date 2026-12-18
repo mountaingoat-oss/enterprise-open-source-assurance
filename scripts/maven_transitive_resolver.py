@@ -59,7 +59,7 @@ def normalize_dot_label(label: str) -> tuple[str, bool, list[str]]:
     cut_points = [p for p in (value.find(" ("), value.find(" - ")) if p >= 0]
     if cut_points:
         cut = min(cut_points)
-        annotations.append(value[cut:].strip().rstrip(")"))
+        annotations.append(value[cut:].strip())
         value = value[:cut].strip()
     omitted = omitted_prefix or any(
         re.search(r"omitted\s+for\s+(?:duplicate|conflict)", item, re.I)
