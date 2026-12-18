@@ -477,7 +477,7 @@ async def finalize_graph_upload(request: Request):
                 raise HTTPException(409, "Assessment graph already exists with different content")
             conn.execute(text("""INSERT INTO graph_snapshots
                 (assessment_id,source_commit,product,schema_version,graph_document,node_count,edge_count,module_count)
-                SELECT :id,:commit,:product,:schema,
+                SELECT CAST(:insert_assessment_id AS VARCHAR(120)),:commit,:product,:schema,
                     (
                         CAST(:metadata AS jsonb)
                         || jsonb_build_object(
@@ -487,7 +487,7 @@ async def finalize_graph_upload(request: Request):
                                 CROSS JOIN LATERAL jsonb_array_elements(
                                     CAST(c.modules AS jsonb)->'module_results'
                                 ) WITH ORDINALITY AS e(item, ordinal)
-                                WHERE c.assessment_id=:id
+                                WHERE c.assessment_id=CAST(:module_chunk_assessment_id AS VARCHAR(120))
                             ), '[]'::jsonb),
                             'nodes', COALESCE((
                                 SELECT jsonb_agg(item ORDER BY chunk_index, ordinal)
@@ -495,7 +495,7 @@ async def finalize_graph_upload(request: Request):
                                 CROSS JOIN LATERAL jsonb_array_elements(
                                     CAST(c.modules AS jsonb)->'nodes'
                                 ) WITH ORDINALITY AS e(item, ordinal)
-                                WHERE c.assessment_id=:id
+                                WHERE c.assessment_id=CAST(:node_chunk_assessment_id AS VARCHAR(120))
                             ), '[]'::jsonb),
                             'edges', COALESCE((
                                 SELECT jsonb_agg(item ORDER BY chunk_index, ordinal)
@@ -503,12 +503,16 @@ async def finalize_graph_upload(request: Request):
                                 CROSS JOIN LATERAL jsonb_array_elements(
                                     CAST(c.modules AS jsonb)->'edges'
                                 ) WITH ORDINALITY AS e(item, ordinal)
-                                WHERE c.assessment_id=:id
+                                WHERE c.assessment_id=CAST(:edge_chunk_assessment_id AS VARCHAR(120))
                             ), '[]'::jsonb)
                         )
                     )::text,
                     :nodes,:edges,:modules"""),
-                {"id": assessment_id, "commit": metadata["source_commit"],
+                {"insert_assessment_id": assessment_id,
+                 "module_chunk_assessment_id": assessment_id,
+                 "node_chunk_assessment_id": assessment_id,
+                 "edge_chunk_assessment_id": assessment_id,
+                 "commit": metadata["source_commit"],
                  "product": envelope.get("product") or "Apache NiFi",
                  "schema": metadata["schema_version"], "metadata": metadata_json,
                  "nodes": node_count, "edges": edge_count, "modules": module_count})
