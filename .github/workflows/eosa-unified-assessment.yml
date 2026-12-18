@@ -184,7 +184,7 @@ jobs:
           ASSESSMENT_ID: ${{ github.run_id }}
           SOURCE_COMMIT: ${{ needs.resolve-source.outputs.source_commit }}
           PRODUCT: ${{ inputs.product_name }}
-          FINDINGS_FILE: ${{ github.workspace }}/source-evidence/vulnerability-findings.json
+          FINDINGS_FILE: ${{ github.workspace }}/source-evidence/vulnerability-findings.json\n          IMPACT_FILE: ${{ github.workspace }}/vulnerability-impact/vulnerability-impact.json
         run: |
           set -euo pipefail
           case "$EOSA_INGEST_URL" in
