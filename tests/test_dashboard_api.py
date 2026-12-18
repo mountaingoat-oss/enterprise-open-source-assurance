@@ -51,7 +51,16 @@ class DashboardApiTests(unittest.TestCase):
                 "scanner_sources": ["osv-source"], "source_files": ["requirements.txt"],
                 "purl": "pkg:pypi/machine-package@2.0.0", "fixed_versions": [],
                 "advisory_ids": ["GHSA-MACHINE-0001"]
-            }]}
+            }]},
+            "impact_document": {
+                "graph": {"source_commit": "a" * 40},
+                "out_of_scope_findings": [{
+                    "ecosystem": "pypi", "package_name": "machine-package",
+                    "package_version": "2.0.0", "advisory_id": "GHSA-MACHINE-0001",
+                    "status": "not_maven_ecosystem",
+                    "reason": "This finding is not evaluated against the Maven graph."
+                }]
+            }
         }
         url = "/api/assessments/ingest/github"
         denied = self.client.post(url, json=envelope)
@@ -59,6 +68,9 @@ class DashboardApiTests(unittest.TestCase):
         first = self.client.post(url, json=envelope, headers=headers)
         self.assertEqual(first.status_code, 200, first.text)
         self.assertFalse(first.json()["duplicate"])
+        dashboard = self.client.get("/api/dashboard").json()
+        ingested = next(x for x in dashboard["findings"] if x["package_name"] == "machine-package")
+        self.assertEqual(ingested["dependency_impact"]["status"], "not_maven_ecosystem")
         retry = self.client.post(url, json=envelope, headers=headers)
         self.assertEqual(retry.status_code, 200, retry.text)
         self.assertTrue(retry.json()["duplicate"])
