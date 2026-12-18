@@ -18,7 +18,9 @@ def sample_finding():
         "primary_advisory_id": "CVE-2022-37601",
         "advisory_ids": ["CVE-2022-37601", "GHSA-xxxx"],
         "severity": "CRITICAL", "scanner_sources": ["osv-source"],
-        "source_files": ["package-lock.json"],\n        "affected_versions": ["0.1.0", "0.2.0"],\n        "affected_ranges": [{"type": "SEMVER", "events": [{"introduced": "0"}, {"fixed": "1.0.0"}]}]
+        "source_files": ["package-lock.json"],
+        "affected_versions": ["0.1.0", "0.2.0"],
+        "affected_ranges": [{"type": "SEMVER", "events": [{"introduced": "0"}, {"fixed": "1.0.0"}]}]
     }
 
 
@@ -48,7 +50,9 @@ class FindingRegisterTests(unittest.TestCase):
         item = self.register["findings"][self.finding_id]
         self.assertEqual(item["disposition"], "applicable")
         self.assertEqual(len(item["decision_history"]), 1)
-        self.assertEqual(len(item["observation_history"]), 2)\n        self.assertEqual(item["observation_history"][-1]["affected_versions"], ["0.1.0", "0.2.0"])\n        self.assertEqual(item["observation_history"][-1]["affected_ranges"][0]["events"][-1]["fixed"], "1.0.0")
+        self.assertEqual(len(item["observation_history"]), 2)
+        self.assertEqual(item["observation_history"][-1]["affected_versions"], ["0.1.0", "0.2.0"])
+        self.assertEqual(item["observation_history"][-1]["affected_ranges"][0]["events"][-1]["fixed"], "1.0.0")
         self.assertEqual(item["latest_observation_status"], "observed")
 
     def test_absent_finding_is_not_closed_or_remediated(self):
