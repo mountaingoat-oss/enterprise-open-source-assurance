@@ -169,7 +169,14 @@ jobs:
             echo "## Interpretation"
             echo "Selected Maven paths establish dependency presence, not vulnerable-code reachability or exploitability. Findings without selected-path matches remain unresolved for applicability and must not be automatically marked not affected. Human review is required before remediation or deployment decisions."
           } > unified-assessment/unified-assessment.md
-          cat unified-assessment/unified-assessment.md >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "## EOSA Unified NiFi Assessment"
+            echo
+            echo "- Product: $PRODUCT_NAME"
+            echo "- Source commit: $SOURCE_COMMIT"
+            echo "- Complete report and evidence: downloadable workflow artifact"
+            echo "- Full report is kept in the artifact to respect GitHub's 1 MiB job-summary limit."
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Upload single unified assessment artifact
         uses: actions/upload-artifact@v4
         with:
@@ -219,40 +226,81 @@ jobs:
         if: ${{ env.EOSA_INGEST_URL == '' || env.EOSA_INGEST_TOKEN == '' }}
         run: echo "Dashboard ingestion skipped because EOSA_INGEST_URL or EOSA_INGEST_TOKEN is not configured."
       - name: Persist complete dependency graph in EOSA
-        if: ${{ env.EOSA_INGEST_URL != '' && env.EOSA_INGEST_TOKEN != '' }}
+        if: \${{ env.EOSA_INGEST_URL != '' && env.EOSA_INGEST_TOKEN != '' }}
         shell: bash
         env:
-          ASSESSMENT_ID: ${{ github.run_id }}
-          SOURCE_COMMIT: ${{ needs.resolve-source.outputs.source_commit }}
-          PRODUCT: ${{ inputs.product_name }}
-          GRAPH_FILE: ${{ github.workspace }}/graph-evidence/transitive-dependency-graph.json
+          ASSESSMENT_ID: \${{ github.run_id }}
+          SOURCE_COMMIT: \${{ needs.resolve-source.outputs.source_commit }}
+          PRODUCT: \${{ inputs.product_name }}
+          GRAPH_FILE: \${{ github.workspace }}/graph-evidence/transitive-dependency-graph.json
+          CHUNK_DIR: \${{ runner.temp }}/eosa-graph-chunks
         run: |
           set -euo pipefail
           case "$EOSA_INGEST_URL" in
             https://*/api/assessments/ingest/github) ;;
             *) echo "::error::EOSA_INGEST_URL must be the HTTPS GitHub ingestion endpoint."; exit 1 ;;
           esac
+          GRAPH_INGEST_URL="\${EOSA_INGEST_URL%/api/assessments/ingest/github}/api/graphs/ingest/github"
+          mkdir -p "$CHUNK_DIR"
           python - <<'PY'
           import json, os
           from pathlib import Path
+
           graph = json.loads(Path(os.environ["GRAPH_FILE"]).read_text(encoding="utf-8"))
           if graph.get("source_commit") != os.environ["SOURCE_COMMIT"]:
               raise SystemExit("Refusing to upload a graph from a different source commit.")
-          payload = {
+          modules = graph.pop("module_results", None)
+          if not isinstance(modules, list) or not modules:
+              raise SystemExit("Dependency graph has no module_results.")
+          chunks, current = [], []
+          target = 4 * 1024 * 1024
+          for module in modules:
+              candidate = current + [module]
+              if current and len(json.dumps(candidate, separators=(",", ":"), ensure_ascii=False).encode("utf-8")) > target:
+                  chunks.append(current)
+                  current = [module]
+              else:
+                  current = candidate
+              if len(json.dumps(current, separators=(",", ":"), ensure_ascii=False).encode("utf-8")) > 8 * 1024 * 1024:
+                  raise SystemExit("A single module exceeds the 8 MiB chunk safety limit.")
+          if current:
+              chunks.append(current)
+          out = Path(os.environ["CHUNK_DIR"])
+          for index, part in enumerate(chunks):
+              payload = {
+                  "assessment_id": os.environ["ASSESSMENT_ID"],
+                  "source_commit": os.environ["SOURCE_COMMIT"],
+                  "product": os.environ["PRODUCT"],
+                  "chunk_index": index,
+                  "total_chunks": len(chunks),
+                  "graph_metadata": graph,
+                  "module_results": part,
+              }
+              (out / f"chunk-{index:04d}.json").write_text(
+                  json.dumps(payload, separators=(",", ":"), ensure_ascii=False), encoding="utf-8"
+              )
+          (out / "finalize.json").write_text(json.dumps({
               "assessment_id": os.environ["ASSESSMENT_ID"],
-              "source_commit": os.environ["SOURCE_COMMIT"],
               "product": os.environ["PRODUCT"],
-              "graph_document": graph,
-          }
-          Path(os.environ["RUNNER_TEMP"], "eosa-graph-payload.json").write_text(
-              json.dumps(payload, separators=(",", ":")), encoding="utf-8"
-          )
+              "expected_modules": len(modules),
+          }), encoding="utf-8")
+          print(f"Prepared {len(chunks)} chunks for {len(modules)} modules.")
           PY
-          GRAPH_INGEST_URL="${EOSA_INGEST_URL%/api/assessments/ingest/github}/api/graphs/ingest/github"
-          curl --fail --silent --show-error \
-            --connect-timeout 20 --max-time 600 \
-            --retry 5 --retry-all-errors --retry-delay 10 \
-            -X POST "$GRAPH_INGEST_URL" \
+          for chunk in "$CHUNK_DIR"/chunk-*.json; do
+            echo "Uploading $(basename "$chunk") ($(du -h "$chunk" | cut -f1))"
+            curl --fail-with-body --silent --show-error \
+              --connect-timeout 20 --max-time 180 --retry 3 --retry-delay 5 \
+              -X POST "$GRAPH_INGEST_URL/chunk" \
+              -H "Authorization: Bearer $EOSA_INGEST_TOKEN" \
+              -H "Content-Type: application/json" \
+              --data-binary "@$chunk"
+            echo
+          done
+          echo "Finalizing graph snapshot..."
+          curl --fail-with-body --silent --show-error \
+            --connect-timeout 20 --max-time 600 --retry 3 --retry-delay 5 \
+            -X POST "$GRAPH_INGEST_URL/finalize" \
             -H "Authorization: Bearer $EOSA_INGEST_TOKEN" \
             -H "Content-Type: application/json" \
-            --data-binary "@$RUNNER_TEMP/eosa-graph-payload.json"
+            --data-binary "@$CHUNK_DIR/finalize.json"
+          echo
