@@ -403,69 +403,148 @@ async def ingest_graph_chunk(request: Request):
 
 @app.post("/api/graphs/ingest/github/finalize")
 async def finalize_graph_upload(request: Request):
-    """Publish a graph only after every chunk and all graph invariants validate."""
+    """Validate staged chunks incrementally and publish the snapshot atomically."""
     _verify_graph_ingest_token(request)
     envelope = await _read_bounded_json(request, 1024 * 1024)
     assessment_id = str(envelope.get("assessment_id") or "").strip()
     expected_modules = envelope.get("expected_modules")
     if not assessment_id or not isinstance(expected_modules, int) or expected_modules < 1:
         raise HTTPException(400, "assessment_id and positive expected_modules are required")
+
     with database() as conn:
-        rows = conn.execute(text("""SELECT chunk_index,total_chunks,metadata,modules
-            FROM graph_upload_chunks WHERE assessment_id=:id ORDER BY chunk_index"""),
-            {"id": assessment_id}).fetchall()
-        if not rows:
+        first = conn.execute(text("""SELECT total_chunks,metadata
+            FROM graph_upload_chunks WHERE assessment_id=:id ORDER BY chunk_index LIMIT 1"""),
+            {"id": assessment_id}).fetchone()
+        if first is None:
             raise HTTPException(409, "No graph chunks have been staged")
-        total = rows[0][1]
-        if len(rows) != total or [r[0] for r in rows] != list(range(total)):
-            raise HTTPException(409, f"Graph upload incomplete: received {len(rows)} of {total} chunks")
-        if any(r[1] != total or r[2] != rows[0][2] for r in rows):
-            raise HTTPException(409, "Graph chunks have inconsistent metadata")
-        metadata = json.loads(rows[0][2])
-        modules, graph_nodes, graph_edges = [], [], []
-        for row in rows:
-            part = json.loads(row[3])
-            if not isinstance(part, dict) or any(not isinstance(part.get(k, []), list) for k in ("module_results", "nodes", "edges")):
-                raise HTTPException(422, "Invalid staged graph chunk")
-            modules.extend(part.get("module_results", []))
-            graph_nodes.extend(part.get("nodes", []))
-            graph_edges.extend(part.get("edges", []))
-        if len(modules) != expected_modules:
-            raise HTTPException(409, f"Expected {expected_modules} modules but received {len(modules)}")
+        total, metadata_json = first[0], first[1]
+        if not isinstance(total, int) or total < 1:
+            raise HTTPException(422, "Invalid staged chunk count")
+        received = conn.execute(text(
+            "SELECT COUNT(*) FROM graph_upload_chunks WHERE assessment_id=:id"),
+            {"id": assessment_id}).scalar_one()
+        if received != total:
+            raise HTTPException(409, f"Graph upload incomplete: received {received} of {total} chunks")
+
+        metadata = json.loads(metadata_json)
         discovered, selected, resolved = (metadata.get(k) for k in
             ("modules_discovered", "modules_selected", "modules_resolved"))
-        if not (isinstance(discovered, int) and discovered > 0 and discovered == selected == resolved == len(modules)):
-            raise HTTPException(422, "Graph module coverage is inconsistent")
         if metadata.get("modules_failed") != 0 or metadata.get("integrity_errors"):
             raise HTTPException(422, "Graph contains failed modules or integrity errors")
-        selectors, node_count, edge_count = set(), 0, 0
-        for module in modules:
-            if not isinstance(module, dict) or not isinstance(module.get("nodes"), list) or not isinstance(module.get("edges"), list):
-                raise HTTPException(422, "Every module must contain nodes and edges arrays")
-            selector = str(module.get("module_selector") or module.get("module") or "")
-            if not selector or selector in selectors:
-                raise HTTPException(422, "Module selectors must be present and unique")
-            selectors.add(selector)
-            node_count += len(module["nodes"])
-            edge_count += len(module["edges"])
-        graph = {**metadata, "nodes": graph_nodes, "edges": graph_edges, "module_results": modules}
-        document = json.dumps(graph, separators=(",", ":"), ensure_ascii=False)
-        prior = conn.execute(text("SELECT source_commit,graph_document FROM graph_snapshots WHERE assessment_id=:id"),
-                             {"id": assessment_id}).fetchone()
-        if prior:
-            if prior[0] == metadata.get("source_commit") and prior[1] == document:
-                conn.execute(text("DELETE FROM graph_upload_chunks WHERE assessment_id=:id"), {"id": assessment_id})
-                return {"assessment_id": assessment_id, "duplicate": True, "modules": len(modules),
-                        "nodes": node_count, "edges": edge_count, "status": "persisted"}
-            raise HTTPException(409, "Assessment graph already exists with different content")
-        conn.execute(text("""INSERT INTO graph_snapshots
-            (assessment_id,source_commit,product,schema_version,graph_document,node_count,edge_count,module_count)
-            VALUES (:id,:commit,:product,:schema,:document,:nodes,:edges,:modules)"""),
-            {"id": assessment_id, "commit": metadata["source_commit"], "product": envelope.get("product") or "Apache NiFi",
-             "schema": metadata["schema_version"], "document": document,
-             "nodes": node_count, "edges": edge_count, "modules": len(modules)})
-        conn.execute(text("DELETE FROM graph_upload_chunks WHERE assessment_id=:id"), {"id": assessment_id})
-    return {"assessment_id": assessment_id, "duplicate": False, "modules": len(modules),
+
+        # Validate one bounded chunk at a time. Do not fetch all staged payloads
+        # or retain the complete graph's node/edge arrays in the web process.
+        selectors = set()
+        module_count = node_count = edge_count = 0
+        for index in range(total):
+            row = conn.execute(text("""SELECT total_chunks,metadata,modules
+                FROM graph_upload_chunks WHERE assessment_id=:id AND chunk_index=:idx"""),
+                {"id": assessment_id, "idx": index}).fetchone()
+            if row is None or row[0] != total or row[1] != metadata_json:
+                raise HTTPException(409, "Graph chunks have inconsistent metadata or indexes")
+            part = json.loads(row[2])
+            if not isinstance(part, dict) or any(
+                not isinstance(part.get(key, []), list)
+                for key in ("module_results", "nodes", "edges")
+            ):
+                raise HTTPException(422, "Invalid staged graph chunk")
+            for module in part.get("module_results", []):
+                if not isinstance(module, dict) or not isinstance(module.get("nodes"), list) or not isinstance(module.get("edges"), list):
+                    raise HTTPException(422, "Every module must contain nodes and edges arrays")
+                selector = str(module.get("module_selector") or module.get("module") or "")
+                if not selector or selector in selectors:
+                    raise HTTPException(422, "Module selectors must be present and unique")
+                selectors.add(selector)
+                module_count += 1
+                node_count += len(module["nodes"])
+                edge_count += len(module["edges"])
+
+        if module_count != expected_modules:
+            raise HTTPException(409, f"Expected {expected_modules} modules but received {module_count}")
+        if not (isinstance(discovered, int) and discovered > 0 and
+                discovered == selected == resolved == module_count):
+            raise HTTPException(422, "Graph module coverage is inconsistent")
+
+        prior = conn.execute(text("""SELECT source_commit,graph_document
+            FROM graph_snapshots WHERE assessment_id=:id"""),
+            {"id": assessment_id}).fetchone()
+
+        if IS_POSTGRES:
+            # PostgreSQL performs the large JSON aggregation. Only the final
+            # database row is materialized by the application, avoiding Python
+            # copies of the complete graph (which can exceed Render's RAM limit).
+            if prior:
+                raise HTTPException(409, "Assessment graph already exists with different content")
+            conn.execute(text("""INSERT INTO graph_snapshots
+                (assessment_id,source_commit,product,schema_version,graph_document,node_count,edge_count,module_count)
+                SELECT :id,:commit,:product,:schema,
+                    (
+                        CAST(:metadata AS jsonb)
+                        || jsonb_build_object(
+                            'module_results', COALESCE((
+                                SELECT jsonb_agg(item ORDER BY chunk_index, ordinal)
+                                FROM graph_upload_chunks c
+                                CROSS JOIN LATERAL jsonb_array_elements(
+                                    CAST(c.modules AS jsonb)->'module_results'
+                                ) WITH ORDINALITY AS e(item, ordinal)
+                                WHERE c.assessment_id=:id
+                            ), '[]'::jsonb),
+                            'nodes', COALESCE((
+                                SELECT jsonb_agg(item ORDER BY chunk_index, ordinal)
+                                FROM graph_upload_chunks c
+                                CROSS JOIN LATERAL jsonb_array_elements(
+                                    CAST(c.modules AS jsonb)->'nodes'
+                                ) WITH ORDINALITY AS e(item, ordinal)
+                                WHERE c.assessment_id=:id
+                            ), '[]'::jsonb),
+                            'edges', COALESCE((
+                                SELECT jsonb_agg(item ORDER BY chunk_index, ordinal)
+                                FROM graph_upload_chunks c
+                                CROSS JOIN LATERAL jsonb_array_elements(
+                                    CAST(c.modules AS jsonb)->'edges'
+                                ) WITH ORDINALITY AS e(item, ordinal)
+                                WHERE c.assessment_id=:id
+                            ), '[]'::jsonb)
+                        )
+                    )::text,
+                    :nodes,:edges,:modules"""),
+                {"id": assessment_id, "commit": metadata["source_commit"],
+                 "product": envelope.get("product") or "Apache NiFi",
+                 "schema": metadata["schema_version"], "metadata": metadata_json,
+                 "nodes": node_count, "edges": edge_count, "modules": module_count})
+        else:
+            # SQLite is used for local development/tests; its small fixtures can
+            # be assembled in-process. Production PostgreSQL uses the bounded path.
+            modules, graph_nodes, graph_edges = [], [], []
+            for index in range(total):
+                row = conn.execute(text("""SELECT modules FROM graph_upload_chunks
+                    WHERE assessment_id=:id AND chunk_index=:idx"""),
+                    {"id": assessment_id, "idx": index}).fetchone()
+                part = json.loads(row[0])
+                modules.extend(part.get("module_results", []))
+                graph_nodes.extend(part.get("nodes", []))
+                graph_edges.extend(part.get("edges", []))
+            graph = {**metadata, "nodes": graph_nodes, "edges": graph_edges,
+                     "module_results": modules}
+            assembled = json.dumps(graph, separators=(",", ":"), ensure_ascii=False)
+            if prior:
+                if prior[0] == metadata.get("source_commit") and prior[1] == assembled:
+                    conn.execute(text("DELETE FROM graph_upload_chunks WHERE assessment_id=:id"),
+                                 {"id": assessment_id})
+                    return {"assessment_id": assessment_id, "duplicate": True, "modules": module_count,
+                            "nodes": node_count, "edges": edge_count, "status": "persisted"}
+                raise HTTPException(409, "Assessment graph already exists with different content")
+            conn.execute(text("""INSERT INTO graph_snapshots
+                (assessment_id,source_commit,product,schema_version,graph_document,node_count,edge_count,module_count)
+                VALUES (:id,:commit,:product,:schema,:document,:nodes,:edges,:modules)"""),
+                {"id": assessment_id, "commit": metadata["source_commit"],
+                 "product": envelope.get("product") or "Apache NiFi",
+                 "schema": metadata["schema_version"], "document": assembled,
+                 "nodes": node_count, "edges": edge_count, "modules": module_count})
+
+        conn.execute(text("DELETE FROM graph_upload_chunks WHERE assessment_id=:id"),
+                     {"id": assessment_id})
+    return {"assessment_id": assessment_id, "duplicate": False, "modules": module_count,
             "nodes": node_count, "edges": edge_count, "status": "persisted"}
 
 
