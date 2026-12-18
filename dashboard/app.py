@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import create_engine, text
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
-from scripts.finding_register import new_register, ingest_observations, record_decision, record_remediation, render_report, DISPOSITIONS, REMEDIATION_STATES
+from scripts.finding_register import new_register, ingest_observations, stable_finding_id, record_decision, record_remediation, render_report, DISPOSITIONS, REMEDIATION_STATES
 
 STATIC_DIR=Path(__file__).parent/"static"
 DATABASE_URL=os.environ.get("DATABASE_URL","")
@@ -132,6 +132,52 @@ def finding_detail(finding_id:str,user:str=Depends(current_user)):
     if item is None: raise HTTPException(404,"Finding not found")
     return item
 
+
+def attach_module_impact(state, impact_document, assessment_id, source_commit):
+    """Append graph correlation evidence to the same persistent finding records."""
+    buckets = ("impacted_findings", "unmatched_findings", "out_of_scope_findings")
+    attached = 0
+    ignored = 0
+    for bucket in buckets:
+        items = impact_document.get(bucket, [])
+        if not isinstance(items, list):
+            raise ValueError(f"impact_document.{bucket} must be an array")
+        for item in items:
+            if not isinstance(item, dict):
+                raise ValueError(f"impact_document.{bucket} entries must be objects")
+            identity = {
+                "ecosystem": item.get("ecosystem"),
+                "package_name": item.get("package_name"),
+                "package_version": item.get("package_version"),
+                "primary_advisory_id": item.get("advisory_id"),
+                "purl": item.get("purl"),
+            }
+            try:
+                finding_id = stable_finding_id(identity)
+            except ValueError:
+                ignored += 1
+                continue
+            record = state["findings"].get(finding_id)
+            if record is None:
+                ignored += 1
+                continue
+            impact = {
+                "assessment_id": assessment_id,
+                "source_commit": source_commit,
+                "status": item.get("status") or bucket,
+                "maven_identity": item.get("maven_identity"),
+                "identity_resolution": item.get("identity_resolution"),
+                "impacted_module_count": item.get("impacted_module_count", 0),
+                "module_matches": item.get("module_matches", []),
+                "reason": item.get("reason"),
+                "sbom_candidate_versions": item.get("sbom_candidate_versions", []),
+            }
+            record.setdefault("module_impact_history", []).append(impact)
+            record["latest_module_impact"] = impact
+            attached += 1
+    return {"impact_records_attached": attached, "impact_records_unmatched": ignored}
+
+
 @app.post("/api/assessments/ingest/github")
 async def ingest_from_github(request:Request):
     """Authenticated machine ingestion; independent of browser OIDC sessions."""
@@ -177,7 +223,7 @@ async def ingest_from_github(request:Request):
         state["assessment_history"][-1]["payload_sha256"]=fingerprint
         state["assessment_history"][-1]["product"]=product
         write_state(conn,state)
-    return {"assessment_id":assessment_id,"findings_ingested":len(findings),"duplicate":False,"status":"ingested"}
+    return {"assessment_id":assessment_id,"findings_ingested":len(findings),**impact_stats,"duplicate":False,"status":"ingested"}
 
 @app.post("/api/assessments/ingest")
 async def ingest(assessment_id:str=Form(min_length=1,max_length=120),source_commit:str=Form(default="",max_length=80),findings_file:UploadFile=File(...),user:str=Depends(current_user)):
