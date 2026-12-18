@@ -16,29 +16,6 @@ on:
         required: false
         type: boolean
         default: true
-  workflow_dispatch:
-    inputs:
-      source_repository:
-        description: "GitHub repository in owner/name form"
-        required: true
-        default: "mountaingoat-oss/nifi"
-        type: string
-      product_name:
-        description: "Display name used by the EOSA dashboard (for example, Apache NiFi)"
-        required: true
-        default: "Apache NiFi"
-        type: string
-      source_ref:
-        description: "Branch, tag, or commit to assess"
-        required: true
-        default: "main"
-        type: string
-      submit_dashboard:
-        description: "Submit findings to the configured EOSA dashboard"
-        required: false
-        default: true
-        type: boolean
-
 permissions:
   contents: read
 
