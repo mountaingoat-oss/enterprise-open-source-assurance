@@ -80,7 +80,7 @@ jobs:
           MAVEN_OPTS: "-Xms128m -Xmx3g -XX:MaxMetaspaceSize=768m"
           PYTHONUNBUFFERED: "1"
           RESOLVER_MAX_MODULES: ${{ inputs.max_modules || '10' }}
-          RESOLVER_MODULES: ${{ inputs.modules || '' }}
+          RESOLVER_MODULES: ${{ inputs.modules || (github.event_name == 'pull_request' && 'nifi-runtime-manifest,nifi-runtime-manifest-test' || '') }}
         run: |
           python3 ../eosa/scripts/maven_transitive_resolver.py \
             --pom pom.xml \
