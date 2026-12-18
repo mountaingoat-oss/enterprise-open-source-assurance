@@ -36,7 +36,7 @@ on:
         description: "Maximum concurrent Maven resolver jobs"
         required: true
         type: string
-        default: "5"
+        default: "20"
 
 permissions:
   contents: read
@@ -105,7 +105,7 @@ jobs:
     timeout-minutes: 90
     strategy:
       fail-fast: false
-      max-parallel: ${{ fromJSON(inputs.max_parallel || '5') }}
+      max-parallel: ${{ fromJSON(inputs.max_parallel || '20') }}
       matrix: ${{ fromJSON(needs.discover.outputs.matrix) }}
     steps:
       - name: Checkout EOSA
