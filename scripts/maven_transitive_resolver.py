@@ -11,6 +11,7 @@ import sys
 import time
 import xml.etree.ElementTree as ET
 from collections import defaultdict
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -163,8 +164,66 @@ def module_root_coordinate(module_pom: Path) -> str:
     return f"{gav[0]}:{gav[1]}:{packaging}:{gav[2]}"
 
 
+
+def _children(element: ET.Element, name: str) -> list[ET.Element]:
+    """Return direct XML children by local tag name, namespace-independent."""
+    return [child for child in list(element)
+            if child.tag.rsplit("}", 1)[-1] == name]
+
+
+@contextmanager
+def without_maven_plugin_dependencies(poms: list[Path]):
+    """Temporarily remove build-plugin dependencies while collecting project deps.
+
+    Plugin dependencies are not application dependencies. Maven nevertheless
+    resolves them while constructing project plugin realms; this can make a
+    metadata-only dependency:tree fail when a plugin depends on reactor-built
+    artifacts (for example NiFi's assembly ZIP and NARs). Remove only
+    <build>/<plugins>/<plugin>/<dependencies> and pluginManagement equivalents.
+    Project <dependencies>, dependencyManagement, profiles and parent models
+    remain intact. Every POM is restored byte-for-byte, including on failure.
+    """
+    originals: dict[Path, bytes] = {}
+    removed = 0
+    try:
+        for pom in poms:
+            original = pom.read_bytes()
+            try:
+                root = ET.fromstring(original)
+            except ET.ParseError:
+                continue
+
+            builds = _children(root, "build")
+            for profiles in _children(root, "profiles"):
+                for profile in _children(profiles, "profile"):
+                    builds.extend(_children(profile, "build"))
+
+            changed = False
+            for build in builds:
+                plugin_containers = _children(build, "plugins")
+                for management in _children(build, "pluginManagement"):
+                    plugin_containers.extend(_children(management, "plugins"))
+                for plugins in plugin_containers:
+                    for plugin in _children(plugins, "plugin"):
+                        for dependencies in _children(plugin, "dependencies"):
+                            plugin.remove(dependencies)
+                            removed += 1
+                            changed = True
+
+            if changed:
+                originals[pom] = original
+                ET.ElementTree(root).write(
+                    pom, encoding="utf-8", xml_declaration=True
+                )
+        yield removed
+    finally:
+        for pom, original in originals.items():
+            pom.write_bytes(original)
+
+
 def resolve_module(root_pom: Path, module_pom: Path, output_dir: Path,
-                   mvn: str, timeout: int, reactor_coordinates: dict[str, str]) -> dict:
+                   mvn: str, timeout: int, reactor_coordinates: dict[str, str],
+                   reactor_poms: list[Path] | None = None) -> dict:
     module = module_coordinates(module_pom)
     selector = module_selector(root_pom, module_pom)
     safe_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", module)
@@ -175,9 +234,14 @@ def resolve_module(root_pom: Path, module_pom: Path, output_dir: Path,
     print(f"[RESOLVER] Command: {' '.join(command)}", flush=True)
     started = time.monotonic()
     try:
-        completed = subprocess.run(command, cwd=root_pom.parent, timeout=timeout,
-                                   check=False, text=True, stdout=subprocess.PIPE,
-                                   stderr=subprocess.STDOUT)
+        with without_maven_plugin_dependencies(reactor_poms or [module_pom]) as stripped:
+            if stripped:
+                print(f"[RESOLVER] Temporarily excluded {stripped} build-plugin "
+                      "dependency block(s); these are not project dependencies",
+                      flush=True)
+            completed = subprocess.run(command, cwd=root_pom.parent, timeout=timeout,
+                                       check=False, text=True, stdout=subprocess.PIPE,
+                                       stderr=subprocess.STDOUT)
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError(f"Maven timed out for {module} after {timeout}s") from exc
     elapsed = round(time.monotonic() - started, 2)
@@ -267,7 +331,7 @@ def collect(root_pom: Path, output_dir: Path, mvn: str = "mvn",
     for index, pom in enumerate(selected, 1):
         try:
             results.append(resolve_module(root_pom, pom, output_dir, mvn,
-                                          timeout, reactor_coordinates))
+                                          timeout, reactor_coordinates, poms))
         except Exception as exc:
             failures.append({"pom": str(pom), "error": str(exc)})
             print(f"[RESOLVER] FAILED {pom}: {exc}", file=sys.stderr, flush=True)
