@@ -138,10 +138,18 @@ jobs:
           java-version: "21"
           cache: maven
 
-      - name: Set up Maven 3.10.2
-        uses: stCarolas/setup-maven@v5
-        with:
-          maven-version: "3.10.2"
+      - name: Use runner-provisioned Maven 3.10.2
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Runner Maven installations:"
+          ls -1 /opt/hostedtoolcache/maven 2>/dev/null || true
+          if [[ -x /opt/hostedtoolcache/maven/3.10.2/x64/bin/mvn ]]; then
+            echo "/opt/hostedtoolcache/maven/3.10.2/x64/bin" >> "$GITHUB_PATH"
+          fi
+          command -v mvn
+          mvn -version
+          mvn -version | grep -F "Apache Maven 3.10.2"
 
       - name: Verify toolchain
         run: |
