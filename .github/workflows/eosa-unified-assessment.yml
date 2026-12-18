@@ -1,0 +1,216 @@
+name: EOSA Unified NiFi Assessment
+
+on:
+  workflow_dispatch:
+    inputs:
+      product_name:
+        description: "Display name for the assessment"
+        required: true
+        default: "Apache NiFi"
+        type: string
+      source_ref:
+        description: "NiFi branch, tag, or exact commit to assess"
+        required: true
+        default: "main"
+        type: string
+      batch_count:
+        description: "Parallel dependency-graph batches"
+        required: true
+        default: "20"
+        type: string
+      max_parallel:
+        description: "Maximum concurrent Maven resolver jobs"
+        required: true
+        default: "20"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: eosa-unified-nifi-\${{ github.ref }}-\${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  resolve-source:
+    name: Pin NiFi source revision
+    runs-on: ubuntu-latest
+    outputs:
+      source_commit: \${{ steps.source.outputs.commit }}
+    steps:
+      - name: Checkout requested NiFi revision
+        uses: actions/checkout@v4
+        with:
+          repository: mountaingoat-oss/nifi
+          ref: \${{ inputs.source_ref }}
+          path: nifi
+          persist-credentials: false
+      - name: Record immutable source commit
+        id: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          commit="$(git -C nifi rev-parse HEAD)"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "NiFi source commit: $commit" >> "$GITHUB_STEP_SUMMARY"
+
+  dependency-graph:
+    name: Build complete NiFi dependency graph
+    needs: resolve-source
+    uses: ./.github/workflows/maven-reactor-transitive-resolver.yml
+    with:
+      source_ref: \${{ needs.resolve-source.outputs.source_commit }}
+      modules: ""
+      max_modules: "0"
+      batch_count: \${{ inputs.batch_count }}
+      max_parallel: \${{ inputs.max_parallel }}
+    secrets: inherit
+
+  security-assessment:
+    name: Run source and SBOM security scans
+    needs: resolve-source
+    uses: ./.github/workflows/nifi-assessment.yml
+    with:
+      source_repository: mountaingoat-oss/nifi
+      product_name: \${{ inputs.product_name }}
+      source_ref: \${{ needs.resolve-source.outputs.source_commit }}
+      submit_dashboard: false
+    secrets: inherit
+
+  impact-and-report:
+    name: Analyze vulnerability impact and publish unified report
+    needs: [resolve-source, dependency-graph, security-assessment]
+    if: \${{ needs.resolve-source.result == 'success' && needs.dependency-graph.result == 'success' && needs.security-assessment.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      EOSA_INGEST_URL: \${{ secrets.EOSA_INGEST_URL }}
+      EOSA_INGEST_TOKEN: \${{ secrets.EOSA_INGEST_TOKEN }}
+    steps:
+      - name: Checkout EOSA
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download complete dependency graph
+        uses: actions/download-artifact@v4
+        with:
+          name: nifi-transitive-dependency-graph-\${{ needs.resolve-source.outputs.source_commit }}
+          path: graph-evidence
+      - name: Download source assessment evidence
+        uses: actions/download-artifact@v4
+        with:
+          name: eosa-source-assessment-\${{ github.run_id }}
+          path: source-evidence
+      - name: Verify evidence belongs to the same source commit
+        shell: bash
+        env:
+          EXPECTED_COMMIT: \${{ needs.resolve-source.outputs.source_commit }}
+        run: |
+          set -euo pipefail
+          test "$(cat source-evidence/source-commit.txt)" = "$EXPECTED_COMMIT"
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          graph = json.loads(Path("graph-evidence/transitive-dependency-graph.json").read_text())
+          expected = os.environ["EXPECTED_COMMIT"]
+          if graph.get("source_commit") != expected:
+              raise SystemExit("Dependency graph source commit mismatch.")
+          if graph.get("schema_version") != "1.4-reactor-transitive-batched-occurrences":
+              raise SystemExit("Expected dependency graph schema 1.4.")
+          if graph.get("collection_status") != "complete":
+              raise SystemExit("Dependency graph incomplete; refusing impact analysis.")
+          if not (graph.get("modules_discovered") == graph.get("modules_selected") == graph.get("modules_resolved")):
+              raise SystemExit("Dependency graph module coverage incomplete.")
+          if graph.get("modules_failed") != 0 or graph.get("integrity_errors"):
+              raise SystemExit("Dependency graph has failed modules or integrity errors.")
+          unresolved = (graph.get("resolution_completeness") or {}).get("unresolved_internal_reactor_dependency_count", 0)
+          if unresolved:
+              raise SystemExit(f"Dependency graph has {unresolved} unresolved internal reactor dependencies.")
+          findings = json.loads(Path("source-evidence/vulnerability-findings.json").read_text())
+          if not isinstance(findings.get("findings"), list):
+              raise SystemExit("Normalized findings array missing.")
+          print(f"Validated {graph['modules_resolved']} modules and {len(findings['findings'])} findings.")
+          PY
+      - name: Run vulnerability-to-module impact analysis
+        run: |
+          set -euo pipefail
+          python scripts/vulnerability_impact.py \
+            --graph graph-evidence/transitive-dependency-graph.json \
+            --findings source-evidence/vulnerability-findings.json \
+            --output-dir vulnerability-impact
+      - name: Assemble unified assessment package
+        shell: bash
+        env:
+          SOURCE_COMMIT: \${{ needs.resolve-source.outputs.source_commit }}
+          PRODUCT_NAME: \${{ inputs.product_name }}
+        run: |
+          set -euo pipefail
+          mkdir -p unified-assessment
+          cp -a source-evidence unified-assessment/source-evidence
+          cp -a graph-evidence unified-assessment/dependency-graph
+          cp -a vulnerability-impact unified-assessment/vulnerability-impact
+          {
+            echo "# EOSA Unified NiFi Assessment"
+            echo
+            echo "- Product: $PRODUCT_NAME"
+            echo "- Repository: mountaingoat-oss/nifi"
+            echo "- Source commit: $SOURCE_COMMIT"
+            echo
+            echo "## Dependency graph summary"
+            cat graph-evidence/resolver-summary.json
+            echo
+            echo "## Source assurance and scanner evidence"
+            cat source-evidence/assessment-report.md
+            echo
+            echo "## Vulnerability-to-module impact analysis"
+            cat vulnerability-impact/vulnerability-impact.md
+            echo
+            echo "## Interpretation"
+            echo "Selected Maven paths establish dependency presence, not vulnerable-code reachability or exploitability. Findings without selected-path matches remain unresolved for applicability and must not be automatically marked not affected. Human review is required before remediation or deployment decisions."
+          } > unified-assessment/unified-assessment.md
+          cat unified-assessment/unified-assessment.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload single unified assessment artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: eosa-unified-nifi-assessment-\${{ github.run_id }}
+          path: unified-assessment/
+          if-no-files-found: error
+          retention-days: 90
+      - name: Submit normalized findings to EOSA dashboard
+        if: \${{ env.EOSA_INGEST_URL != '' && env.EOSA_INGEST_TOKEN != '' }}
+        shell: bash
+        env:
+          ASSESSMENT_ID: \${{ github.run_id }}
+          SOURCE_COMMIT: \${{ needs.resolve-source.outputs.source_commit }}
+          PRODUCT: \${{ inputs.product_name }}
+          FINDINGS_FILE: \${{ github.workspace }}/source-evidence/vulnerability-findings.json
+        run: |
+          set -euo pipefail
+          case "$EOSA_INGEST_URL" in
+            https://*/api/assessments/ingest/github) ;;
+            *) echo "::error::EOSA_INGEST_URL must be the HTTPS GitHub ingestion endpoint."; exit 1 ;;
+          esac
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          findings = json.loads(Path(os.environ["FINDINGS_FILE"]).read_text(encoding="utf-8"))
+          payload = {
+              "assessment_id": os.environ["ASSESSMENT_ID"],
+              "source_commit": os.environ["SOURCE_COMMIT"],
+              "product": os.environ["PRODUCT"],
+              "findings_document": findings,
+          }
+          Path(os.environ["RUNNER_TEMP"], "eosa-ingest-payload.json").write_text(
+              json.dumps(payload, separators=(",", ":")), encoding="utf-8"
+          )
+          PY
+          curl --fail --silent --show-error \
+            --connect-timeout 15 --max-time 180 \
+            --retry 5 --retry-all-errors --retry-delay 5 \
+            -X POST "$EOSA_INGEST_URL" \
+            -H "Authorization: Bearer $EOSA_INGEST_TOKEN" \
+            -H "Content-Type: application/json" \
+            --data-binary "@$RUNNER_TEMP/eosa-ingest-payload.json"
+      - name: Explain dashboard submission was skipped
+        if: \${{ env.EOSA_INGEST_URL == '' || env.EOSA_INGEST_TOKEN == '' }}
+        run: echo "Dashboard ingestion skipped because EOSA_INGEST_URL or EOSA_INGEST_TOKEN is not configured."
