@@ -157,10 +157,19 @@ async def ingest_from_github(request:Request):
     source_commit=str(envelope.get("source_commit") or "").strip()
     product=str(envelope.get("product") or "").strip()
     findings_document=envelope.get("findings_document")
+    impact_document=envelope.get("impact_document")
     if not assessment_id or len(assessment_id)>120: raise HTTPException(400,"assessment_id is required and must be at most 120 characters")
     if len(source_commit) not in (40,64) or any(c not in "0123456789abcdefABCDEF" for c in source_commit): raise HTTPException(400,"source_commit must be a 40- or 64-character hexadecimal commit")
     if not product or len(product)>200: raise HTTPException(400,"product is required and must be at most 200 characters")
     if not isinstance(findings_document,dict) or not isinstance(findings_document.get("findings"),list): raise HTTPException(400,"findings_document must contain a findings array")
+    if impact_document is not None:
+        if not isinstance(impact_document,dict) or not isinstance(impact_document.get("graph"),dict):
+            raise HTTPException(400,"impact_document must contain graph provenance")
+        if impact_document["graph"].get("source_commit") != source_commit:
+            raise HTTPException(400,"impact_document graph source commit must match assessment source_commit")
+        for collection in ("impacted_findings","unmatched_findings","out_of_scope_findings"):
+            if collection in impact_document and not isinstance(impact_document[collection],list):
+                raise HTTPException(400,f"impact_document {collection} must be an array")
     findings=findings_document["findings"]
     if len(findings)>100000 or any(not isinstance(item,dict) for item in findings): raise HTTPException(400,"findings must be an array of at most 100000 objects")
     canonical=json.dumps({"assessment_id":assessment_id,"source_commit":source_commit,"product":product,"findings_document":findings_document},sort_keys=True,separators=(",",":"),ensure_ascii=False).encode("utf-8")
@@ -172,7 +181,7 @@ async def ingest_from_github(request:Request):
             if existing.get("payload_sha256")==fingerprint:
                 return {"assessment_id":assessment_id,"findings_ingested":existing["findings_observed"],"duplicate":True,"status":"already_ingested"}
             raise HTTPException(409,"Assessment ID already exists with a different payload")
-        try: ingest_observations(state,findings_document,assessment_id,source_commit)
+        try: ingest_observations(state,findings_document,assessment_id,source_commit,impact_document=impact_document)
         except ValueError as exc: raise HTTPException(400,str(exc)) from exc
         state["assessment_history"][-1]["payload_sha256"]=fingerprint
         state["assessment_history"][-1]["product"]=product
