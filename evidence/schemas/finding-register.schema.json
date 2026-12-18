@@ -74,6 +74,25 @@
                 "status": {"const": "eligible_for_reviewer_verification"}
               }
             }
+          },
+          "dependency_impact": {
+            "type": ["object", "null"],
+            "properties": {
+              "assessment_id": {"type": "string"},
+              "source_commit": {"type": ["string", "null"]},
+              "graph_source_commit": {"type": "string"},
+              "status": {"type": "string"},
+              "identity_resolution": {"type": ["object", "null"]},
+              "maven_identity": {"type": ["object", "null"]},
+              "impacted_module_count": {"type": "integer", "minimum": 0},
+              "module_matches": {"type": "array", "items": {"type": "object"}},
+              "reason": {"type": ["string", "null"]}
+            },
+            "additionalProperties": true
+          },
+          "dependency_impact_history": {
+            "type": "array",
+            "items": {"type": "object", "additionalProperties": true}
           }
         }
       }
