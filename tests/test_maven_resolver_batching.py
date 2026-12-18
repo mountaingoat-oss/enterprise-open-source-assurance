@@ -1,5 +1,6 @@
 import unittest
 
+from scripts.maven_transitive_resolver import parse_dot_normalized, selected_dependency_edges
 from scripts.maven_resolver_batch_manifest import partition
 from scripts.merge_maven_transitive_graphs import merge_graphs
 
@@ -86,6 +87,36 @@ class ResolverBatchingTests(unittest.TestCase):
                       if node["raw"] == "g:lib:jar:1:compile")
         self.assertEqual(["a", "b"], shared["declared_in_modules"])
         self.assertEqual(1, shared["omitted_occurrences"])
+
+
+    def test_dot_parser_preserves_selected_and_omitted_edge_occurrences(self):
+        dot = """digraph "g:root:jar:1" {
+"g:root:jar:1" -> "g:lib:jar:2:compile";
+"g:root:jar:1" -> "g:lib:jar:1:compile (omitted for conflict with 2)";
+"g:parent:jar:1:compile" -> "(g:lib:jar:2:compile - omitted for duplicate)";
+}"""
+        nodes, edges = parse_dot_normalized(dot)
+        self.assertEqual(3, len(edges))
+        selected = [edge for edge in edges if edge["resolution_status"] == "selected"]
+        omitted = [edge for edge in edges if edge["resolution_status"] == "omitted"]
+        self.assertEqual(1, len(selected))
+        self.assertEqual(2, len(omitted))
+        self.assertEqual("conflict: 2", omitted[0]["omission_reason"])
+        self.assertEqual("duplicate", omitted[1]["omission_reason"])
+        graph = {"edges": edges}
+        self.assertEqual(selected, selected_dependency_edges(graph))
+
+    def test_same_coordinate_pair_keeps_both_resolution_statuses(self):
+        dot = """digraph "g:root:jar:1" {
+"g:root:jar:1" -> "g:lib:jar:2:compile";
+"g:root:jar:1" -> "g:lib:jar:2:compile (omitted for duplicate)";
+}"""
+        _, edges = parse_dot_normalized(dot)
+        self.assertEqual(2, len(edges))
+        self.assertEqual(
+            {"selected", "omitted"},
+            {edge["resolution_status"] for edge in edges},
+        )
 
     def test_merge_marks_missing_batch_modules_incomplete(self):
         manifest = {
