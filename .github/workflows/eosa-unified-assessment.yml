@@ -218,3 +218,41 @@ jobs:
       - name: Explain dashboard submission was skipped
         if: ${{ env.EOSA_INGEST_URL == '' || env.EOSA_INGEST_TOKEN == '' }}
         run: echo "Dashboard ingestion skipped because EOSA_INGEST_URL or EOSA_INGEST_TOKEN is not configured."
+      - name: Persist complete dependency graph in EOSA
+        if: ${{ env.EOSA_INGEST_URL != '' && env.EOSA_INGEST_TOKEN != '' }}
+        shell: bash
+        env:
+          ASSESSMENT_ID: ${{ github.run_id }}
+          SOURCE_COMMIT: ${{ needs.resolve-source.outputs.source_commit }}
+          PRODUCT: ${{ inputs.product_name }}
+          GRAPH_FILE: ${{ github.workspace }}/graph-evidence/transitive-dependency-graph.json
+        run: |
+          set -euo pipefail
+          case "$EOSA_INGEST_URL" in
+            https://*/api/assessments/ingest/github) ;;
+            *) echo "::error::EOSA_INGEST_URL must be the HTTPS GitHub ingestion endpoint."; exit 1 ;;
+          esac
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          graph = json.loads(Path(os.environ["GRAPH_FILE"]).read_text(encoding="utf-8"))
+          if graph.get("source_commit") != os.environ["SOURCE_COMMIT"]:
+              raise SystemExit("Refusing to upload a graph from a different source commit.")
+          payload = {
+              "assessment_id": os.environ["ASSESSMENT_ID"],
+              "source_commit": os.environ["SOURCE_COMMIT"],
+              "product": os.environ["PRODUCT"],
+              "graph_document": graph,
+          }
+          Path(os.environ["RUNNER_TEMP"], "eosa-graph-payload.json").write_text(
+              json.dumps(payload, separators=(",", ":")), encoding="utf-8"
+          )
+          PY
+          GRAPH_INGEST_URL="${EOSA_INGEST_URL%/api/assessments/ingest/github}/api/graphs/ingest/github"
+          curl --fail --silent --show-error \
+            --connect-timeout 20 --max-time 600 \
+            --retry 5 --retry-all-errors --retry-delay 10 \
+            -X POST "$GRAPH_INGEST_URL" \
+            -H "Authorization: Bearer $EOSA_INGEST_TOKEN" \
+            -H "Content-Type: application/json" \
+            --data-binary "@$RUNNER_TEMP/eosa-graph-payload.json"

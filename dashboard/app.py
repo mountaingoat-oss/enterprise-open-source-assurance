@@ -42,7 +42,7 @@ if OIDC_CLIENT_ID and OIDC_CLIENT_SECRET:
     oauth.register(name="google",server_metadata_url="https://accounts.google.com/.well-known/openid-configuration",client_id=OIDC_CLIENT_ID,client_secret=OIDC_CLIENT_SECRET,client_kwargs={"scope":"openid email profile"})
 class SameOriginWrites(BaseHTTPMiddleware):
     async def dispatch(self,request,call_next):
-        if request.method in {"POST","PUT","PATCH","DELETE"} and not AUTH_DISABLED and request.url.path != "/api/assessments/ingest/github":
+        if request.method in {"POST","PUT","PATCH","DELETE"} and not AUTH_DISABLED and request.url.path not in {"/api/assessments/ingest/github", "/api/graphs/ingest/github"}:
             origin=request.headers.get("origin"); host=request.headers.get("host","").split(":")[0].lower()
             origin_host=urlparse(origin).hostname.lower() if origin else ""
             if not origin_host or origin_host!=host: return PlainTextResponse("Cross-origin request rejected",status_code=403)
@@ -66,6 +66,7 @@ with database() as conn:
     conn.execute(text("CREATE TABLE IF NOT EXISTS register_state(id INTEGER PRIMARY KEY,document TEXT NOT NULL,updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)"))
     if conn.execute(text("SELECT 1 FROM register_state WHERE id=1")).fetchone() is None:
         conn.execute(text("INSERT INTO register_state(id,document) VALUES(1,:document)"),{"document":json.dumps(new_register("Apache NiFi"))})
+    conn.execute(text("""CREATE TABLE IF NOT EXISTS graph_snapshots (assessment_id VARCHAR(120) PRIMARY KEY, source_commit VARCHAR(64) NOT NULL, product VARCHAR(200) NOT NULL, schema_version VARCHAR(100) NOT NULL, graph_document TEXT NOT NULL, node_count INTEGER NOT NULL, edge_count INTEGER NOT NULL, module_count INTEGER NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)"""))
 
 def current_user(request:Request):
     if AUTH_DISABLED: return "local-development"
@@ -234,6 +235,189 @@ async def ingest_from_github(request:Request):
         state["assessment_history"][-1]["module_impact_records_attached"]=impact_stats["impact_records_attached"]
         write_state(conn,state)
     return {"assessment_id":assessment_id,"findings_ingested":len(findings),**impact_stats,"duplicate":False,"status":"ingested"}
+
+
+
+@app.post("/api/graphs/ingest/github")
+async def ingest_graph_from_github(request: Request):
+    """Persist an immutable, complete dependency-graph snapshot separately from findings."""
+    if not EOSA_INGEST_TOKEN:
+        raise HTTPException(503, "Machine ingestion is not configured")
+    scheme, _, credential = request.headers.get("authorization", "").partition(" ")
+    if scheme.lower() != "bearer" or not credential or not hmac.compare_digest(
+        credential.encode("utf-8"), EOSA_INGEST_TOKEN.encode("utf-8")
+    ):
+        raise HTTPException(401, "Invalid ingestion credentials")
+    limit = 100 * 1024 * 1024
+    chunks, total = [], 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > limit:
+            raise HTTPException(413, "Dependency graph exceeds 100 MiB")
+        chunks.append(chunk)
+    try:
+        envelope = json.loads(b"".join(chunks).decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise HTTPException(400, "Request body must be valid UTF-8 JSON") from exc
+    if not isinstance(envelope, dict):
+        raise HTTPException(400, "Expected a JSON object")
+    assessment_id = str(envelope.get("assessment_id") or "").strip()
+    source_commit = str(envelope.get("source_commit") or "").strip()
+    product = str(envelope.get("product") or "").strip()
+    graph = envelope.get("graph_document")
+    if not assessment_id or len(assessment_id) > 120:
+        raise HTTPException(400, "assessment_id is required")
+    if len(source_commit) not in (40, 64) or any(x not in "0123456789abcdefABCDEF" for x in source_commit):
+        raise HTTPException(400, "source_commit must be a 40- or 64-character hexadecimal commit")
+    if not product or len(product) > 200 or not isinstance(graph, dict):
+        raise HTTPException(400, "product and graph_document are required")
+    if graph.get("source_commit") != source_commit:
+        raise HTTPException(409, "Graph source_commit does not match the envelope")
+    if graph.get("schema_version") != "1.4-reactor-transitive-batched-occurrences":
+        raise HTTPException(422, "Unsupported dependency graph schema")
+    if graph.get("collection_status") != "complete":
+        raise HTTPException(422, "Incomplete dependency graphs cannot be persisted")
+    modules = graph.get("module_results")
+    if not isinstance(modules, list) or not modules:
+        raise HTTPException(422, "Graph must contain module_results")
+    discovered, selected, resolved = (graph.get(k) for k in ("modules_discovered", "modules_selected", "modules_resolved"))
+    if not (isinstance(discovered, int) and discovered > 0 and discovered == selected == resolved == len(modules)):
+        raise HTTPException(422, "Graph module coverage is inconsistent")
+    if graph.get("modules_failed") != 0 or graph.get("integrity_errors"):
+        raise HTTPException(422, "Graph contains failed modules or integrity errors")
+    node_count = edge_count = 0
+    selectors = set()
+    for module in modules:
+        if not isinstance(module, dict) or not isinstance(module.get("nodes"), list) or not isinstance(module.get("edges"), list):
+            raise HTTPException(422, "Every module must contain nodes and edges arrays")
+        selector = str(module.get("module_selector") or module.get("module") or "")
+        if not selector or selector in selectors:
+            raise HTTPException(422, "Module selectors must be present and unique")
+        selectors.add(selector)
+        node_count += len(module["nodes"])
+        edge_count += len(module["edges"])
+    document = json.dumps(graph, separators=(",", ":"), ensure_ascii=False)
+    with database() as conn:
+        prior = conn.execute(text("SELECT source_commit, graph_document FROM graph_snapshots WHERE assessment_id=:id"),
+                             {"id": assessment_id}).fetchone()
+        if prior:
+            if prior[0] == source_commit and prior[1] == document:
+                return {"assessment_id": assessment_id, "duplicate": True, "modules": len(modules),
+                        "nodes": node_count, "edges": edge_count}
+            raise HTTPException(409, "Assessment graph already exists with different content")
+        conn.execute(text("""INSERT INTO graph_snapshots
+            (assessment_id,source_commit,product,schema_version,graph_document,node_count,edge_count,module_count)
+            VALUES (:id,:commit,:product,:schema,:document,:nodes,:edges,:modules)"""),
+            {"id": assessment_id, "commit": source_commit, "product": product,
+             "schema": graph["schema_version"], "document": document,
+             "nodes": node_count, "edges": edge_count, "modules": len(modules)})
+    return {"assessment_id": assessment_id, "duplicate": False, "modules": len(modules),
+            "nodes": node_count, "edges": edge_count, "status": "persisted"}
+
+
+@app.get("/api/graphs")
+def list_graphs(user: str = Depends(current_user)):
+    with database() as conn:
+        rows = conn.execute(text("""SELECT assessment_id,source_commit,product,schema_version,
+            node_count,edge_count,module_count,created_at FROM graph_snapshots ORDER BY created_at DESC""")).mappings().all()
+    return {"graphs": [dict(row) for row in rows]}
+
+
+def _load_graph(conn, assessment_id: str):
+    row = conn.execute(text("SELECT graph_document FROM graph_snapshots WHERE assessment_id=:id"),
+                       {"id": assessment_id}).fetchone()
+    if row is None:
+        raise HTTPException(404, "Dependency graph not found for assessment")
+    return json.loads(row[0])
+
+
+@app.get("/api/graphs/{assessment_id}/modules")
+def graph_modules(assessment_id: str, q: str = "", offset: int = 0, limit: int = 100,
+                  user: str = Depends(current_user)):
+    if offset < 0 or limit < 1 or limit > 250:
+        raise HTTPException(400, "Use offset >= 0 and limit between 1 and 250")
+    with database() as conn:
+        graph = _load_graph(conn, assessment_id)
+    modules = graph["module_results"]
+    query = q.strip().lower()
+    selected = [m for m in modules if not query or query in str(m.get("module_selector") or m.get("module") or "").lower()]
+    return {"assessment_id": assessment_id, "total": len(selected), "offset": offset, "limit": limit,
+            "modules": [{"module": m.get("module"), "module_selector": m.get("module_selector"),
+                         "node_count": len(m.get("nodes", [])), "edge_count": len(m.get("edges", []))}
+                        for m in selected[offset:offset+limit]]}
+
+
+@app.get("/api/graphs/{assessment_id}/modules/detail")
+def graph_module_detail(assessment_id: str, selector: str, user: str = Depends(current_user)):
+    with database() as conn:
+        graph = _load_graph(conn, assessment_id)
+    for module in graph["module_results"]:
+        if selector in {module.get("module_selector"), module.get("module")}:
+            return {"assessment_id": assessment_id, "source_commit": graph.get("source_commit"),
+                    "module": module}
+    raise HTTPException(404, "Module not found in this graph snapshot")
+
+
+@app.get("/api/graphs/{assessment_id}/paths")
+def graph_paths(assessment_id: str, selector: str, source: str, target: str,
+                limit: int = 5, user: str = Depends(current_user)):
+    if limit < 1 or limit > 20:
+        raise HTTPException(400, "limit must be between 1 and 20")
+    with database() as conn:
+        graph = _load_graph(conn, assessment_id)
+    module = next((m for m in graph["module_results"]
+                   if selector in {m.get("module_selector"), m.get("module")}), None)
+    if module is None:
+        raise HTTPException(404, "Module not found")
+    known = {n.get("coordinate") for n in module.get("nodes", [])}
+    if source not in known or target not in known:
+        raise HTTPException(404, "Source or target coordinate not found in module")
+    adjacency = {}
+    for edge in module.get("edges", []):
+        if edge.get("resolution_status", "selected") == "omitted":
+            continue
+        adjacency.setdefault(edge.get("from"), []).append(edge.get("to"))
+    from collections import deque
+    queue = deque([(source, [source])])
+    shortest = None
+    paths = []
+    while queue and len(paths) < limit:
+        current, path = queue.popleft()
+        if shortest is not None and len(path) > shortest:
+            break
+        if current == target:
+            shortest = len(path)
+            paths.append(path)
+            continue
+        for nxt in sorted(set(adjacency.get(current, []))):
+            if nxt not in path:
+                queue.append((nxt, path + [nxt]))
+    return {"assessment_id": assessment_id, "module": selector, "source": source,
+            "target": target, "paths": paths, "path_count": len(paths),
+            "semantics": "Selected dependency paths indicate dependency presence, not code reachability or exploitability."}
+
+
+@app.get("/api/remediation")
+def remediation_workspace(status: str = "", severity: str = "", q: str = "",
+                           user: str = Depends(current_user)):
+    with database() as conn:
+        state = read_state(conn)
+    items = list(state["findings"].values())
+    q = q.strip().lower()
+    result = []
+    for item in items:
+        latest = (item.get("observation_history") or [{}])[-1]
+        if status and item.get("remediation_status") != status:
+            continue
+        if severity and str(latest.get("severity") or "").upper() != severity.upper():
+            continue
+        haystack = " ".join(str(item.get(k) or "") for k in
+                            ("finding_id", "advisory_id", "package_name", "package_version")).lower()
+        if q and q not in haystack:
+            continue
+        result.append(item)
+    result.sort(key=lambda x: (x.get("remediation_status") in {"verified"}, x.get("package_name") or ""))
+    return {"total": len(result), "findings": result}
 
 @app.post("/api/assessments/ingest")
 async def ingest(assessment_id:str=Form(min_length=1,max_length=120),source_commit:str=Form(default="",max_length=80),findings_file:UploadFile=File(...),user:str=Depends(current_user)):
