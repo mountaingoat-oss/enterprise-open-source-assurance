@@ -88,6 +88,32 @@ class DashboardApiTests(unittest.TestCase):
             content=b"not-json", headers={**headers, "Content-Type": "application/json"})
         self.assertEqual(response.status_code, 400)
 
+    def test_graph_machine_ingestion_paths_bypass_browser_origin_check_but_keep_token_auth(self):
+        previous_auth_disabled = dashboard_module.AUTH_DISABLED
+        dashboard_module.AUTH_DISABLED = False
+        dashboard_module.EOSA_INGEST_TOKEN = "test-machine-token"
+        headers = {"Authorization": "Bearer test-machine-token",
+                   "Content-Type": "application/json"}
+        try:
+            # GitHub Actions sends server-to-server requests without a browser Origin.
+            # These must reach route-level payload validation, not return middleware 403.
+            chunk = self.client.post("/api/graphs/ingest/github/chunk",
+                                     content=b"{}", headers=headers)
+            finalize = self.client.post("/api/graphs/ingest/github/finalize",
+                                        content=b"{}", headers=headers)
+            self.assertEqual(chunk.status_code, 400, chunk.text)
+            self.assertEqual(finalize.status_code, 400, finalize.text)
+            denied = self.client.post("/api/graphs/ingest/github/chunk",
+                                      content=b"{}", headers={"Content-Type": "application/json"})
+            self.assertEqual(denied.status_code, 401, denied.text)
+            blocked = self.client.post("/api/findings/example/decision",
+                                       json={"disposition": "applicable"})
+            self.assertEqual(blocked.status_code, 403, blocked.text)
+            self.assertEqual(blocked.text, "Cross-origin request rejected")
+        finally:
+            dashboard_module.AUTH_DISABLED = previous_auth_disabled
+            dashboard_module.EOSA_INGEST_TOKEN = ""
+
     def test_import_decide_remediate_and_history(self):
         finding = {
             "primary_advisory_id": "GHSA-TEST-0001",
