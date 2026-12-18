@@ -166,6 +166,12 @@ class ReactorTransitiveResolverTests(unittest.TestCase):
                 self.assertEqual(3, removed)
                 content = pom.read_text(encoding="utf-8")
                 self.assertIn("application-lib", content)
+                self.assertIn('<project xmlns="http://maven.apache.org/POM/4.0.0"', content)
+                self.assertNotIn("<ns0:project", content)
+                parsed = __import__("xml.etree.ElementTree", fromlist=["ElementTree"]).fromstring(content)
+                self.assertEqual(
+                    "{http://maven.apache.org/POM/4.0.0}project", parsed.tag
+                )
                 self.assertNotIn("plugin-only-lib", content)
                 self.assertNotIn("managed-plugin-lib", content)
                 self.assertNotIn("profile-plugin-lib", content)
