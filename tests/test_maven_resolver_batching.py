@@ -36,7 +36,8 @@ class ResolverBatchingTests(unittest.TestCase):
             "modules_resolved": 1,
             "modules_failed": 0,
             "collection_status": "incomplete",
-            "module_results": [{"module": "a", "module_selector": "module-a"}],
+            "module_results": [{"module": "a", "module_selector": "module-a",
+                               "edges": [{"from": "g:a:jar:1", "to": "g:lib:jar:1:compile"}]}],
             "failures": [],
             "nodes": [
                 {"raw": "g:a:jar:1", "declared_in_modules": ["a"],
@@ -55,7 +56,8 @@ class ResolverBatchingTests(unittest.TestCase):
             "modules_resolved": 1,
             "modules_failed": 0,
             "collection_status": "incomplete",
-            "module_results": [{"module": "b", "module_selector": "module-b"}],
+            "module_results": [{"module": "b", "module_selector": "module-b",
+                               "edges": [{"from": "g:b:jar:1", "to": "g:lib:jar:1:compile"}]}],
             "failures": [],
             "nodes": [
                 {"raw": "g:b:jar:1", "declared_in_modules": ["b"],
@@ -75,6 +77,11 @@ class ResolverBatchingTests(unittest.TestCase):
         self.assertEqual(2, merged["modules_resolved"])
         self.assertEqual(3, merged["summary"]["unique_nodes"])
         self.assertEqual(2, merged["summary"]["unique_edges"])
+        self.assertEqual("partial", merged["batch_summary"][0]["shard_status"])
+        edge_a = next(edge for edge in merged["edges"] if edge["from"] == "g:a:jar:1")
+        self.assertEqual(["a"], edge_a["modules"])
+        self.assertEqual(["module-a"], edge_a["module_selectors"])
+        self.assertTrue(all(edge["modules"] for edge in merged["edges"]))
         shared = next(node for node in merged["nodes"]
                       if node["raw"] == "g:lib:jar:1:compile")
         self.assertEqual(["a", "b"], shared["declared_in_modules"])
