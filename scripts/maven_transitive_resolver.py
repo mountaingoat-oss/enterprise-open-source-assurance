@@ -49,31 +49,48 @@ def command_for_module(root_pom: Path, selector: str, dot_path: Path,
 
 
 def normalize_dot_label(label: str) -> tuple[str, bool, list[str]]:
-    """Strip DOT's omitted/mediation annotations without corrupting GAVTC."""
+    """Return a Maven coordinate and its occurrence-level mediation metadata."""
     value = label.strip()
-    omitted = value.startswith("(")
-    if omitted:
+    omitted_prefix = value.startswith("(")
+    if omitted_prefix:
         value = value[1:].strip()
     annotations: list[str] = []
-    # Maven appends explanatory text after the coordinate, for example
-    # ' (version managed from 1.2)' or ' - omitted for duplicate)'.
+    # Maven emits both parenthesized and dash-prefixed annotations in DOT.
     cut_points = [p for p in (value.find(" ("), value.find(" - ")) if p >= 0]
     if cut_points:
         cut = min(cut_points)
-        annotations.append(value[cut:].strip())
+        annotations.append(value[cut:].strip().rstrip(")"))
         value = value[:cut].strip()
-    value = value.strip()
-    return value, omitted, annotations
+    omitted = omitted_prefix or any(
+        re.search(r"omitted\\s+for\\s+(?:duplicate|conflict)", item, re.I)
+        for item in annotations
+    )
+    return value.strip(), omitted, annotations
 
 
-def parse_dot_normalized(dot_text: str) -> tuple[dict[str, dict], set[tuple[str, str]]]:
+def _omission_reason(annotations: list[str]) -> str | None:
+    for annotation in annotations:
+        match = re.search(
+            r"omitted\\s+for\\s+(duplicate|conflict)(?:\\s+with\\s+(.+))?",
+            annotation, re.I,
+        )
+        if match:
+            reason = match.group(1).lower()
+            return reason if not match.group(2) else f"{reason}: {match.group(2).rstrip(')')}"
+    return "unspecified" if annotations and any(
+        "omitted" in item.lower() for item in annotations
+    ) else None
+
+
+def parse_dot_normalized(dot_text: str) -> tuple[dict[str, dict], list[dict]]:
+    """Parse DOT without collapsing selected and omitted edge occurrences."""
     nodes: dict[str, dict] = {}
-    edges: set[tuple[str, str]] = set()
+    edges: list[dict] = []
 
-    def add(label: str) -> str:
+    def add(label: str) -> tuple[str, bool, list[str]]:
         coordinate, omitted, annotations = normalize_dot_label(label)
         if not coordinate or coordinate.count(":") < 3:
-            return coordinate
+            return coordinate, omitted, annotations
         entry = nodes.setdefault(coordinate, {
             "coordinate": coordinate, "omitted_occurrences": 0,
             "annotations": set(),
@@ -81,20 +98,28 @@ def parse_dot_normalized(dot_text: str) -> tuple[dict[str, dict], set[tuple[str,
         if omitted:
             entry["omitted_occurrences"] += 1
         entry["annotations"].update(annotations)
-        return coordinate
+        return coordinate, omitted, annotations
 
     for line in dot_text.splitlines():
         graph_header = DIGRAPH_RE.match(line)
         if graph_header:
-            # Maven encodes the selected project root in the digraph name,
-            # not as a standalone DOT node declaration.
+            # Maven encodes the selected project root in the digraph name.
             add(graph_header.group("root"))
             continue
         edge = EDGE_RE.match(line)
         if edge:
-            source, target = add(edge.group("source")), add(edge.group("target"))
+            source, source_omitted, source_annotations = add(edge.group("source"))
+            target, target_omitted, target_annotations = add(edge.group("target"))
             if source and target:
-                edges.add((source, target))
+                annotations = sorted(set(source_annotations + target_annotations))
+                omitted = source_omitted or target_omitted
+                edges.append({
+                    "from": source,
+                    "to": target,
+                    "resolution_status": "omitted" if omitted else "selected",
+                    "omission_reason": _omission_reason(annotations) if omitted else None,
+                    "annotations": annotations,
+                })
             continue
         node = NODE_RE.match(line)
         if node and ":" in node.group("node"):
@@ -102,6 +127,14 @@ def parse_dot_normalized(dot_text: str) -> tuple[dict[str, dict], set[tuple[str,
     for entry in nodes.values():
         entry["annotations"] = sorted(entry["annotations"])
     return nodes, edges
+
+
+def selected_dependency_edges(graph: dict) -> list[dict]:
+    """Return only edges Maven selected; omitted occurrences remain diagnostic."""
+    return [
+        edge for edge in graph.get("edges", [])
+        if edge.get("resolution_status", "selected") == "selected"
+    ]
 
 
 def missing_poms(output: str, reactor_coordinates: dict[str, str]) -> list[dict]:
@@ -283,7 +316,10 @@ def resolve_module(root_pom: Path, module_pom: Path, output_dir: Path,
     return {
         "module": module, "module_selector": selector, "pom": str(module_pom),
         "dot_file": dot_path.name, "nodes": node_records,
-        "edges": [{"from": a, "to": b} for a, b in sorted(edges)],
+        "edges": [
+            {**edge, "occurrence_index": index}
+            for index, edge in enumerate(edges)
+        ],
         "node_count": len(node_records), "edge_count": len(edges),
         "missing_poms": missing, "elapsed_seconds": elapsed,
     }
@@ -355,11 +391,11 @@ def collect(root_pom: Path, output_dir: Path, mvn: str = "mvn",
                   f"resolved={len(results)}; failed={len(failures)}", flush=True)
 
     all_nodes, node_modules = aggregate_node_records(results)
-    all_edges: set[tuple[str, str]] = set()
+    all_edges: list[dict] = []
     unresolved_internal: dict[str, dict] = {}
     for result in results:
         for edge in result["edges"]:
-            all_edges.add((edge["from"], edge["to"]))
+            all_edges.append({**edge, "module": result["module"], "module_selector": result["module_selector"]})
         for missing in result["missing_poms"]:
             if missing["is_internal_reactor_dependency"]:
                 unresolved_internal[missing["dependency_coordinate"]] = missing
@@ -388,7 +424,7 @@ def collect(root_pom: Path, output_dir: Path, mvn: str = "mvn",
     unresolved = sorted(unresolved_internal.values(), key=lambda x: x["dependency_coordinate"])
     status = "complete" if not failures and len(selected) == len(poms) and not unresolved else "incomplete"
     graph = {
-        "schema_version": "1.1-reactor-transitive",
+        "schema_version": "1.2-reactor-transitive-occurrences",
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "root_pom": str(root_pom), "maven_dependency_plugin": "3.8.1",
         "resolution_mode": "root-reactor-selected-module",
@@ -402,10 +438,15 @@ def collect(root_pom: Path, output_dir: Path, mvn: str = "mvn",
             "unresolved_internal_reactor_dependency_count": len(unresolved),
             "note": "Absence of missing-POM warnings is not by itself proof of complete reactor resolution; validate against representative module dependencies and an independent Maven invocation.",
         },
-        "summary": {"unique_nodes": len(nodes), "unique_edges": len(all_edges),
-                    "module_graphs": len(results)},
+        "summary": {
+            "unique_nodes": len(nodes),
+            "unique_edges": len({(e["from"], e["to"], e.get("resolution_status", "selected")) for e in all_edges}),
+            "selected_edge_occurrences": sum(e.get("resolution_status", "selected") == "selected" for e in all_edges),
+            "omitted_edge_occurrences": sum(e.get("resolution_status") == "omitted" for e in all_edges),
+            "module_graphs": len(results),
+        },
         "nodes": nodes,
-        "edges": [{"from": a, "to": b} for a, b in sorted(all_edges)],
+        "edges": all_edges,
         "module_results": results, "failures": failures,
         "limitations": [
             "Maven Dependency Plugin uses Maven Resolver; this is not a custom standalone Resolver.",
