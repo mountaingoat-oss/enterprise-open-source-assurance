@@ -203,13 +203,20 @@ async def ingest_from_github(request:Request):
     source_commit=str(envelope.get("source_commit") or "").strip()
     product=str(envelope.get("product") or "").strip()
     findings_document=envelope.get("findings_document")
+    impact_document=envelope.get("impact_document")
     if not assessment_id or len(assessment_id)>120: raise HTTPException(400,"assessment_id is required and must be at most 120 characters")
     if len(source_commit) not in (40,64) or any(c not in "0123456789abcdefABCDEF" for c in source_commit): raise HTTPException(400,"source_commit must be a 40- or 64-character hexadecimal commit")
     if not product or len(product)>200: raise HTTPException(400,"product is required and must be at most 200 characters")
     if not isinstance(findings_document,dict) or not isinstance(findings_document.get("findings"),list): raise HTTPException(400,"findings_document must contain a findings array")
     findings=findings_document["findings"]
     if len(findings)>100000 or any(not isinstance(item,dict) for item in findings): raise HTTPException(400,"findings must be an array of at most 100000 objects")
-    canonical=json.dumps({"assessment_id":assessment_id,"source_commit":source_commit,"product":product,"findings_document":findings_document},sort_keys=True,separators=(",",":"),ensure_ascii=False).encode("utf-8")
+    if impact_document is not None:
+        if not isinstance(impact_document,dict): raise HTTPException(400,"impact_document must be a JSON object")
+        if any(not isinstance(impact_document.get(key, []),list) for key in ("impacted_findings","unmatched_findings","out_of_scope_findings")):
+            raise HTTPException(400,"impact_document finding collections must be arrays")
+        if sum(len(impact_document.get(key, [])) for key in ("impacted_findings","unmatched_findings","out_of_scope_findings"))>100000:
+            raise HTTPException(400,"impact_document exceeds 100000 records")
+    canonical=json.dumps({"assessment_id":assessment_id,"source_commit":source_commit,"product":product,"findings_document":findings_document,"impact_document":impact_document},sort_keys=True,separators=(",",":"),ensure_ascii=False).encode("utf-8")
     fingerprint=hashlib.sha256(canonical).hexdigest()
     with database() as conn:
         state=read_state(conn,lock=True)
@@ -218,10 +225,13 @@ async def ingest_from_github(request:Request):
             if existing.get("payload_sha256")==fingerprint:
                 return {"assessment_id":assessment_id,"findings_ingested":existing["findings_observed"],"duplicate":True,"status":"already_ingested"}
             raise HTTPException(409,"Assessment ID already exists with a different payload")
-        try: ingest_observations(state,findings_document,assessment_id,source_commit)
+        try:
+            ingest_observations(state,findings_document,assessment_id,source_commit)
+            impact_stats=attach_module_impact(state,impact_document,assessment_id,source_commit) if impact_document is not None else {"impact_records_attached":0,"impact_records_unmatched":0}
         except ValueError as exc: raise HTTPException(400,str(exc)) from exc
         state["assessment_history"][-1]["payload_sha256"]=fingerprint
         state["assessment_history"][-1]["product"]=product
+        state["assessment_history"][-1]["module_impact_records_attached"]=impact_stats["impact_records_attached"]
         write_state(conn,state)
     return {"assessment_id":assessment_id,"findings_ingested":len(findings),**impact_stats,"duplicate":False,"status":"ingested"}
 
