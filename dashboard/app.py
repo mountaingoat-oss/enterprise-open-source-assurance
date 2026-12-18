@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import create_engine, text
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
-from scripts.finding_register import new_register, ingest_observations, record_decision, record_remediation, render_report, DISPOSITIONS, REMEDIATION_STATES
+from scripts.finding_register import new_register, ingest_observations, stable_finding_id, record_decision, record_remediation, render_report, DISPOSITIONS, REMEDIATION_STATES
 
 STATIC_DIR=Path(__file__).parent/"static"
 DATABASE_URL=os.environ.get("DATABASE_URL","")
@@ -132,6 +132,52 @@ def finding_detail(finding_id:str,user:str=Depends(current_user)):
     if item is None: raise HTTPException(404,"Finding not found")
     return item
 
+
+def attach_module_impact(state, impact_document, assessment_id, source_commit):
+    """Append graph correlation evidence to the same persistent finding records."""
+    buckets = ("impacted_findings", "unmatched_findings", "out_of_scope_findings")
+    attached = 0
+    ignored = 0
+    for bucket in buckets:
+        items = impact_document.get(bucket, [])
+        if not isinstance(items, list):
+            raise ValueError(f"impact_document.{bucket} must be an array")
+        for item in items:
+            if not isinstance(item, dict):
+                raise ValueError(f"impact_document.{bucket} entries must be objects")
+            identity = {
+                "ecosystem": item.get("ecosystem"),
+                "package_name": item.get("package_name"),
+                "package_version": item.get("package_version"),
+                "primary_advisory_id": item.get("advisory_id"),
+                "purl": item.get("purl"),
+            }
+            try:
+                finding_id = stable_finding_id(identity)
+            except ValueError:
+                ignored += 1
+                continue
+            record = state["findings"].get(finding_id)
+            if record is None:
+                ignored += 1
+                continue
+            impact = {
+                "assessment_id": assessment_id,
+                "source_commit": source_commit,
+                "status": item.get("status") or bucket,
+                "maven_identity": item.get("maven_identity"),
+                "identity_resolution": item.get("identity_resolution"),
+                "impacted_module_count": item.get("impacted_module_count", 0),
+                "module_matches": item.get("module_matches", []),
+                "reason": item.get("reason"),
+                "sbom_candidate_versions": item.get("sbom_candidate_versions", []),
+            }
+            record.setdefault("module_impact_history", []).append(impact)
+            record["latest_module_impact"] = impact
+            attached += 1
+    return {"impact_records_attached": attached, "impact_records_unmatched": ignored}
+
+
 @app.post("/api/assessments/ingest/github")
 async def ingest_from_github(request:Request):
     """Authenticated machine ingestion; independent of browser OIDC sessions."""
@@ -157,13 +203,20 @@ async def ingest_from_github(request:Request):
     source_commit=str(envelope.get("source_commit") or "").strip()
     product=str(envelope.get("product") or "").strip()
     findings_document=envelope.get("findings_document")
+    impact_document=envelope.get("impact_document")
     if not assessment_id or len(assessment_id)>120: raise HTTPException(400,"assessment_id is required and must be at most 120 characters")
     if len(source_commit) not in (40,64) or any(c not in "0123456789abcdefABCDEF" for c in source_commit): raise HTTPException(400,"source_commit must be a 40- or 64-character hexadecimal commit")
     if not product or len(product)>200: raise HTTPException(400,"product is required and must be at most 200 characters")
     if not isinstance(findings_document,dict) or not isinstance(findings_document.get("findings"),list): raise HTTPException(400,"findings_document must contain a findings array")
     findings=findings_document["findings"]
     if len(findings)>100000 or any(not isinstance(item,dict) for item in findings): raise HTTPException(400,"findings must be an array of at most 100000 objects")
-    canonical=json.dumps({"assessment_id":assessment_id,"source_commit":source_commit,"product":product,"findings_document":findings_document},sort_keys=True,separators=(",",":"),ensure_ascii=False).encode("utf-8")
+    if impact_document is not None:
+        if not isinstance(impact_document,dict): raise HTTPException(400,"impact_document must be a JSON object")
+        if any(not isinstance(impact_document.get(key, []),list) for key in ("impacted_findings","unmatched_findings","out_of_scope_findings")):
+            raise HTTPException(400,"impact_document finding collections must be arrays")
+        if sum(len(impact_document.get(key, [])) for key in ("impacted_findings","unmatched_findings","out_of_scope_findings"))>100000:
+            raise HTTPException(400,"impact_document exceeds 100000 records")
+    canonical=json.dumps({"assessment_id":assessment_id,"source_commit":source_commit,"product":product,"findings_document":findings_document,"impact_document":impact_document},sort_keys=True,separators=(",",":"),ensure_ascii=False).encode("utf-8")
     fingerprint=hashlib.sha256(canonical).hexdigest()
     with database() as conn:
         state=read_state(conn,lock=True)
@@ -172,12 +225,15 @@ async def ingest_from_github(request:Request):
             if existing.get("payload_sha256")==fingerprint:
                 return {"assessment_id":assessment_id,"findings_ingested":existing["findings_observed"],"duplicate":True,"status":"already_ingested"}
             raise HTTPException(409,"Assessment ID already exists with a different payload")
-        try: ingest_observations(state,findings_document,assessment_id,source_commit)
+        try:
+            ingest_observations(state,findings_document,assessment_id,source_commit)
+            impact_stats=attach_module_impact(state,impact_document,assessment_id,source_commit) if impact_document is not None else {"impact_records_attached":0,"impact_records_unmatched":0}
         except ValueError as exc: raise HTTPException(400,str(exc)) from exc
         state["assessment_history"][-1]["payload_sha256"]=fingerprint
         state["assessment_history"][-1]["product"]=product
+        state["assessment_history"][-1]["module_impact_records_attached"]=impact_stats["impact_records_attached"]
         write_state(conn,state)
-    return {"assessment_id":assessment_id,"findings_ingested":len(findings),"duplicate":False,"status":"ingested"}
+    return {"assessment_id":assessment_id,"findings_ingested":len(findings),**impact_stats,"duplicate":False,"status":"ingested"}
 
 @app.post("/api/assessments/ingest")
 async def ingest(assessment_id:str=Form(min_length=1,max_length=120),source_commit:str=Form(default="",max_length=80),findings_file:UploadFile=File(...),user:str=Depends(current_user)):

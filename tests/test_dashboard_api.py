@@ -46,12 +46,21 @@ class DashboardApiTests(unittest.TestCase):
             "product": "Apache NiFi",
             "findings_document": {"schema_version": "1.0", "findings": [{
                 "primary_advisory_id": "GHSA-MACHINE-0001",
-                "ecosystem": "pypi", "package_name": "machine-package",
+                "ecosystem": "Maven", "package_name": "org.example:machine-lib",
                 "package_version": "2.0.0", "severity": "HIGH",
-                "scanner_sources": ["osv-source"], "source_files": ["requirements.txt"],
-                "purl": "pkg:pypi/machine-package@2.0.0", "fixed_versions": [],
+                "scanner_sources": ["osv-sbom"], "source_files": ["pom.xml"],
+                "purl": "pkg:maven/org.example/machine-lib@2.0.0", "fixed_versions": [],
                 "advisory_ids": ["GHSA-MACHINE-0001"]
-            }]}
+            }]},
+            "impact_document": {"schema_version": "1.0", "impacted_findings": [{
+                "ecosystem": "Maven", "package_name": "org.example:machine-lib",
+                "package_version": "2.0.0", "purl": "pkg:maven/org.example/machine-lib@2.0.0",
+                "advisory_id": "GHSA-MACHINE-0001", "status": "resolved_dependency_match",
+                "maven_identity": {"group_id": "org.example", "artifact_id": "machine-lib", "version": "2.0.0"},
+                "impacted_module_count": 1, "module_matches": [{"module": "org.example:nifi-module:1.0",
+                    "module_selector": "nifi-module", "scope_class": "production", "dependency_depth": 2,
+                    "selected_paths": [["org.example:nifi-module:pom:1.0", "org.example:wrapper:jar:1.0:compile", "org.example:machine-lib:jar:2.0.0:compile"]]}]
+            }], "unmatched_findings": [], "out_of_scope_findings": []}
         }
         url = "/api/assessments/ingest/github"
         denied = self.client.post(url, json=envelope)
@@ -59,6 +68,11 @@ class DashboardApiTests(unittest.TestCase):
         first = self.client.post(url, json=envelope, headers=headers)
         self.assertEqual(first.status_code, 200, first.text)
         self.assertFalse(first.json()["duplicate"])
+        self.assertEqual(first.json()["impact_records_attached"], 1)
+        dashboard = self.client.get("/api/dashboard").json()
+        machine = next(x for x in dashboard["findings"] if x["advisory_id"] == "GHSA-MACHINE-0001")
+        self.assertEqual(machine["latest_module_impact"]["status"], "resolved_dependency_match")
+        self.assertEqual(machine["latest_module_impact"]["module_matches"][0]["module"], "org.example:nifi-module:1.0")
         retry = self.client.post(url, json=envelope, headers=headers)
         self.assertEqual(retry.status_code, 200, retry.text)
         self.assertTrue(retry.json()["duplicate"])
