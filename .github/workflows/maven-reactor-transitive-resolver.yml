@@ -138,24 +138,22 @@ jobs:
           java-version: "21"
           cache: maven
 
-      - name: Use runner-provisioned Maven 3.10.2
+      - name: Use runner-provisioned Maven 3.9.15
         shell: bash
         run: |
           set -euo pipefail
-          echo "Runner Maven installations:"
-          ls -1 /opt/hostedtoolcache/maven 2>/dev/null || true
-          if [[ -x /opt/hostedtoolcache/maven/3.10.2/x64/bin/mvn ]]; then
-            echo "/opt/hostedtoolcache/maven/3.10.2/x64/bin" >> "$GITHUB_PATH"
-          fi
+          # GitHub-hosted Ubuntu runners provision Maven 3.9.15 at /usr/bin/mvn.
+          # Pin the version used by every shard instead of downloading Maven
+          # independently in 20 parallel jobs (which caused Maven Central 429s).
           command -v mvn
           mvn -version
-          mvn -version | grep -F "Apache Maven 3.10.2"
+          mvn -version | grep -F "Apache Maven 3.9.15"
 
       - name: Verify toolchain
         run: |
           java -version
           mvn -version
-          mvn -version | grep -F "Apache Maven 3.10.2"
+          mvn -version | grep -F "Apache Maven 3.9.15"
 
       - name: Resolve assigned modules in the complete NiFi reactor
         id: resolver
