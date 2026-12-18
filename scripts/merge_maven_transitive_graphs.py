@@ -32,21 +32,23 @@ def merge_graphs(manifest: dict, shard_graphs: list[tuple[str, dict]]) -> dict:
         for module_result in shard_module_results:
             module_gav = module_result.get("module") or "unknown"
             module_selector = module_result.get("module_selector") or "unknown"
-            for module_edge in module_result.get("edges", []):
+            for edge_index, module_edge in enumerate(module_result.get("edges", [])):
                 source, target = module_edge.get("from"), module_edge.get("to")
                 if not source or not target:
                     continue
                 status = module_edge.get("resolution_status", "selected")
                 reason = module_edge.get("omission_reason")
                 annotations = tuple(sorted(module_edge.get("annotations", [])))
-                key = (source, target, status, reason, annotations)
+                occurrence_index = module_edge.get("occurrence_index", edge_index)
+                key = (source, target, status, reason, annotations, occurrence_index)
                 edge_occurrences.setdefault(key, {
                     "from": source, "to": target,
                     "resolution_status": status,
                     "omission_reason": reason,
                     "annotations": list(annotations),
+                    "occurrence_index": occurrence_index,
                 })
-                edge_provenance[key].add((module_gav, module_selector))
+                edge_provenance[key].add((module_gav, module_selector, occurrence_index))
         failures.extend([{**failure, "batch_id": batch_id}
                          for failure in graph.get("failures", [])])
         for node in graph.get("nodes", []):
@@ -65,9 +67,6 @@ def merge_graphs(manifest: dict, shard_graphs: list[tuple[str, dict]]) -> dict:
                 set(current["annotations"]) | set(node.get("annotations", []))
             )
             current["omitted_occurrences"] += node.get("omitted_occurrences", 0)
-        for edge in graph.get("edges", []):
-            if edge.get("from") and edge.get("to"):
-                edges.add((edge["from"], edge["to"]))
         for item in graph.get("resolution_completeness", {}).get(
                 "unresolved_internal_reactor_dependencies", []):
             unresolved[item.get("dependency_coordinate", json.dumps(item, sort_keys=True))] = item
@@ -143,8 +142,9 @@ def merge_graphs(manifest: dict, shard_graphs: list[tuple[str, dict]]) -> dict:
     for key in sorted(edge_occurrences, key=lambda item: tuple("" if v is None else str(v) for v in item)):
         edge = dict(edge_occurrences[key])
         edge["provenance"] = [
-            {"module": module, "module_selector": selector}
-            for module, selector in sorted(edge_provenance[key])
+            {"module": module, "module_selector": selector,
+             "occurrence_index": occurrence_index}
+            for module, selector, occurrence_index in sorted(edge_provenance[key])
         ]
         edge_list.append(edge)
     graph = {
