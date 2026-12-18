@@ -17,7 +17,7 @@ def merge_graphs(manifest: dict, shard_graphs: list[tuple[str, dict]]) -> dict:
     module_results, failures = [], []
     nodes: dict[str, dict] = {}
     edge_occurrences: dict[tuple, dict] = {}
-    edge_provenance: dict[tuple, set[tuple[str, str]]] = defaultdict(set)
+    edge_provenance: dict[tuple, set[tuple[str, str, int]]] = defaultdict(set)
     unresolved: dict[str, dict] = {}
     batch_status = []
 
@@ -171,8 +171,14 @@ def merge_graphs(manifest: dict, shard_graphs: list[tuple[str, dict]]) -> dict:
         "summary": {
             "unique_nodes": len(node_list),
             "unique_edges": len(edge_list),
-            "selected_edge_occurrences": sum(e["resolution_status"] == "selected" for e in edge_list),
-            "omitted_edge_occurrences": sum(e["resolution_status"] == "omitted" for e in edge_list),
+            "selected_edge_occurrences": sum(
+                len(e["provenance"]) for e in edge_list
+                if e["resolution_status"] == "selected"
+            ),
+            "omitted_edge_occurrences": sum(
+                len(e["provenance"]) for e in edge_list
+                if e["resolution_status"] == "omitted"
+            ),
             "module_graphs": len(module_results),
             "batches_expected": manifest.get("batch_count", len(shard_graphs)),
             "batches_received": len(shard_graphs),
