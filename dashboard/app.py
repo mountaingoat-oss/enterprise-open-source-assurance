@@ -172,7 +172,7 @@ async def ingest_from_github(request:Request):
                 raise HTTPException(400,f"impact_document {collection} must be an array")
     findings=findings_document["findings"]
     if len(findings)>100000 or any(not isinstance(item,dict) for item in findings): raise HTTPException(400,"findings must be an array of at most 100000 objects")
-    canonical=json.dumps({"assessment_id":assessment_id,"source_commit":source_commit,"product":product,"findings_document":findings_document},sort_keys=True,separators=(",",":"),ensure_ascii=False).encode("utf-8")
+    canonical=json.dumps({"assessment_id":assessment_id,"source_commit":source_commit,"product":product,"findings_document":findings_document,"impact_document":impact_document},sort_keys=True,separators=(",",":"),ensure_ascii=False).encode("utf-8")
     fingerprint=hashlib.sha256(canonical).hexdigest()
     with database() as conn:
         state=read_state(conn,lock=True)
