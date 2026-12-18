@@ -62,7 +62,7 @@ def normalize_dot_label(label: str) -> tuple[str, bool, list[str]]:
         annotations.append(value[cut:].strip().rstrip(")"))
         value = value[:cut].strip()
     omitted = omitted_prefix or any(
-        re.search(r"omitted\\s+for\\s+(?:duplicate|conflict)", item, re.I)
+        re.search(r"omitted\s+for\s+(?:duplicate|conflict)", item, re.I)
         for item in annotations
     )
     return value.strip(), omitted, annotations
@@ -71,7 +71,7 @@ def normalize_dot_label(label: str) -> tuple[str, bool, list[str]]:
 def _omission_reason(annotations: list[str]) -> str | None:
     for annotation in annotations:
         match = re.search(
-            r"omitted\\s+for\\s+(duplicate|conflict)(?:\\s+with\\s+(.+))?",
+            r"omitted\s+for\s+(duplicate|conflict)(?:\s+with\s+(.+))?",
             annotation, re.I,
         )
         if match:
