@@ -85,12 +85,31 @@ def load_register(path: Path) -> dict:
     return register
 
 
+def _impact_by_finding_id(impact_document: dict | None, source_commit: str) -> dict[str, dict]:
+    if impact_document is None:
+        return {}
+    graph = impact_document.get("graph") or {}
+    impact_commit = graph.get("source_commit")
+    if not impact_commit or (source_commit and impact_commit != source_commit):
+        raise ValueError("Dependency impact graph source commit does not match the assessment source commit.")
+    indexed = {}
+    for collection in ("impacted_findings", "unmatched_findings", "out_of_scope_findings"):
+        for item in impact_document.get(collection, []) or []:
+            try:
+                indexed[stable_finding_id(item)] = item
+            except ValueError:
+                continue
+    return indexed
+
+
 def ingest_observations(
     register: dict, vulnerability_result: dict, assessment_id: str,
-    source_commit: str, observed_at: str | None = None
+    source_commit: str, observed_at: str | None = None,
+    impact_document: dict | None = None
 ) -> dict:
     if not assessment_id.strip():
         raise ValueError("assessment_id is required.")
+    impact_by_id = _impact_by_finding_id(impact_document, source_commit)
     if any(item["assessment_id"] == assessment_id for item in register["assessment_history"]):
         raise ValueError(f"Assessment {assessment_id} has already been ingested.")
     timestamp = observed_at or now_iso()
@@ -142,6 +161,23 @@ def ingest_observations(
         record["last_seen"] = parsed.isoformat()
         record["latest_observation_status"] = "observed"
         record["observation_history"].append(observation)
+
+        impact = impact_by_id.get(finding_id)
+        if impact is not None:
+            graph_identity = (impact_document or {}).get("graph") or {}
+            impact_event = {
+                "assessment_id": assessment_id,
+                "source_commit": source_commit or None,
+                "graph_source_commit": graph_identity.get("source_commit"),
+                "status": impact.get("status"),
+                "identity_resolution": impact.get("identity_resolution"),
+                "maven_identity": impact.get("maven_identity"),
+                "impacted_module_count": impact.get("impacted_module_count", 0),
+                "module_matches": impact.get("module_matches", []),
+                "reason": impact.get("reason"),
+            }
+            record.setdefault("dependency_impact_history", []).append(impact_event)
+            record["dependency_impact"] = impact_event
 
         # Correlate version changes without merging identities or asserting a fix.
         package = str(finding.get("package_name") or "").strip().lower()
