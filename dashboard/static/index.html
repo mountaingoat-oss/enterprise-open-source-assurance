@@ -26,10 +26,11 @@ table{width:100%;border-collapse:collapse;font-size:13px}th{text-align:left;colo
 <div class="card"><div class="label">Verified remediation</div><div class="metric" id="verified">—</div></div>
 </div>
 <div class="panel"><div class="toolbar"><input id="search" type="search" placeholder="Search package, advisory or finding ID"><select id="disp"><option value="">All dispositions</option><option>needs_review</option><option>applicable</option><option>not_applicable</option><option>accepted_exception</option></select><select id="rem"><option value="">All remediation states</option><option>not_started</option><option>planned</option><option>in_progress</option><option>fixed</option><option>retest_pending</option><option>verified</option><option>reopened</option></select><select id="sev"><option value="">All severities</option><option>CRITICAL</option><option>HIGH</option><option>MODERATE</option><option>LOW</option></select></div>
-<table><thead><tr><th>Finding / Advisory</th><th>Package</th><th>Version</th><th>Severity</th><th>Disposition</th><th>Remediation</th><th>Latest scan</th></tr></thead><tbody id="rows"><tr><td colspan="7" class="empty">No findings imported yet.</td></tr></tbody></table></div>
+<table><thead><tr><th>Finding / Advisory</th><th>Package</th><th>Version</th><th>Severity</th><th>Disposition</th><th>Remediation</th><th>Latest scan</th><th>Module impact</th></tr></thead><tbody id="rows"><tr><td colspan="8" class="empty">No findings imported yet.</td></tr></tbody></table></div>
 <div class="muted" style="margin:14px 2px">Scanner detections are observations, not confirmed applicable vulnerabilities. Absence from a later scan does not close a finding.</div>
 </main>
 <div id="detail"><div id="drawer"><button class="secondary close" onclick="closeDetail()">Close</button><h2 id="dtitle">Finding</h2><div class="muted" id="dsub"></div><div id="dmeta"></div>
+<div class="section"><h3>Dependency impact</h3><div id="dependencyImpact"></div></div>
 <div class="section"><h3>Record disposition</h3><form id="decision" class="formgrid"><label>Disposition<select name="disposition"><option>applicable</option><option>not_applicable</option><option>accepted_exception</option><option>needs_review</option></select></label><label class="wide">Rationale<textarea name="rationale" required minlength="3"></textarea></label><label class="wide">Evidence reference<input name="evidence" required placeholder="Ticket, review document or evidence URI"></label><label>Exception review date<input name="review_by" type="date"></label><div><button>Save decision</button></div></form></div>
 <div class="section"><h3>Update remediation</h3><form id="remediation" class="formgrid"><label>Status<select name="status"><option>planned</option><option>in_progress</option><option>fixed</option><option>retest_pending</option><option>verified</option><option>reopened</option><option>not_started</option></select></label><label>Owner<input name="owner" required></label><label class="wide">Rationale<textarea name="rationale" required minlength="3"></textarea></label><label class="wide">Evidence reference<input name="evidence" required placeholder="Pull request, test result, ticket…"></label><div><button>Save progress</button></div></form></div>
 <div class="section"><h3>History</h3><div id="history"></div></div></div></div>
@@ -45,11 +46,27 @@ function render(){const fs=data.findings;$("product").textContent=data.product+"
 $("priority").textContent=fs.filter(f=>["critical","high"].includes(String(latest(f).severity||"").toLowerCase())).length;
 const q=$("search").value.toLowerCase(),d=$("disp").value,r=$("rem").value,s=$("sev").value;
 const filtered=fs.filter(f=>[f.finding_id,f.advisory_id,f.package_name,f.package_version].join(" ").toLowerCase().includes(q)&&(!d||f.disposition===d)&&(!r||f.remediation_status===r)&&(!s||String(latest(f).severity||"").toUpperCase()===s));
-$("rows").innerHTML=filtered.length?filtered.map(f=>{let o=latest(f);return '<tr data-id="'+esc(f.finding_id)+'"><td><strong>'+esc(f.finding_id)+'</strong><div class="muted">'+esc(f.advisory_id)+'</div></td><td>'+esc(f.package_name)+'</td><td>'+esc(f.package_version)+'</td><td>'+pill(o.severity||"Unknown")+'</td><td>'+pill(f.disposition)+'</td><td>'+pill(f.remediation_status)+'</td><td>'+esc(f.latest_observation_status)+'</td></tr>'}).join(""):'<tr><td colspan="7" class="empty">No matching findings.</td></tr>';
+$("rows").innerHTML=filtered.length?filtered.map(f=>{let o=latest(f),impact=f.dependency_impact||{},impactLabel=impact.status==="resolved_dependency_match"?(impact.impacted_module_count||0)+" modules":(impact.status||"not_analyzed").replaceAll("_"," ");return '<tr data-id="'+esc(f.finding_id)+'"><td><strong>'+esc(f.finding_id)+'</strong><div class="muted">'+esc(f.advisory_id)+'</div></td><td>'+esc(f.package_name)+'</td><td>'+esc(f.package_version)+'</td><td>'+pill(o.severity||"Unknown")+'</td><td>'+pill(f.disposition)+'</td><td>'+pill(f.remediation_status)+'</td><td>'+esc(f.latest_observation_status)+'</td><td>'+pill(impactLabel)+'</td></tr>'}).join(""):'<tr><td colspan="8" class="empty">No matching findings.</td></tr>';
 document.querySelectorAll("tbody tr[data-id]").forEach(tr=>tr.onclick=()=>openDetail(tr.dataset.id))}
 async function refresh(){data=await api("/api/dashboard");render()}
 async function openDetail(id){current=id;const f=await api("/api/findings/"+encodeURIComponent(id));$("dtitle").textContent=id;$("dsub").textContent=(f.advisory_id||"Unknown advisory")+" · "+(f.package_name||"Unknown package")+" @ "+(f.package_version||"UNKNOWN");$("dmeta").innerHTML='<div class="notice">Disposition and remediation are separate. A fix is not verified until retest evidence is recorded.</div><p>Current disposition: '+pill(f.disposition)+' &nbsp; Remediation: '+pill(f.remediation_status)+'</p><p class="muted">First seen '+esc(f.first_seen)+' · Last seen '+esc(f.last_seen)+' · '+esc(f.latest_observation_status)+'</p>';
 $("decision").elements.disposition.value=f.disposition;$("remediation").elements.status.value=f.remediation_status;
+const impact=f.dependency_impact;
+if(!impact){$("dependencyImpact").innerHTML='<div class="muted">No dependency impact evidence has been ingested for this finding.</div>'}
+else{
+  let impactHtml='<div class="notice">Dependency presence is not proof of vulnerable-code reachability or exploitability. Graph commit: '+esc(impact.graph_source_commit||"unknown")+'</div><p>Status: '+pill(impact.status||"unknown")+'</p>';
+  if(impact.identity_resolution)impactHtml+='<p class="muted">Identity resolution: '+esc(impact.identity_resolution.method||"unknown")+'</p>';
+  if(impact.maven_identity)impactHtml+='<p>Resolved Maven coordinate: <strong>'+esc(impact.maven_identity.group_id+":"+impact.maven_identity.artifact_id+":"+impact.maven_identity.version)+'</strong></p>';
+  if(impact.module_matches&&impact.module_matches.length){
+    impactHtml+='<h4>Selected dependency paths</h4>';
+    impact.module_matches.forEach(m=>{
+      impactHtml+='<div class="event"><strong>'+esc(m.module||m.module_selector)+'</strong><div class="muted">'+esc(m.maven_scope||"unknown")+' scope · depth '+esc(m.dependency_depth)+'</div>';
+      (m.selected_paths||[]).forEach(path=>{impactHtml+='<div style="margin-top:6px;overflow-wrap:anywhere">'+path.map(esc).join(' → ')+'</div>'});
+      impactHtml+='</div>';
+    });
+  }else if(impact.reason){impactHtml+='<p class="muted">'+esc(impact.reason)+'</p>'}
+  $("dependencyImpact").innerHTML=impactHtml;
+}
 let events=[];for(const e of f.observation_history||[])events.push({at:e.observed_at,title:"Observed in assessment "+e.assessment_id,body:"Severity: "+(e.severity||"Unknown")+" · Sources: "+(e.scanner_sources||[]).join(", ")});
 for(const e of f.decision_history||[])events.push({at:e.decided_at,title:"Disposition: "+e.from+" → "+e.to,body:e.reviewer+" · "+e.rationale+" · Evidence: "+(e.evidence_references||[]).join(", ")});
 for(const e of f.remediation_history||[])events.push({at:e.recorded_at,title:"Remediation: "+e.from+" → "+e.to,body:e.owner+" · "+e.rationale+" · Evidence: "+(e.evidence_references||[]).join(", ")});
