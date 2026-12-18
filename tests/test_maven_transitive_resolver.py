@@ -5,6 +5,7 @@ from pathlib import Path
 from scripts.maven_transitive_resolver import (
     aggregate_node_records, command_for_module, missing_poms, module_selector, select_modules,
     normalize_dot_label, parse_dot_normalized,
+    without_maven_plugin_dependencies,
 )
 
 
@@ -140,6 +141,52 @@ class ReactorTransitiveResolverTests(unittest.TestCase):
     def test_external_missing_pom_is_not_misclassified_as_internal(self):
         log = "[WARNING] The POM for org.example:external:jar:1.2.3 is missing, no dependency information available"
         self.assertFalse(missing_poms(log, {})[0]["is_internal_reactor_dependency"])
+
+
+    def test_strips_only_build_plugin_dependencies_and_restores_exact_pom_bytes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            pom = Path(temp) / "pom.xml"
+            original = b'''<?xml version="1.0"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <dependencies><dependency><artifactId>application-lib</artifactId></dependency></dependencies>
+  <build><plugins><plugin><artifactId>custom-plugin</artifactId>
+    <dependencies><dependency><artifactId>plugin-only-lib</artifactId></dependency></dependencies>
+  </plugin></plugins><pluginManagement><plugins><plugin>
+    <artifactId>managed-plugin</artifactId>
+    <dependencies><dependency><artifactId>managed-plugin-lib</artifactId></dependency></dependencies>
+  </plugin></plugins></pluginManagement></build>
+  <profiles><profile><id>extra</id><build><plugins><plugin>
+    <artifactId>profile-plugin</artifactId>
+    <dependencies><dependency><artifactId>profile-plugin-lib</artifactId></dependency></dependencies>
+  </plugin></plugins></build></profile></profiles>
+</project>'''
+            pom.write_bytes(original)
+
+            with without_maven_plugin_dependencies([pom]) as removed:
+                self.assertEqual(3, removed)
+                content = pom.read_text(encoding="utf-8")
+                self.assertIn("application-lib", content)
+                self.assertNotIn("plugin-only-lib", content)
+                self.assertNotIn("managed-plugin-lib", content)
+                self.assertNotIn("profile-plugin-lib", content)
+
+            self.assertEqual(original, pom.read_bytes())
+
+    def test_restores_pom_when_dependency_collection_raises(self):
+        with tempfile.TemporaryDirectory() as temp:
+            pom = Path(temp) / "pom.xml"
+            original = (
+                '<project><build><plugins><plugin><dependencies>'
+                '<dependency><artifactId>plugin-only</artifactId></dependency>'
+                '</dependencies></plugin></plugins></build></project>'
+            ).encode()
+            pom.write_bytes(original)
+
+            with self.assertRaisesRegex(RuntimeError, "simulated"):
+                with without_maven_plugin_dependencies([pom]):
+                    raise RuntimeError("simulated Maven failure")
+
+            self.assertEqual(original, pom.read_bytes())
 
 
 if __name__ == "__main__":
