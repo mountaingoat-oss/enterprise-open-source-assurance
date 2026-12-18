@@ -1,24 +1,21 @@
 name: EOSA Source Assurance Assessment
 
 on:
-  workflow_dispatch:
+  workflow_call:
     inputs:
       source_repository:
-        description: "GitHub repository in owner/name form"
         required: true
-        default: "mountaingoat-oss/nifi"
         type: string
       product_name:
-        description: "Display name used by the EOSA dashboard (for example, Apache NiFi)"
         required: true
-        default: "Apache NiFi"
         type: string
       source_ref:
-        description: "Branch, tag, or commit to assess"
         required: true
-        default: "main"
         type: string
-
+      submit_dashboard:
+        required: false
+        type: boolean
+        default: true
 permissions:
   contents: read
 
@@ -312,7 +309,7 @@ jobs:
 # exploitability or security status. Evidence is retained as a short-lived CI artifact.
 
       - name: Submit completed findings to private EOSA dashboard
-        if: success()
+        if: success() && inputs.submit_dashboard
         shell: bash
         env:
           EOSA_INGEST_URL: ${{ secrets.EOSA_INGEST_URL }}
