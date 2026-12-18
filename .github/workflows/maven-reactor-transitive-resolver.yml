@@ -31,34 +31,6 @@ on:
       - "tests/test_maven_transitive_resolver.py"
       - "tests/test_maven_resolver_batching.py"
       - ".github/workflows/maven-reactor-transitive-resolver.yml"
-  workflow_dispatch:
-    inputs:
-      source_ref:
-        description: "NiFi branch, tag, or exact commit SHA"
-        required: true
-        type: string
-        default: "main"
-      modules:
-        description: "Comma-separated exact NiFi module artifactIds, reactor paths, or GAVs (overrides max_modules)"
-        required: false
-        type: string
-        default: ""
-      max_modules:
-        description: "Maximum modules to resolve when modules input is blank (0 means all)"
-        required: true
-        type: string
-        default: "0"
-      batch_count:
-        description: "Maximum number of parallel batches"
-        required: true
-        type: string
-        default: "20"
-      max_parallel:
-        description: "Maximum concurrent Maven resolver jobs"
-        required: true
-        type: string
-        default: "20"
-
 permissions:
   contents: read
 
