@@ -159,5 +159,38 @@ class DashboardApiTests(unittest.TestCase):
             json.dumps({"findings": [finding]}), "application/json")})
         self.assertEqual(duplicate.status_code, 400)
 
+
+    def test_graph_read_endpoints_return_module_data_and_pagination(self):
+        graph = {
+            "source_commit": "a" * 40,
+            "module_results": [
+                {"module": "org.example:one:1.0", "module_selector": "one",
+                 "nodes": [{"coordinate": "org.example:one:1.0"}],
+                 "edges": [{"from": "org.example:one:1.0", "to": "org.example:two:1.0"}]},
+                {"module": "org.example:two:1.0", "module_selector": "two",
+                 "nodes": [{"coordinate": "org.example:two:1.0"}], "edges": []},
+            ],
+        }
+        with dashboard_module.database() as conn:
+            conn.execute(dashboard_module.text("""
+                INSERT INTO graph_snapshots
+                (assessment_id,source_commit,product,schema_version,graph_document,node_count,edge_count,module_count)
+                VALUES (:id,:commit,'Apache NiFi','test',:document,2,1,2)
+            """), {"id": "graph-test-1", "commit": graph["source_commit"],
+                  "document": json.dumps(graph)})
+        page = self.client.get("/api/graphs/graph-test-1/modules?offset=0&limit=1")
+        self.assertEqual(page.status_code, 200, page.text)
+        self.assertEqual(page.json()["total"], 2)
+        self.assertEqual(len(page.json()["modules"]), 1)
+        self.assertEqual(page.json()["modules"][0]["module_selector"], "one")
+        detail = self.client.get("/api/graphs/graph-test-1/modules/detail?selector=one")
+        self.assertEqual(detail.status_code, 200, detail.text)
+        self.assertEqual(detail.json()["module"]["nodes"][0]["coordinate"], "org.example:one:1.0")
+        paths = self.client.get("/api/graphs/graph-test-1/paths", params={
+            "selector": "one", "source": "org.example:one:1.0", "target": "org.example:two:1.0"
+        })
+        self.assertEqual(paths.status_code, 200, paths.text)
+        self.assertEqual(paths.json()["paths"], [["org.example:one:1.0", "org.example:two:1.0"]])
+
 if __name__ == "__main__":
     unittest.main()
