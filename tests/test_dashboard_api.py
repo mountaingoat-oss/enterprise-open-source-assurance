@@ -165,7 +165,7 @@ class DashboardApiTests(unittest.TestCase):
             "source_commit": "a" * 40,
             "module_results": [
                 {"module": "org.example:one:1.0", "module_selector": "one",
-                 "nodes": [{"coordinate": "org.example:one:1.0"}],
+                 "nodes": [{"coordinate": "org.example:one:1.0"}, {"coordinate": "org.example:two:1.0"}],
                  "edges": [{"from": "org.example:one:1.0", "to": "org.example:two:1.0"}]},
                 {"module": "org.example:two:1.0", "module_selector": "two",
                  "nodes": [{"coordinate": "org.example:two:1.0"}], "edges": []},
