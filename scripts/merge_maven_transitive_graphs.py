@@ -72,9 +72,15 @@ def merge_graphs(manifest: dict, shard_graphs: list[tuple[str, dict]]) -> dict:
             # A shard is expected to be incomplete relative to the full reactor.
             # The aggregator, not an individual shard, decides global completeness.
             "shard_status": (
-                "partial" if graph.get("collection_status") == "incomplete"
-                and graph.get("modules_failed", 0) == 0 else
-                graph.get("collection_status", "unknown")
+                "partial"
+                if graph.get("collection_status") == "incomplete"
+                and graph.get("modules_selected", len(shard_selectors)) < len(expected)
+                and graph.get("modules_failed", 0) == 0
+                and not graph.get("resolution_completeness", {}).get(
+                    "unresolved_internal_reactor_dependencies", []
+                )
+                and not graph.get("integrity_errors", [])
+                else graph.get("collection_status", "unknown")
             ),
         })
 
