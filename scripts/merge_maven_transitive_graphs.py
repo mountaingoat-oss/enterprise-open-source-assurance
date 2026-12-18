@@ -17,6 +17,8 @@ def merge_graphs(manifest: dict, shard_graphs: list[tuple[str, dict]]) -> dict:
     module_results, failures = [], []
     nodes: dict[str, dict] = {}
     edges: set[tuple[str, str]] = set()
+    edge_modules: dict[tuple[str, str], set[str]] = defaultdict(set)
+    edge_module_selectors: dict[tuple[str, str], set[str]] = defaultdict(set)
     unresolved: dict[str, dict] = {}
     batch_status = []
 
@@ -24,7 +26,20 @@ def merge_graphs(manifest: dict, shard_graphs: list[tuple[str, dict]]) -> dict:
         shard_selectors = graph.get("selected_module_selectors", [])
         for selector in shard_selectors:
             selector_counts[selector] += 1
-        module_results.extend(graph.get("module_results", []))
+        shard_module_results = graph.get("module_results", [])
+        module_results.extend(shard_module_results)
+        # Preserve the module-level provenance while building the consolidated
+        # edge set. A global edge can be shared by many NiFi modules.
+        for module_result in shard_module_results:
+            module_gav = module_result.get("module")
+            module_selector = module_result.get("module_selector")
+            for module_edge in module_result.get("edges", []):
+                source, target = module_edge.get("from"), module_edge.get("to")
+                if source and target:
+                    key = (source, target)
+                    edge_modules[key].add(module_gav or module_selector or "unknown")
+                    if module_selector:
+                        edge_module_selectors[key].add(module_selector)
         failures.extend([{**failure, "batch_id": batch_id}
                          for failure in graph.get("failures", [])])
         for node in graph.get("nodes", []):
@@ -54,7 +69,13 @@ def merge_graphs(manifest: dict, shard_graphs: list[tuple[str, dict]]) -> dict:
             "modules_selected": graph.get("modules_selected", len(shard_selectors)),
             "modules_resolved": graph.get("modules_resolved", 0),
             "modules_failed": graph.get("modules_failed", len(graph.get("failures", []))),
-            "shard_status": graph.get("collection_status", "unknown"),
+            # A shard is expected to be incomplete relative to the full reactor.
+            # The aggregator, not an individual shard, decides global completeness.
+            "shard_status": (
+                "partial" if graph.get("collection_status") == "incomplete"
+                and graph.get("modules_failed", 0) == 0 else
+                graph.get("collection_status", "unknown")
+            ),
         })
 
     duplicates = sorted(selector for selector, count in selector_counts.items() if count > 1)
@@ -75,6 +96,22 @@ def merge_graphs(manifest: dict, shard_graphs: list[tuple[str, dict]]) -> dict:
         }
     )
     integrity_errors = []
+    edges_without_module_provenance = sorted(
+        [list(edge) for edge in edges if not edge_modules.get(edge)]
+    )
+    module_edges_missing_from_shard_union = sorted(
+        [list(edge) for edge in edge_modules if edge not in edges]
+    )
+    if edges_without_module_provenance:
+        integrity_errors.append({
+            "type": "edge_missing_module_provenance",
+            "edges": edges_without_module_provenance,
+        })
+    if module_edges_missing_from_shard_union:
+        integrity_errors.append({
+            "type": "module_edge_missing_from_global_union",
+            "edges": module_edges_missing_from_shard_union,
+        })
     if duplicates:
         integrity_errors.append({"type": "duplicate_module_assignment", "modules": duplicates})
     if unexpected:
@@ -90,9 +127,17 @@ def merge_graphs(manifest: dict, shard_graphs: list[tuple[str, dict]]) -> dict:
     )
     complete = all_resolved_once and not failures and not unresolved and not integrity_errors
     node_list = [nodes[key] for key in sorted(nodes)]
-    edge_list = [{"from": source, "to": target} for source, target in sorted(edges)]
+    edge_list = [
+        {
+            "from": source,
+            "to": target,
+            "modules": sorted(edge_modules[(source, target)]),
+            "module_selectors": sorted(edge_module_selectors[(source, target)]),
+        }
+        for source, target in sorted(edges)
+    ]
     graph = {
-        "schema_version": "1.2-reactor-transitive-batched",
+        "schema_version": "1.3-reactor-transitive-batched-provenance",
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "source_commit": manifest.get("source_commit"),
         "root_pom": "pom.xml",
