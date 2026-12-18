@@ -249,42 +249,50 @@ jobs:
           graph = json.loads(Path(os.environ["GRAPH_FILE"]).read_text(encoding="utf-8"))
           if graph.get("source_commit") != os.environ["SOURCE_COMMIT"]:
               raise SystemExit("Refusing to upload a graph from a different source commit.")
-          modules = graph.pop("module_results", None)
-          if not isinstance(modules, list) or not modules:
+          arrays = {key: graph.pop(key, []) for key in ("module_results", "nodes", "edges")}
+          if not arrays["module_results"]:
               raise SystemExit("Dependency graph has no module_results.")
-          chunks, current = [], []
-          target = 4 * 1024 * 1024
-          for module in modules:
-              candidate = current + [module]
-              if current and len(json.dumps(candidate, separators=(",", ":"), ensure_ascii=False).encode("utf-8")) > target:
-                  chunks.append(current)
-                  current = [module]
-              else:
-                  current = candidate
-              if len(json.dumps(current, separators=(",", ":"), ensure_ascii=False).encode("utf-8")) > 8 * 1024 * 1024:
-                  raise SystemExit("A single module exceeds the 8 MiB chunk safety limit.")
-          if current:
-              chunks.append(current)
+          metadata = graph
+          target = 2 * 1024 * 1024
+          def split(items):
+              parts, current = [], []
+              for item in items:
+                  candidate = current + [item]
+                  if current and len(json.dumps(candidate, separators=(",", ":"), ensure_ascii=False).encode("utf-8")) > target:
+                      parts.append(current)
+                      current = [item]
+                  else:
+                      current = candidate
+                  if len(json.dumps(current, separators=(",", ":"), ensure_ascii=False).encode("utf-8")) > 8 * 1024 * 1024:
+                      raise SystemExit("A single graph record exceeds the 8 MiB chunk safety limit.")
+              if current:
+                  parts.append(current)
+              return parts
+          split_arrays = {key: split(value) for key, value in arrays.items()}
+          total = max(len(parts) for parts in split_arrays.values())
           out = Path(os.environ["CHUNK_DIR"])
-          for index, part in enumerate(chunks):
+          for index in range(total):
               payload = {
                   "assessment_id": os.environ["ASSESSMENT_ID"],
                   "source_commit": os.environ["SOURCE_COMMIT"],
                   "product": os.environ["PRODUCT"],
                   "chunk_index": index,
-                  "total_chunks": len(chunks),
-                  "graph_metadata": graph,
-                  "module_results": part,
+                  "total_chunks": total,
+                  "graph_metadata": metadata,
+                  "module_results": split_arrays["module_results"][index] if index < len(split_arrays["module_results"]) else [],
+                  "nodes": split_arrays["nodes"][index] if index < len(split_arrays["nodes"]) else [],
+                  "edges": split_arrays["edges"][index] if index < len(split_arrays["edges"]) else [],
               }
-              (out / f"chunk-{index:04d}.json").write_text(
-                  json.dumps(payload, separators=(",", ":"), ensure_ascii=False), encoding="utf-8"
-              )
+              path = out / f"chunk-{index:04d}.json"
+              path.write_text(json.dumps(payload, separators=(",", ":"), ensure_ascii=False), encoding="utf-8")
+              if path.stat().st_size > 10 * 1024 * 1024:
+                  raise SystemExit(f"{path.name} exceeds the 10 MiB server limit.")
           (out / "finalize.json").write_text(json.dumps({
               "assessment_id": os.environ["ASSESSMENT_ID"],
               "product": os.environ["PRODUCT"],
-              "expected_modules": len(modules),
+              "expected_modules": len(arrays["module_results"]),
           }), encoding="utf-8")
-          print(f"Prepared {len(chunks)} chunks for {len(modules)} modules.")
+          print(f"Prepared {total} chunks: {len(arrays['module_results'])} modules, {len(arrays['nodes'])} nodes, {len(arrays['edges'])} edges.")
           PY
           for chunk in "$CHUNK_DIR"/chunk-*.json; do
             echo "Uploading $(basename "$chunk") ($(du -h "$chunk" | cut -f1))"
