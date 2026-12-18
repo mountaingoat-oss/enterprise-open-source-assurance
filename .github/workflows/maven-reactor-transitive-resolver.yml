@@ -1,6 +1,27 @@
 name: Maven Reactor Transitive Resolver
 
 on:
+  workflow_call:
+    inputs:
+      source_ref:
+        required: true
+        type: string
+      modules:
+        required: false
+        type: string
+        default: ""
+      max_modules:
+        required: false
+        type: string
+        default: "0"
+      batch_count:
+        required: false
+        type: string
+        default: "20"
+      max_parallel:
+        required: false
+        type: string
+        default: "20"
   pull_request:
     paths:
       - "scripts/maven_transitive_resolver.py"
