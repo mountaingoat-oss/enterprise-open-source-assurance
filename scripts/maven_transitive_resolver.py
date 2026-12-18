@@ -212,6 +212,12 @@ def without_maven_plugin_dependencies(poms: list[Path]):
 
             if changed:
                 originals[pom] = original
+                # ElementTree otherwise invents an ns0 prefix for Maven's
+                # default namespace. Maven's model reader expects the POM
+                # root element in the default namespace (<project ...>).
+                namespace = root.tag[1:].split("}", 1)[0] if root.tag.startswith("{") else ""
+                if namespace:
+                    ET.register_namespace("", namespace)
                 ET.ElementTree(root).write(
                     pom, encoding="utf-8", xml_declaration=True
                 )
