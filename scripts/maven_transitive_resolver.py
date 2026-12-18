@@ -222,8 +222,7 @@ def without_maven_plugin_dependencies(poms: list[Path]):
 
 
 def resolve_module(root_pom: Path, module_pom: Path, output_dir: Path,
-                   mvn: str, timeout: int, reactor_coordinates: dict[str, str],
-                   reactor_poms: list[Path] | None = None) -> dict:
+                   mvn: str, timeout: int, reactor_coordinates: dict[str, str]) -> dict:
     module = module_coordinates(module_pom)
     selector = module_selector(root_pom, module_pom)
     safe_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", module)
@@ -234,14 +233,9 @@ def resolve_module(root_pom: Path, module_pom: Path, output_dir: Path,
     print(f"[RESOLVER] Command: {' '.join(command)}", flush=True)
     started = time.monotonic()
     try:
-        with without_maven_plugin_dependencies(reactor_poms or [module_pom]) as stripped:
-            if stripped:
-                print(f"[RESOLVER] Temporarily excluded {stripped} build-plugin "
-                      "dependency block(s); these are not project dependencies",
-                      flush=True)
-            completed = subprocess.run(command, cwd=root_pom.parent, timeout=timeout,
-                                       check=False, text=True, stdout=subprocess.PIPE,
-                                       stderr=subprocess.STDOUT)
+        completed = subprocess.run(command, cwd=root_pom.parent, timeout=timeout,
+                                   check=False, text=True, stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT)
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError(f"Maven timed out for {module} after {timeout}s") from exc
     elapsed = round(time.monotonic() - started, 2)
@@ -328,24 +322,31 @@ def collect(root_pom: Path, output_dir: Path, mvn: str = "mvn",
     else:
         selected = poms[:max_modules] if max_modules > 0 else poms
     results, failures = [], []
-    for index, pom in enumerate(selected, 1):
-        try:
-            results.append(resolve_module(root_pom, pom, output_dir, mvn,
-                                          timeout, reactor_coordinates, poms))
-        except Exception as exc:
-            failures.append({"pom": str(pom), "error": str(exc)})
-            print(f"[RESOLVER] FAILED {pom}: {exc}", file=sys.stderr, flush=True)
-        progress = {
-            "schema_version": "1.1-reactor-transitive",
-            "status": "incomplete", "modules_discovered": len(poms),
-            "modules_selected": len(selected), "modules_processed": index,
-            "modules_resolved": len(results), "modules_failed": len(failures),
-            "failures": failures,
-        }
-        (output_dir / "resolver-progress.json").write_text(
-            json.dumps(progress, indent=2) + "\n", encoding="utf-8")
-        print(f"[RESOLVER] Progress {index}/{len(selected)}; "
-              f"resolved={len(results)}; failed={len(failures)}", flush=True)
+    # Plugin dependencies are unrelated to the application dependency graph.
+    # Sanitize the reactor once for the whole collection, not once per module.
+    with without_maven_plugin_dependencies(poms) as stripped:
+        if stripped:
+            print(f"[RESOLVER] Temporarily excluded {stripped} build-plugin "
+                  "dependency block(s); these are not project dependencies",
+                  flush=True)
+        for index, pom in enumerate(selected, 1):
+            try:
+                results.append(resolve_module(root_pom, pom, output_dir, mvn,
+                                              timeout, reactor_coordinates))
+            except Exception as exc:
+                failures.append({"pom": str(pom), "error": str(exc)})
+                print(f"[RESOLVER] FAILED {pom}: {exc}", file=sys.stderr, flush=True)
+            progress = {
+                "schema_version": "1.1-reactor-transitive",
+                "status": "incomplete", "modules_discovered": len(poms),
+                "modules_selected": len(selected), "modules_processed": index,
+                "modules_resolved": len(results), "modules_failed": len(failures),
+                "failures": failures,
+            }
+            (output_dir / "resolver-progress.json").write_text(
+                json.dumps(progress, indent=2) + "\n", encoding="utf-8")
+            print(f"[RESOLVER] Progress {index}/{len(selected)}; "
+                  f"resolved={len(results)}; failed={len(failures)}", flush=True)
 
     all_nodes, node_modules = aggregate_node_records(results)
     all_edges: set[tuple[str, str]] = set()
