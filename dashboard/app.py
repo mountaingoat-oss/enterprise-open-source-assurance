@@ -42,7 +42,13 @@ if OIDC_CLIENT_ID and OIDC_CLIENT_SECRET:
     oauth.register(name="google",server_metadata_url="https://accounts.google.com/.well-known/openid-configuration",client_id=OIDC_CLIENT_ID,client_secret=OIDC_CLIENT_SECRET,client_kwargs={"scope":"openid email profile"})
 class SameOriginWrites(BaseHTTPMiddleware):
     async def dispatch(self,request,call_next):
-        if request.method in {"POST","PUT","PATCH","DELETE"} and not AUTH_DISABLED and request.url.path not in {"/api/assessments/ingest/github", "/api/graphs/ingest/github"}:
+        machine_ingest_paths = {
+            "/api/assessments/ingest/github",
+            "/api/graphs/ingest/github",
+            "/api/graphs/ingest/github/chunk",
+            "/api/graphs/ingest/github/finalize",
+        }
+        if request.method in {"POST","PUT","PATCH","DELETE"} and not AUTH_DISABLED and request.url.path not in machine_ingest_paths:
             origin=request.headers.get("origin"); host=request.headers.get("host","").split(":")[0].lower()
             origin_host=urlparse(origin).hostname.lower() if origin else ""
             if not origin_host or origin_host!=host: return PlainTextResponse("Cross-origin request rejected",status_code=403)
