@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mountaingoat-oss.github.io/enterprise-open-source-assurance/evidence/schemas/finding-register.schema.json",
+  "title": "EOSA Persistent Finding and Remediation Register",
+  "description": "Customer-owned cross-assessment register. It records observations, reviewer decisions and remediation events separately.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "register_semantics", "product", "created_at", "updated_at", "findings", "assessment_history"],
+  "properties": {
+    "schema_version": {"const": "0.2"},
+    "register_semantics": {"type": "string"},
+    "product": {"type": "string"},
+    "created_at": {"type": "string", "format": "date-time"},
+    "updated_at": {"type": "string", "format": "date-time"},
+    "assessment_history": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["assessment_id", "observed_at", "findings_observed"],
+        "properties": {
+          "assessment_id": {"type": "string", "minLength": 1},
+          "source_commit": {"type": ["string", "null"]},
+          "observed_at": {"type": "string", "format": "date-time"},
+          "findings_observed": {"type": "integer", "minimum": 0},
+          "payload_sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+          "product": {"type": "string"}
+        }
+      }
+    },
+    "findings": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["finding_id", "disposition", "remediation_status", "first_seen", "last_seen", "latest_observation_status", "observation_history", "decision_history", "remediation_history", "version_correlations", "verification_candidates"],
+        "properties": {
+          "finding_id": {"type": "string", "pattern": "^EOSA-[0-9a-f]{20}$"},
+          "advisory_id": {"type": ["string", "null"]},
+          "ecosystem": {"type": ["string", "null"]},
+          "package_name": {"type": ["string", "null"]},
+          "package_version": {"type": ["string", "null"]},
+          "disposition": {"enum": ["needs_review", "applicable", "not_applicable", "accepted_exception"]},
+          "remediation_status": {"enum": ["not_started", "planned", "in_progress", "fixed", "retest_pending", "verified", "reopened"]},
+          "first_seen": {"type": "string", "format": "date-time"},
+          "last_seen": {"type": "string", "format": "date-time"},
+          "latest_observation_status": {"enum": ["observed", "not_observed_in_latest_assessment"]},
+          "observation_history": {"type": "array", "items": {"type": "object"}},
+          "decision_history": {"type": "array", "items": {"type": "object"}},
+          "remediation_history": {"type": "array", "items": {"type": "object"}},
+          "version_correlations": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["related_finding_id", "relation", "assessment_id", "package_version", "review_required"],
+              "properties": {
+                "related_finding_id": {"type": "string", "pattern": "^EOSA-[0-9a-f]{20}$"},
+                "relation": {"const": "same_package_advisory_different_version"},
+                "assessment_id": {"type": "string"},
+                "package_version": {"type": "string"},
+                "review_required": {"const": true}
+              }
+            }
+          },
+          "verification_candidates": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["assessment_id", "observed_at", "status"],
+              "properties": {
+                "assessment_id": {"type": "string"},
+                "source_commit": {"type": ["string", "null"]},
+                "observed_at": {"type": "string", "format": "date-time"},
+                "status": {"const": "eligible_for_reviewer_verification"}
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

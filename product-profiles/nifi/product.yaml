@@ -1,0 +1,84 @@
+schema_version: "0.1"
+profile:
+  id: "apache-nifi"
+  display_name: "Apache NiFi"
+  project_url: "https://nifi.apache.org/"
+  source_repository: "https://github.com/apache/nifi"
+  assessment_status: "prototype"
+  description: >-
+    Initial assurance profile for an Apache NiFi source release or customer-selected
+    source revision. This profile defines assessment scope; it does not assert that
+    any release has been approved.
+
+target:
+  selection:
+    required:
+      - source_repository
+      - source_ref
+    optional:
+      - source_commit
+      - release_version
+      - container_image
+      - container_digest
+  identity_rules:
+    - "Resolve the selected ref to an immutable commit before assessment."
+    - "Record the commit SHA and the requested ref."
+    - "For container assessment, record the immutable image digest; a mutable tag is insufficient."
+
+checks:
+  secrets:
+    status: "implemented-prototype"
+    tool: "Gitleaks 8.30.1"
+    intent: "Detect secrets in the selected Git history; report redaction is enabled."
+  dependency_security:
+    status: "implemented-prototype"
+    tool: "OSV-Scanner 2.7.1"
+    intent: "Match supported dependency manifests and lockfiles against OSV advisories."
+    interpretation: "A match requires applicability triage; no supported packages is a coverage gap."
+  sbom:
+    status: "implemented-prototype"
+    tool: "Syft 1.57.2"
+    format: "CycloneDX JSON"
+    intent: "Generate a machine-readable component inventory from the source tree."
+  source_security:
+    status: "planned"
+    intent: "Identify code-level security weaknesses such as SSRF and path traversal."
+  licence_compliance:
+    status: "planned"
+    intent: "Inventory direct and transitive component licences for enterprise policy review."
+  container:
+    status: "planned"
+    intent: "Assess a selected immutable NiFi image digest when image scope is supplied."
+  build_and_test:
+    status: "not-in-scope"
+    intent: "The prototype deliberately does not execute target build scripts or application code."
+  operational_readiness:
+    status: "planned"
+    intent: "Review supported configuration, upgrade, observability, resilience, and maintenance concerns."
+
+interpretation:
+  finding_states:
+    - "detected"
+    - "triaged"
+    - "applicable"
+    - "not_applicable"
+    - "remediated"
+    - "retested"
+    - "accepted_exception"
+  requirements:
+    - "Do not label a detected advisory as exploitable without applicability analysis."
+    - "Record rationale and evidence for not-applicable decisions."
+    - "Record remediation separately from successful retesting."
+    - "Document unassessed areas and scanner limitations."
+    - "Do not claim CVE-free or secure status based solely on automated scan output."
+
+output_contract:
+  manifest_schema: "../../evidence/schemas/manifest.schema.json"
+  evidence_location: "customer-controlled"
+  source_code_transfer: "disabled-by-default"
+
+limitations:
+  - "This profile and workflow are a prototype, not a completed enterprise assurance assessment."
+  - "Scanner coverage depends on supported manifests, lockfiles, advisory sources, and tool versions."
+  - "Runtime testing requires a separately approved target and explicit test scope."
+  - "The initial workflow uses GitHub-hosted runners and seven-day artifact retention."

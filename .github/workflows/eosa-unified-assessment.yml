@@ -1,0 +1,341 @@
+name: EOSA Unified NiFi Assessment
+
+on:
+  workflow_dispatch:
+    inputs:
+      product_name:
+        description: "Display name for the assessment"
+        required: true
+        default: "Apache NiFi"
+        type: string
+      source_ref:
+        description: "NiFi branch, tag, or exact commit to assess"
+        required: true
+        default: "main"
+        type: string
+      batch_count:
+        description: "Parallel dependency-graph batches"
+        required: true
+        default: "20"
+        type: string
+      max_parallel:
+        description: "Maximum concurrent Maven resolver jobs"
+        required: true
+        default: "20"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: eosa-unified-nifi-${{ github.ref }}-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  resolve-source:
+    name: Pin NiFi source revision
+    runs-on: ubuntu-latest
+    outputs:
+      source_commit: ${{ steps.source.outputs.commit }}
+    steps:
+      - name: Checkout requested NiFi revision
+        uses: actions/checkout@v4
+        with:
+          repository: mountaingoat-oss/nifi
+          ref: ${{ inputs.source_ref }}
+          path: nifi
+          persist-credentials: false
+      - name: Record immutable source commit
+        id: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          commit="$(git -C nifi rev-parse HEAD)"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "NiFi source commit: $commit" >> "$GITHUB_STEP_SUMMARY"
+
+  dependency-graph:
+    name: Build complete NiFi dependency graph
+    needs: resolve-source
+    uses: ./.github/workflows/maven-reactor-transitive-resolver.yml
+    with:
+      source_ref: ${{ needs.resolve-source.outputs.source_commit }}
+      modules: ""
+      max_modules: "0"
+      batch_count: ${{ inputs.batch_count }}
+      max_parallel: ${{ inputs.max_parallel }}
+    secrets: inherit
+
+  security-assessment:
+    name: Run source and SBOM security scans
+    needs: resolve-source
+    uses: ./.github/workflows/nifi-assessment.yml
+    with:
+      source_repository: mountaingoat-oss/nifi
+      product_name: ${{ inputs.product_name }}
+      source_ref: ${{ needs.resolve-source.outputs.source_commit }}
+      submit_dashboard: false
+    secrets: inherit
+
+  impact-and-report:
+    name: Analyze vulnerability impact and publish unified report
+    needs: [resolve-source, dependency-graph, security-assessment]
+    if: ${{ needs.resolve-source.result == 'success' && needs.dependency-graph.result == 'success' && needs.security-assessment.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      EOSA_INGEST_URL: ${{ secrets.EOSA_INGEST_URL }}
+      EOSA_INGEST_TOKEN: ${{ secrets.EOSA_INGEST_TOKEN }}
+    steps:
+      - name: Checkout EOSA
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download complete dependency graph
+        uses: actions/download-artifact@v4
+        with:
+          name: nifi-transitive-dependency-graph-${{ needs.resolve-source.outputs.source_commit }}
+          path: graph-evidence
+      - name: Download source assessment evidence
+        uses: actions/download-artifact@v4
+        with:
+          name: eosa-source-assessment-${{ github.run_id }}
+          path: source-evidence
+      - name: Verify evidence belongs to the same source commit
+        shell: bash
+        env:
+          EXPECTED_COMMIT: ${{ needs.resolve-source.outputs.source_commit }}
+        run: |
+          set -euo pipefail
+          test "$(cat source-evidence/source-commit.txt)" = "$EXPECTED_COMMIT"
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          graph = json.loads(Path("graph-evidence/transitive-dependency-graph.json").read_text())
+          expected = os.environ["EXPECTED_COMMIT"]
+          if graph.get("source_commit") != expected:
+              raise SystemExit("Dependency graph source commit mismatch.")
+          if graph.get("schema_version") != "1.4-reactor-transitive-batched-occurrences":
+              raise SystemExit("Expected dependency graph schema 1.4.")
+          if graph.get("collection_status") != "complete":
+              raise SystemExit("Dependency graph incomplete; refusing impact analysis.")
+          if not (graph.get("modules_discovered") == graph.get("modules_selected") == graph.get("modules_resolved")):
+              raise SystemExit("Dependency graph module coverage incomplete.")
+          if graph.get("modules_failed") != 0 or graph.get("integrity_errors"):
+              raise SystemExit("Dependency graph has failed modules or integrity errors.")
+          unresolved = (graph.get("resolution_completeness") or {}).get("unresolved_internal_reactor_dependency_count", 0)
+          if unresolved:
+              raise SystemExit(f"Dependency graph has {unresolved} unresolved internal reactor dependencies.")
+          findings = json.loads(Path("source-evidence/vulnerability-findings.json").read_text())
+          if not isinstance(findings.get("findings"), list):
+              raise SystemExit("Normalized findings array missing.")
+          print(f"Validated {graph['modules_resolved']} modules and {len(findings['findings'])} findings.")
+          PY
+      - name: Run vulnerability-to-module impact analysis
+        run: |
+          set -euo pipefail
+          python scripts/vulnerability_impact.py \
+            --graph graph-evidence/transitive-dependency-graph.json \
+            --findings source-evidence/vulnerability-findings.json \
+            --sbom source-evidence/sbom.cdx.json \
+            --output-dir vulnerability-impact
+      - name: Assemble unified assessment package
+        shell: bash
+        env:
+          SOURCE_COMMIT: ${{ needs.resolve-source.outputs.source_commit }}
+          PRODUCT_NAME: ${{ inputs.product_name }}
+        run: |
+          set -euo pipefail
+          mkdir -p unified-assessment
+          cp -a source-evidence unified-assessment/source-evidence
+          cp -a graph-evidence unified-assessment/dependency-graph
+          cp -a vulnerability-impact unified-assessment/vulnerability-impact
+          {
+            echo "# EOSA Unified NiFi Assessment"
+            echo
+            echo "- Product: $PRODUCT_NAME"
+            echo "- Repository: mountaingoat-oss/nifi"
+            echo "- Source commit: $SOURCE_COMMIT"
+            echo
+            echo "## Dependency graph summary"
+            cat graph-evidence/resolver-summary.json
+            echo
+            echo "## Source assurance and scanner evidence"
+            cat source-evidence/assessment-report.md
+            echo
+            echo "## Vulnerability-to-module impact analysis"
+            cat vulnerability-impact/vulnerability-impact.md
+            echo
+            echo "## Interpretation"
+            echo "Selected Maven paths establish dependency presence, not vulnerable-code reachability or exploitability. Findings without selected-path matches remain unresolved for applicability and must not be automatically marked not affected. Human review is required before remediation or deployment decisions."
+          } > unified-assessment/unified-assessment.md
+          {
+            echo "## EOSA Unified NiFi Assessment"
+            echo
+            echo "- Product: $PRODUCT_NAME"
+            echo "- Source commit: $SOURCE_COMMIT"
+            echo "- Complete report and evidence: downloadable workflow artifact"
+            echo "- Full report is kept in the artifact to respect GitHub's 1 MiB job-summary limit."
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload single unified assessment artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: eosa-unified-nifi-assessment-${{ github.run_id }}
+          path: unified-assessment/
+          if-no-files-found: error
+          retention-days: 90
+      - name: Submit normalized findings to EOSA dashboard
+        if: ${{ env.EOSA_INGEST_URL != '' && env.EOSA_INGEST_TOKEN != '' }}
+        shell: bash
+        env:
+          ASSESSMENT_ID: ${{ github.run_id }}
+          SOURCE_COMMIT: ${{ needs.resolve-source.outputs.source_commit }}
+          PRODUCT: ${{ inputs.product_name }}
+          FINDINGS_FILE: ${{ github.workspace }}/source-evidence/vulnerability-findings.json
+          IMPACT_FILE: ${{ github.workspace }}/vulnerability-impact/vulnerability-impact.json
+        run: |
+          set -euo pipefail
+          case "$EOSA_INGEST_URL" in
+            https://*/api/assessments/ingest/github) ;;
+            *) echo "::error::EOSA_INGEST_URL must be the HTTPS GitHub ingestion endpoint."; exit 1 ;;
+          esac
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          findings = json.loads(Path(os.environ["FINDINGS_FILE"]).read_text(encoding="utf-8"))
+          impact = json.loads(Path(os.environ["IMPACT_FILE"]).read_text(encoding="utf-8"))
+          payload = {
+              "assessment_id": os.environ["ASSESSMENT_ID"],
+              "source_commit": os.environ["SOURCE_COMMIT"],
+              "product": os.environ["PRODUCT"],
+              "findings_document": findings,
+              "impact_document": impact,
+          }
+          Path(os.environ["RUNNER_TEMP"], "eosa-ingest-payload.json").write_text(
+              json.dumps(payload, separators=(",", ":")), encoding="utf-8"
+          )
+          PY
+          curl --fail --silent --show-error \
+            --connect-timeout 15 --max-time 180 \
+            --retry 5 --retry-all-errors --retry-delay 5 \
+            -X POST "$EOSA_INGEST_URL" \
+            -H "Authorization: Bearer $EOSA_INGEST_TOKEN" \
+            -H "Content-Type: application/json" \
+            --data-binary "@$RUNNER_TEMP/eosa-ingest-payload.json"
+      - name: Explain dashboard submission was skipped
+        if: ${{ env.EOSA_INGEST_URL == '' || env.EOSA_INGEST_TOKEN == '' }}
+        run: echo "Dashboard ingestion skipped because EOSA_INGEST_URL or EOSA_INGEST_TOKEN is not configured."
+      - name: Persist complete dependency graph in EOSA
+        if: ${{ env.EOSA_INGEST_URL != '' && env.EOSA_INGEST_TOKEN != '' }}
+        shell: bash
+        env:
+          ASSESSMENT_ID: ${{ github.run_id }}
+          SOURCE_COMMIT: ${{ needs.resolve-source.outputs.source_commit }}
+          PRODUCT: ${{ inputs.product_name }}
+          GRAPH_FILE: ${{ github.workspace }}/graph-evidence/transitive-dependency-graph.json
+          CHUNK_DIR: ${{ runner.temp }}/eosa-graph-chunks
+        run: |
+          set -euo pipefail
+          case "$EOSA_INGEST_URL" in
+            https://*/api/assessments/ingest/github) ;;
+            *) echo "::error::EOSA_INGEST_URL must be the HTTPS GitHub ingestion endpoint."; exit 1 ;;
+          esac
+          GRAPH_INGEST_URL="${EOSA_INGEST_URL%/api/assessments/ingest/github}/api/graphs/ingest/github"
+          mkdir -p "$CHUNK_DIR"
+          python - <<'PY'
+          import json, os, sys, time
+          from pathlib import Path
+
+          started = time.monotonic()
+          graph_path = Path(os.environ["GRAPH_FILE"])
+          print(f"Reading dependency graph ({graph_path.stat().st_size / (1024 * 1024):.1f} MiB)...", flush=True)
+          graph = json.loads(graph_path.read_text(encoding="utf-8"))
+          if graph.get("source_commit") != os.environ["SOURCE_COMMIT"]:
+              raise SystemExit("Refusing to upload a graph from a different source commit.")
+          arrays = {key: graph.pop(key, []) for key in ("module_results", "nodes", "edges")}
+          if not arrays["module_results"]:
+              raise SystemExit("Dependency graph has no module_results.")
+          metadata_json = json.dumps(graph, separators=(",", ":"), ensure_ascii=False)
+          target = 2 * 1024 * 1024
+          max_record = 8 * 1024 * 1024
+
+          def split(items, label):
+              parts, current, current_bytes = [], [], 2  # opening/closing brackets
+              for number, item in enumerate(items, 1):
+                  encoded = json.dumps(item, separators=(",", ":"), ensure_ascii=False)
+                  size = len(encoded.encode("utf-8"))
+                  if size > max_record:
+                      raise SystemExit(f"{label} record {number} is {size} bytes; exceeds 8 MiB safety limit.")
+                  required = size + (1 if current else 0)  # comma separator
+                  if current and current_bytes + required > target:
+                      parts.append(current)
+                      current, current_bytes = [], 2
+                      required = size
+                  current.append(encoded)
+                  current_bytes += required
+                  if number % 1000 == 0:
+                      print(f"Prepared {label}: {number}/{len(items)} records; {len(parts)} chunks closed.", flush=True)
+              if current:
+                  parts.append(current)
+              print(f"Prepared {label}: {len(items)} records in {len(parts)} chunks.", flush=True)
+              return parts
+
+          split_arrays = {key: split(value, key) for key, value in arrays.items()}
+          total = max(len(parts) for parts in split_arrays.values())
+          out = Path(os.environ["CHUNK_DIR"])
+          out.mkdir(parents=True, exist_ok=True)
+
+          def scalar(value):
+              return json.dumps(value, ensure_ascii=False)
+
+          for index in range(total):
+              fields = [
+                  '"assessment_id":' + scalar(os.environ["ASSESSMENT_ID"]),
+                  '"source_commit":' + scalar(os.environ["SOURCE_COMMIT"]),
+                  '"product":' + scalar(os.environ["PRODUCT"]),
+                  '"chunk_index":' + str(index),
+                  '"total_chunks":' + str(total),
+                  '"graph_metadata":' + metadata_json,
+              ]
+              for key in ("module_results", "nodes", "edges"):
+                  records = split_arrays[key][index] if index < len(split_arrays[key]) else []
+                  fields.append(scalar(key) + ':[' + ",".join(records) + ']')
+              payload_text = "{" + ",".join(fields) + "}"
+              payload_bytes = payload_text.encode("utf-8")
+              if len(payload_bytes) > 10 * 1024 * 1024:
+                  raise SystemExit(f"chunk-{index:04d}.json is {len(payload_bytes)} bytes; exceeds 10 MiB server limit.")
+              path = out / f"chunk-{index:04d}.json"
+              path.write_bytes(payload_bytes)
+              print(f"Prepared chunk {index + 1}/{total}: {len(payload_bytes) / (1024 * 1024):.2f} MiB", flush=True)
+
+          finalize = {
+              "assessment_id": os.environ["ASSESSMENT_ID"],
+              "product": os.environ["PRODUCT"],
+              "expected_modules": len(arrays["module_results"]),
+          }
+          (out / "finalize.json").write_text(json.dumps(finalize), encoding="utf-8")
+          print(
+              f"Prepared {total} chunks: {len(arrays['module_results'])} modules, "
+              f"{len(arrays['nodes'])} nodes, {len(arrays['edges'])} edges "
+              f"in {time.monotonic() - started:.1f}s.",
+              flush=True,
+          )
+          PY
+          for chunk in "$CHUNK_DIR"/chunk-*.json; do
+            echo "Uploading $(basename "$chunk") ($(du -h "$chunk" | cut -f1))"
+            curl --fail-with-body --silent --show-error \
+              --connect-timeout 20 --max-time 180 --retry 3 --retry-delay 5 \
+              -X POST "$GRAPH_INGEST_URL/chunk" \
+              -H "Authorization: Bearer $EOSA_INGEST_TOKEN" \
+              -H "Content-Type: application/json" \
+              --data-binary "@$chunk"
+            echo
+          done
+          echo "Finalizing graph snapshot..."
+          curl --fail-with-body --silent --show-error \
+            --connect-timeout 20 --max-time 600 --retry 3 --retry-delay 5 \
+            -X POST "$GRAPH_INGEST_URL/finalize" \
+            -H "Authorization: Bearer $EOSA_INGEST_TOKEN" \
+            -H "Content-Type: application/json" \
+            --data-binary "@$CHUNK_DIR/finalize.json"
+          echo

@@ -1,0 +1,118 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mountaingoat-oss.github.io/enterprise-open-source-assurance/evidence/schemas/manifest.schema.json",
+  "title": "Enterprise Open-Source Assurance Evidence Manifest",
+  "description": "Initial manifest binding an assessment run to its target, toolchain, policy, and evidence files. It does not certify assessment completeness or correctness.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "assessment_id",
+    "product",
+    "target",
+    "execution",
+    "policy",
+    "evidence"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "0.1"
+    },
+    "assessment_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "product": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["profile_id", "name"],
+      "properties": {
+        "profile_id": { "type": "string" },
+        "name": { "type": "string" },
+        "release_version": { "type": ["string", "null"] }
+      }
+    },
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repository", "requested_ref", "resolved_commit"],
+      "properties": {
+        "repository": { "type": "string", "format": "uri" },
+        "requested_ref": { "type": "string" },
+        "resolved_commit": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{40,64}$"
+        },
+        "image": { "type": ["string", "null"] },
+        "image_digest": { "type": ["string", "null"] }
+      }
+    },
+    "execution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["started_at", "finished_at", "executor"],
+      "properties": {
+        "started_at": { "type": "string", "format": "date-time" },
+        "finished_at": { "type": "string", "format": "date-time" },
+        "executor": { "type": "string" },
+        "run_url": { "type": ["string", "null"], "format": "uri" }
+      }
+    },
+    "policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["policy_version"],
+      "properties": {
+        "policy_version": { "type": "string" },
+        "policy_digest": { "type": ["string", "null"] }
+      }
+    },
+    "tools": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "version"],
+        "properties": {
+          "name": { "type": "string" },
+          "version": { "type": "string" },
+          "configuration_digest": { "type": ["string", "null"] }
+        }
+      },
+      "default": []
+    },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "media_type", "sha256"],
+        "properties": {
+          "path": { "type": "string", "minLength": 1 },
+          "media_type": { "type": "string" },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-fA-F]{64}$"
+          },
+          "description": { "type": ["string", "null"] }
+        }
+      }
+    },
+    "signature": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["scheme", "signer", "bundle_path"],
+      "properties": {
+        "scheme": { "type": "string" },
+        "signer": { "type": "string" },
+        "bundle_path": { "type": "string" }
+      }
+    },
+    "assessment_limits": {
+      "type": "array",
+      "items": { "type": "string" },
+      "default": []
+    }
+  }
+}

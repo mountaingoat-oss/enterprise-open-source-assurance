@@ -1,0 +1,45 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended",
+    "helpers:pinGitHubActionDigests"
+  ],
+  "timezone": "Asia/Kolkata",
+  "schedule": [
+    "before 6am on monday"
+  ],
+  "dependencyDashboard": true,
+  "prHourlyLimit": 2,
+  "prConcurrentLimit": 5,
+  "automerge": false,
+  "platformAutomerge": false,
+  "packageRules": [
+    {
+      "description": "Keep the three explicitly installed Go scanner tools in one reviewable update PR.",
+      "matchManagers": [
+        "custom.regex"
+      ],
+      "matchPackageNames": [
+        "gitleaks/gitleaks",
+        "google/osv-scanner",
+        "anchore/syft"
+      ],
+      "groupName": "NiFi assessment scanner toolchain",
+      "automerge": false,
+      "ignoreUnstable": true
+    }
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Track Go-installed scanner versions in the NiFi assessment workflow.",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/nifi-assessment\\.yml$/"
+      ],
+      "matchStrings": [
+        "https://github\\.com/(?<depName>gitleaks/gitleaks|google/osv-scanner|anchore/syft)/releases/download/(?<currentValue>v\\d+\\.\\d+\\.\\d+)/"
+      ],
+      "datasourceTemplate": "github-releases"
+    }
+  ]
+}
