@@ -184,7 +184,8 @@ jobs:
           ASSESSMENT_ID: ${{ github.run_id }}
           SOURCE_COMMIT: ${{ needs.resolve-source.outputs.source_commit }}
           PRODUCT: ${{ inputs.product_name }}
-          FINDINGS_FILE: ${{ github.workspace }}/source-evidence/vulnerability-findings.json\n          IMPACT_FILE: ${{ github.workspace }}/vulnerability-impact/vulnerability-impact.json
+          FINDINGS_FILE: ${{ github.workspace }}/source-evidence/vulnerability-findings.json
+          IMPACT_FILE: ${{ github.workspace }}/vulnerability-impact/vulnerability-impact.json
         run: |
           set -euo pipefail
           case "$EOSA_INGEST_URL" in
@@ -195,11 +196,13 @@ jobs:
           import json, os
           from pathlib import Path
           findings = json.loads(Path(os.environ["FINDINGS_FILE"]).read_text(encoding="utf-8"))
+          impact = json.loads(Path(os.environ["IMPACT_FILE"]).read_text(encoding="utf-8"))
           payload = {
               "assessment_id": os.environ["ASSESSMENT_ID"],
               "source_commit": os.environ["SOURCE_COMMIT"],
               "product": os.environ["PRODUCT"],
               "findings_document": findings,
+              "impact_document": impact,
           }
           Path(os.environ["RUNNER_TEMP"], "eosa-ingest-payload.json").write_text(
               json.dumps(payload, separators=(",", ":")), encoding="utf-8"
