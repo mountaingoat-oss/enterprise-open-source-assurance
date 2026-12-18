@@ -120,6 +120,50 @@ class ResolverBatchingTests(unittest.TestCase):
             {edge["resolution_status"] for edge in edges},
         )
 
+
+    def test_merge_keeps_selected_and_omitted_occurrences_for_same_edge(self):
+        manifest = {
+            "source_commit": "abc123",
+            "modules_discovered": 1,
+            "modules_selected": 1,
+            "batch_count": 1,
+            "selected_module_selectors": ["module-a"],
+            "batches": [{"batch_id": "batch-01", "modules": ["module-a"]}],
+        }
+        root, dependency = "g:root:jar:1", "g:lib:jar:2:compile"
+        occurrences = [
+            {"from": root, "to": dependency, "resolution_status": "selected",
+             "omission_reason": None, "annotations": [], "occurrence_index": 0},
+            {"from": root, "to": dependency, "resolution_status": "omitted",
+             "omission_reason": "duplicate", "annotations": ["omitted for duplicate"],
+             "occurrence_index": 1},
+        ]
+        shard = {
+            "selected_module_selectors": ["module-a"],
+            "modules_selected": 1, "modules_resolved": 1, "modules_failed": 0,
+            "collection_status": "complete", "failures": [],
+            "module_results": [{
+                "module": "a", "module_selector": "module-a", "edges": occurrences,
+            }],
+            "nodes": [
+                {"raw": root, "declared_in_modules": ["a"], "annotations": [],
+                 "omitted_occurrences": 0},
+                {"raw": dependency, "declared_in_modules": ["a"], "annotations": [],
+                 "omitted_occurrences": 1},
+            ],
+            "resolution_completeness": {
+                "unresolved_internal_reactor_dependencies": [],
+            },
+        }
+        merged = merge_graphs(manifest, [("batch-01", shard)])
+        self.assertEqual("complete", merged["collection_status"])
+        self.assertEqual(2, len(merged["edges"]))
+        self.assertEqual(
+            {"selected", "omitted"},
+            {edge["resolution_status"] for edge in merged["edges"]},
+        )
+        self.assertTrue(all(len(edge["provenance"]) == 1 for edge in merged["edges"]))
+
     def test_merge_marks_missing_batch_modules_incomplete(self):
         manifest = {
             "source_commit": "abc123",
