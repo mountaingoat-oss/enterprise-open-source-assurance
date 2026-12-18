@@ -102,7 +102,7 @@ def merge_graphs(manifest: dict, shard_graphs: list[tuple[str, dict]]) -> dict:
         "modules_selected": len(expected),
         "selected_module_selectors": expected,
         "modules_resolved": len(resolved_selectors),
-        "modules_failed": len(failures),
+        "modules_failed": len(expected_set - resolved_selectors),
         "collection_status": "complete" if complete else "incomplete",
         "resolution_completeness": {
             "status": "complete" if complete else "incomplete",
