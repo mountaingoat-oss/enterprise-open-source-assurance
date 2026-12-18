@@ -137,6 +137,7 @@ jobs:
           python scripts/vulnerability_impact.py \
             --graph graph-evidence/transitive-dependency-graph.json \
             --findings source-evidence/vulnerability-findings.json \
+            --sbom source-evidence/sbom.cdx.json \
             --output-dir vulnerability-impact
       - name: Assemble unified assessment package
         shell: bash
