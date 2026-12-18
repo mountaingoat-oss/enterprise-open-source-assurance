@@ -561,6 +561,7 @@ def list_graphs(user: str = Depends(current_user)):
 
 
 def _load_graph(conn, assessment_id: str):
+    """SQLite/local fallback. PostgreSQL graph reads use module-scoped JSONB queries."""
     row = conn.execute(text("SELECT graph_document FROM graph_snapshots WHERE assessment_id=:id"),
                        {"id": assessment_id}).fetchone()
     if row is None:
@@ -573,20 +574,66 @@ def graph_modules(assessment_id: str, q: str = "", offset: int = 0, limit: int =
                   user: str = Depends(current_user)):
     if offset < 0 or limit < 1 or limit > 250:
         raise HTTPException(400, "Use offset >= 0 and limit between 1 and 250")
-    with database() as conn:
-        graph = _load_graph(conn, assessment_id)
-    modules = graph["module_results"]
     query = q.strip().lower()
-    selected = [m for m in modules if not query or query in str(m.get("module_selector") or m.get("module") or "").lower()]
-    return {"assessment_id": assessment_id, "total": len(selected), "offset": offset, "limit": limit,
-            "modules": [{"module": m.get("module"), "module_selector": m.get("module_selector"),
-                         "node_count": len(m.get("nodes", [])), "edge_count": len(m.get("edges", []))}
-                        for m in selected[offset:offset+limit]]}
+    with database() as conn:
+        if IS_POSTGRES:
+            exists = conn.execute(text("SELECT 1 FROM graph_snapshots WHERE assessment_id=:id"),
+                                  {"id": assessment_id}).fetchone()
+            if not exists:
+                raise HTTPException(404, "Dependency graph not found for assessment")
+            filter_sql = " AND lower(COALESCE(elem->>'module_selector', elem->>'module', '')) LIKE :query" if query else ""
+            params = {"id": assessment_id, "offset": offset, "limit": limit}
+            if query:
+                params["query"] = f"%{query}%"
+            total = conn.execute(text(f"""
+                SELECT COUNT(*) FROM graph_snapshots g
+                CROSS JOIN LATERAL jsonb_array_elements(g.graph_document::jsonb->'module_results') elem
+                WHERE g.assessment_id=:id {filter_sql}
+            """), params).scalar_one()
+            rows = conn.execute(text(f"""
+                SELECT elem->>'module' AS module, elem->>'module_selector' AS module_selector,
+                       jsonb_array_length(COALESCE(elem->'nodes','[]'::jsonb)) AS node_count,
+                       jsonb_array_length(COALESCE(elem->'edges','[]'::jsonb)) AS edge_count
+                FROM graph_snapshots g
+                CROSS JOIN LATERAL jsonb_array_elements(g.graph_document::jsonb->'module_results')
+                     WITH ORDINALITY AS modules(elem, ordinal)
+                WHERE g.assessment_id=:id {filter_sql}
+                ORDER BY modules.ordinal OFFSET :offset LIMIT :limit
+            """), params).mappings().all()
+            modules = [dict(row) for row in rows]
+        else:
+            graph = _load_graph(conn, assessment_id)
+            selected = [m for m in graph["module_results"] if not query or query in str(m.get("module_selector") or m.get("module") or "").lower()]
+            total = len(selected)
+            modules = [{"module": m.get("module"), "module_selector": m.get("module_selector"),
+                        "node_count": len(m.get("nodes", [])), "edge_count": len(m.get("edges", []))}
+                       for m in selected[offset:offset+limit]]
+    return {"assessment_id": assessment_id, "total": total, "offset": offset, "limit": limit,
+            "modules": modules}
 
 
 @app.get("/api/graphs/{assessment_id}/modules/detail")
 def graph_module_detail(assessment_id: str, selector: str, user: str = Depends(current_user)):
     with database() as conn:
+        if IS_POSTGRES:
+            row = conn.execute(text("""
+                SELECT g.source_commit, elem AS module
+                FROM graph_snapshots g
+                CROSS JOIN LATERAL jsonb_array_elements(g.graph_document::jsonb->'module_results') elem
+                WHERE g.assessment_id=:id
+                  AND (elem->>'module_selector'=:selector OR elem->>'module'=:selector)
+                LIMIT 1
+            """), {"id": assessment_id, "selector": selector}).mappings().first()
+            if row is None:
+                exists = conn.execute(text("SELECT 1 FROM graph_snapshots WHERE assessment_id=:id"),
+                                      {"id": assessment_id}).fetchone()
+                if not exists:
+                    raise HTTPException(404, "Dependency graph not found for assessment")
+                raise HTTPException(404, "Module not found in this graph snapshot")
+            module = row["module"]
+            if isinstance(module, str):
+                module = json.loads(module)
+            return {"assessment_id": assessment_id, "source_commit": row["source_commit"], "module": module}
         graph = _load_graph(conn, assessment_id)
     for module in graph["module_results"]:
         if selector in {module.get("module_selector"), module.get("module")}:
@@ -601,9 +648,28 @@ def graph_paths(assessment_id: str, selector: str, source: str, target: str,
     if limit < 1 or limit > 20:
         raise HTTPException(400, "limit must be between 1 and 20")
     with database() as conn:
-        graph = _load_graph(conn, assessment_id)
-    module = next((m for m in graph["module_results"]
-                   if selector in {m.get("module_selector"), m.get("module")}), None)
+        if IS_POSTGRES:
+            row = conn.execute(text("""
+                SELECT elem AS module
+                FROM graph_snapshots g
+                CROSS JOIN LATERAL jsonb_array_elements(g.graph_document::jsonb->'module_results') elem
+                WHERE g.assessment_id=:id
+                  AND (elem->>'module_selector'=:selector OR elem->>'module'=:selector)
+                LIMIT 1
+            """), {"id": assessment_id, "selector": selector}).first()
+            if row is None:
+                exists = conn.execute(text("SELECT 1 FROM graph_snapshots WHERE assessment_id=:id"),
+                                      {"id": assessment_id}).fetchone()
+                if not exists:
+                    raise HTTPException(404, "Dependency graph not found for assessment")
+                raise HTTPException(404, "Module not found")
+            module = row[0]
+            if isinstance(module, str):
+                module = json.loads(module)
+        else:
+            graph = _load_graph(conn, assessment_id)
+            module = next((m for m in graph["module_results"]
+                           if selector in {m.get("module_selector"), m.get("module")}), None)
     if module is None:
         raise HTTPException(404, "Module not found")
     known = {n.get("coordinate") for n in module.get("nodes", [])}
