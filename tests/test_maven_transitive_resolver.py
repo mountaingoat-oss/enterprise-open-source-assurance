@@ -110,10 +110,10 @@ class ReactorTransitiveResolverTests(unittest.TestCase):
         nodes, edges = parse_dot_normalized(dot)
         self.assertIn("org.example:app:jar:1.0", nodes)
         self.assertIn("org.example:lib:jar:2.0:compile", nodes)
-        self.assertIn(
-            ("org.example:app:jar:1.0", "org.example:lib:jar:2.0:compile"),
-            edges,
-        )
+        self.assertEqual(1, len(edges))
+        self.assertEqual("org.example:app:jar:1.0", edges[0]["from"])
+        self.assertEqual("org.example:lib:jar:2.0:compile", edges[0]["to"])
+        self.assertEqual("selected", edges[0]["resolution_status"])
 
     def test_parses_edges_using_canonical_coordinates(self):
         dot = '''digraph "app" {
@@ -123,10 +123,16 @@ class ReactorTransitiveResolverTests(unittest.TestCase):
         nodes, edges = parse_dot_normalized(dot)
         self.assertIn("org.example:lib:jar:2:compile", nodes)
         self.assertNotIn("(org.example:lib:jar:2:compile - omitted for duplicate)", nodes)
-        self.assertIn(
-            ("org.example:app:jar:1:compile", "org.example:lib:jar:2:compile"),
-            edges,
+        self.assertEqual(2, len(edges))
+        self.assertEqual(
+            {"selected", "omitted"},
+            {edge["resolution_status"] for edge in edges},
         )
+        self.assertTrue(all(
+            edge["from"] == "org.example:app:jar:1:compile"
+            and edge["to"] == "org.example:lib:jar:2:compile"
+            for edge in edges
+        ))
         self.assertEqual(1, nodes["org.example:lib:jar:2:compile"]["omitted_occurrences"])
 
     def test_identifies_missing_internal_reactor_pom(self):
