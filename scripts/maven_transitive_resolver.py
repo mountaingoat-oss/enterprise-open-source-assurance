@@ -37,11 +37,16 @@ def module_selector(root_pom: Path, module_pom: Path) -> str:
 
 def command_for_module(root_pom: Path, selector: str, dot_path: Path,
                        mvn: str = "mvn") -> list[str]:
-    # -am is essential: -pl alone builds a one-project reactor and prevents
-    # Maven's workspace reader from seeing sibling NiFi SNAPSHOT artifacts.
-    # The project.build.directory expression gives each selected/upstream
-    # reactor project its own output file, avoiding collisions during -am.
+    # -am keeps the selected project and its upstream reactor prerequisites in
+    # scope. Installing these POM/JAR artifacts into the runner-local Maven
+    # repository makes SNAPSHOT dependencies resolvable even when downstream
+    # plugin execution does not consult the reactor workspace reader.
+    # -DskipTests avoids running tests; install is used only to materialize
+    # reactor metadata/artifacts, not to create a NiFi distribution.
+    # The project.build.directory expression gives each reactor project its
+    # own DOT file, avoiding collisions during -am.
     return [mvn, "-B", "-ntp", "-f", str(root_pom), "-pl", selector, "-am",
+            "-DskipTests", "install",
             PLUGIN, "-DoutputType=dot",
             "-DoutputFile=${project.build.directory}/eosa-dependency-tree.dot",
             "-Dverbose"]
