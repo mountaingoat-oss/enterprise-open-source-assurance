@@ -84,7 +84,7 @@ class ResolverBatchingTests(unittest.TestCase):
             [{"module": "a", "module_selector": "module-a", "occurrence_index": 0}],
             edge_a["provenance"],
         )
-        self.assertTrue(all(edge["modules"] for edge in merged["edges"]))
+        self.assertTrue(all(edge["provenance"] for edge in merged["edges"]))
         shared = next(node for node in merged["nodes"]
                       if node["raw"] == "g:lib:jar:1:compile")
         self.assertEqual(["a", "b"], shared["declared_in_modules"])
