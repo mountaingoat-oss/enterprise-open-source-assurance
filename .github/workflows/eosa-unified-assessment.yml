@@ -243,56 +243,83 @@ jobs:
           GRAPH_INGEST_URL="${EOSA_INGEST_URL%/api/assessments/ingest/github}/api/graphs/ingest/github"
           mkdir -p "$CHUNK_DIR"
           python - <<'PY'
-          import json, os
+          import json, os, sys, time
           from pathlib import Path
 
-          graph = json.loads(Path(os.environ["GRAPH_FILE"]).read_text(encoding="utf-8"))
+          started = time.monotonic()
+          graph_path = Path(os.environ["GRAPH_FILE"])
+          print(f"Reading dependency graph ({graph_path.stat().st_size / (1024 * 1024):.1f} MiB)...", flush=True)
+          graph = json.loads(graph_path.read_text(encoding="utf-8"))
           if graph.get("source_commit") != os.environ["SOURCE_COMMIT"]:
               raise SystemExit("Refusing to upload a graph from a different source commit.")
           arrays = {key: graph.pop(key, []) for key in ("module_results", "nodes", "edges")}
           if not arrays["module_results"]:
               raise SystemExit("Dependency graph has no module_results.")
-          metadata = graph
+          metadata_json = json.dumps(graph, separators=(",", ":"), ensure_ascii=False)
           target = 2 * 1024 * 1024
-          def split(items):
-              parts, current = [], []
-              for item in items:
-                  candidate = current + [item]
-                  if current and len(json.dumps(candidate, separators=(",", ":"), ensure_ascii=False).encode("utf-8")) > target:
+          max_record = 8 * 1024 * 1024
+
+          def split(items, label):
+              parts, current, current_bytes = [], [], 2  # opening/closing brackets
+              for number, item in enumerate(items, 1):
+                  encoded = json.dumps(item, separators=(",", ":"), ensure_ascii=False)
+                  size = len(encoded.encode("utf-8"))
+                  if size > max_record:
+                      raise SystemExit(f"{label} record {number} is {size} bytes; exceeds 8 MiB safety limit.")
+                  required = size + (1 if current else 0)  # comma separator
+                  if current and current_bytes + required > target:
                       parts.append(current)
-                      current = [item]
-                  else:
-                      current = candidate
-                  if len(json.dumps(current, separators=(",", ":"), ensure_ascii=False).encode("utf-8")) > 8 * 1024 * 1024:
-                      raise SystemExit("A single graph record exceeds the 8 MiB chunk safety limit.")
+                      current, current_bytes = [], 2
+                      required = size
+                  current.append(encoded)
+                  current_bytes += required
+                  if number % 1000 == 0:
+                      print(f"Prepared {label}: {number}/{len(items)} records; {len(parts)} chunks closed.", flush=True)
               if current:
                   parts.append(current)
+              print(f"Prepared {label}: {len(items)} records in {len(parts)} chunks.", flush=True)
               return parts
-          split_arrays = {key: split(value) for key, value in arrays.items()}
+
+          split_arrays = {key: split(value, key) for key, value in arrays.items()}
           total = max(len(parts) for parts in split_arrays.values())
           out = Path(os.environ["CHUNK_DIR"])
+          out.mkdir(parents=True, exist_ok=True)
+
+          def scalar(value):
+              return json.dumps(value, ensure_ascii=False)
+
           for index in range(total):
-              payload = {
-                  "assessment_id": os.environ["ASSESSMENT_ID"],
-                  "source_commit": os.environ["SOURCE_COMMIT"],
-                  "product": os.environ["PRODUCT"],
-                  "chunk_index": index,
-                  "total_chunks": total,
-                  "graph_metadata": metadata,
-                  "module_results": split_arrays["module_results"][index] if index < len(split_arrays["module_results"]) else [],
-                  "nodes": split_arrays["nodes"][index] if index < len(split_arrays["nodes"]) else [],
-                  "edges": split_arrays["edges"][index] if index < len(split_arrays["edges"]) else [],
-              }
+              fields = [
+                  '"assessment_id":' + scalar(os.environ["ASSESSMENT_ID"]),
+                  '"source_commit":' + scalar(os.environ["SOURCE_COMMIT"]),
+                  '"product":' + scalar(os.environ["PRODUCT"]),
+                  '"chunk_index":' + str(index),
+                  '"total_chunks":' + str(total),
+                  '"graph_metadata":' + metadata_json,
+              ]
+              for key in ("module_results", "nodes", "edges"):
+                  records = split_arrays[key][index] if index < len(split_arrays[key]) else []
+                  fields.append(scalar(key) + ':[' + ",".join(records) + ']')
+              payload_text = "{" + ",".join(fields) + "}"
+              payload_bytes = payload_text.encode("utf-8")
+              if len(payload_bytes) > 10 * 1024 * 1024:
+                  raise SystemExit(f"chunk-{index:04d}.json is {len(payload_bytes)} bytes; exceeds 10 MiB server limit.")
               path = out / f"chunk-{index:04d}.json"
-              path.write_text(json.dumps(payload, separators=(",", ":"), ensure_ascii=False), encoding="utf-8")
-              if path.stat().st_size > 10 * 1024 * 1024:
-                  raise SystemExit(f"{path.name} exceeds the 10 MiB server limit.")
-          (out / "finalize.json").write_text(json.dumps({
+              path.write_bytes(payload_bytes)
+              print(f"Prepared chunk {index + 1}/{total}: {len(payload_bytes) / (1024 * 1024):.2f} MiB", flush=True)
+
+          finalize = {
               "assessment_id": os.environ["ASSESSMENT_ID"],
               "product": os.environ["PRODUCT"],
               "expected_modules": len(arrays["module_results"]),
-          }), encoding="utf-8")
-          print(f"Prepared {total} chunks: {len(arrays['module_results'])} modules, {len(arrays['nodes'])} nodes, {len(arrays['edges'])} edges.")
+          }
+          (out / "finalize.json").write_text(json.dumps(finalize), encoding="utf-8")
+          print(
+              f"Prepared {total} chunks: {len(arrays['module_results'])} modules, "
+              f"{len(arrays['nodes'])} nodes, {len(arrays['edges'])} edges "
+              f"in {time.monotonic() - started:.1f}s.",
+              flush=True,
+          )
           PY
           for chunk in "$CHUNK_DIR"/chunk-*.json; do
             echo "Uploading $(basename "$chunk") ($(du -h "$chunk" | cut -f1))"
