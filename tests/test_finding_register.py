@@ -51,6 +51,48 @@ class FindingRegisterTests(unittest.TestCase):
         self.assertEqual(len(item["observation_history"]), 2)
         self.assertEqual(item["latest_observation_status"], "observed")
 
+    def test_dependency_impact_is_attached_and_history_is_append_only(self):
+        maven = {
+            "ecosystem": "Maven", "package_name": "org.example:lib",
+            "package_version": "2.0", "purl": "pkg:maven/org.example/lib@2.0",
+            "primary_advisory_id": "CVE-2026-12345", "advisory_ids": ["CVE-2026-12345"],
+            "severity": "HIGH", "scanner_sources": ["osv-sbom"], "source_files": ["pom.xml"],
+        }
+        register = new_register("apache-nifi")
+        ingest_observations(register, {"findings": [maven]}, "impact-001", "a" * 40,
+                            "2026-12-18T10:00:00Z")
+        impact = {
+            "graph": {"source_commit": "a" * 40, "schema_version": "1.4"},
+            "impacted_findings": [{
+                "ecosystem": "Maven", "advisory_id": "CVE-2026-12345",
+                "package_name": "org.example:lib", "package_version": "2.0",
+                "status": "resolved_dependency_match",
+                "maven_identity": {"group_id": "org.example", "artifact_id": "lib", "version": "2.0"},
+                "identity_resolution": {"method": "scanner_reported_exact_identity"},
+                "impacted_module_count": 1,
+                "module_matches": [{
+                    "module": "org.example:app:1.0", "module_selector": "app",
+                    "dependency_coordinate": "org.example:lib:jar:2.0:compile",
+                    "maven_scope": "compile", "dependency_depth": 1,
+                    "selected_paths": [["org.example:app:pom:1.0", "org.example:lib:jar:2.0:compile"]],
+                }],
+            }],
+        }
+        ingest_observations(register, {"findings": [maven]}, "impact-002", "a" * 40,
+                            "2026-12-18T11:00:00Z", impact_document=impact)
+        record = register["findings"][stable_finding_id(maven)]
+        self.assertEqual(record["dependency_impact"]["status"], "resolved_dependency_match")
+        self.assertEqual(record["dependency_impact"]["impacted_module_count"], 1)
+        self.assertEqual(len(record["dependency_impact_history"]), 1)
+        self.assertEqual(record["dependency_impact"]["module_matches"][0]["selected_paths"][0][0],
+                         "org.example:app:pom:1.0")
+
+    def test_dependency_impact_source_commit_mismatch_is_rejected(self):
+        impact = {"graph": {"source_commit": "b" * 40}, "impacted_findings": []}
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            ingest_observations(new_register(), {"findings": []}, "impact-mismatch",
+                                "a" * 40, impact_document=impact)
+
     def test_absent_finding_is_not_closed_or_remediated(self):
         ingest_observations(self.register, {"findings": []}, "assessment-002", "def456",
                             "2026-12-14T10:00:00Z")
