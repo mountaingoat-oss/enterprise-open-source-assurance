@@ -116,6 +116,8 @@ def ingest_observations(
             "source_files": sorted(set(finding.get("source_files") or [])),
             "purl": finding.get("purl"),
             "fixed_versions": finding.get("fixed_versions", []),
+            "affected_versions": finding.get("affected_versions", []),
+            "affected_ranges": finding.get("affected_ranges", []),
             "aliases": sorted(set(finding.get("advisory_ids") or [])),
         }
         if finding_id not in register["findings"]:
