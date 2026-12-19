@@ -1,101 +1,119 @@
-# Neon to K3s PostgreSQL migration
+# Fresh EOSA bootstrap on K3s PostgreSQL
 
-## Target
+## Objective
 
-- PostgreSQL runs in the K3s `eosa` namespace as a single-replica StatefulSet.
-- Its Service is ClusterIP-only.
-- EOSA uses a dedicated application role and the existing SQLAlchemy PostgreSQL
-  driver.
-- Render is not given direct public access to port 5432.
-- Neon remains intact until restore, data validation, application testing and
-  rollback checks are complete.
+Create a clean EOSA data store in K3s and populate it by running a new unified
+assessment against the NiFi repository. This is not a Neon database migration.
+No Neon export or restore is required, and Neon must remain untouched during
+bootstrap.
 
-## Migration phases
+## Target architecture
 
-### 1. Prepare K3s storage and database
+```text
+NiFi repository
+  -> GitHub Actions unified assessment
+  -> authenticated HTTPS EOSA ingestion API in K3s
+  -> PostgreSQL ClusterIP Service in K3s
+  -> EOSA dashboard / graph explorer / remediation workspace
+```
 
-1. Inspect the node disk and local-path backing directory.
-2. Confirm at least 20 GiB free space before creating the PVC.
+GitHub Actions sends assessment payloads to the application API, never to
+PostgreSQL directly. PostgreSQL remains private to the cluster.
+
+## Phases
+
+### 1. Prepare storage and PostgreSQL
+
+1. Inspect EC2 disk capacity, free space and the local-path backing directory.
+2. Confirm the PVC request fits without jeopardizing the existing NiFi PVC.
 3. Create the `eosa-postgres-secret` locally; never commit credentials.
 4. Apply `deploy/k3s/postgres.yaml`.
 5. Verify the StatefulSet, PVC, readiness probe and PostgreSQL version.
-6. Change the PV reclaim policy to `Retain` after the PVC is bound.
+6. Set the bound PV reclaim policy to `Retain`.
 
-The current local-path storage is node-local. A node or EBS loss can destroy the
-database volume; off-node backups are mandatory.
+Local-path storage is node-local. A node or EBS loss can destroy this database
+volume; establish off-node backups before treating it as the only authoritative
+copy.
 
-### 2. Export Neon
+### 2. Deploy the EOSA API in K3s
 
-Use a secure terminal session and a PostgreSQL client matching the source server.
-Do not paste the Neon connection string into chat or a repository.
+1. Build the dashboard image from the repository's `dashboard/Dockerfile`.
+2. Publish it to a container registry accessible by K3s.
+3. Deploy the dashboard/API into namespace `eosa`.
+4. Configure its database URL for
+   `eosa-postgres.eosa.svc.cluster.local:5432`, database `eosa`.
+5. Store database credentials, OIDC secrets and ingestion token in Kubernetes
+   Secrets, not manifests or source control.
+6. Verify startup schema initialization and `/api/health` from inside the
+   cluster.
 
-```bash
-umask 077
-export SOURCE_DATABASE_URL='postgresql://...'
-pg_dump --format=custom --no-owner --no-acl \
-  --dbname="$SOURCE_DATABASE_URL" --file=eosa-neon.dump
-unset SOURCE_DATABASE_URL
-```
+The API deployment, service and ingress resources still need to be implemented
+and validated; the PostgreSQL manifest alone does not complete this phase.
 
-The dump is a logical backup. Keep it outside the Git repository and protect it
-as sensitive security evidence.
+### 3. Expose the ingestion API securely
 
-### 3. Restore to K3s
+Provide an HTTPS endpoint for the dashboard and GitHub-hosted Actions runner.
+Use authenticated ingress (for example, Cloudflare Tunnel where an appropriate
+domain is available). Do not expose PostgreSQL port 5432, and do not assume a
+ClusterIP is reachable from Render or GitHub-hosted runners.
 
-Copy the dump to the K3s node using a secure transfer. Restore into the new empty
-database using the dedicated database owner/bootstrap role:
+### 4. Reconfigure assessment ingestion
 
-```bash
-pg_restore --list eosa-neon.dump
-```
+1. Inspect the unified NiFi assessment workflow and identify every dashboard
+   ingestion URL and authentication secret it uses.
+2. Add/update GitHub Actions secrets for the K3s API base URL and ingestion
+   token.
+3. Ensure the workflow sends graph upload/finalization, SBOM/vulnerability
+   findings, and module-impact data to the K3s API.
+4. Keep the old Neon/Render path unchanged until the new endpoint passes a
+   controlled test.
+5. Do not configure dual-write; it can create divergent assessment state.
 
-Then restore with `pg_restore --no-owner --no-acl` using a secure connection
-from the node. Do not expose PostgreSQL publicly to make this transfer work.
-A temporary local port-forward may be used from an authenticated admin session.
+### 5. Run a fresh unified assessment
 
-### 4. Validate
+Trigger the full unified assessment from the NiFi repository after the K3s API
+is reachable. Do not run only the vulnerability scan or graph collector in
+isolation: the new database needs the integrated assessment payloads.
 
-Compare source and destination:
+The run should generate and ingest:
+- Maven dependency graph and module inventory;
+- SBOM and vulnerability assessment;
+- vulnerability-to-resolved-dependency correlation;
+- module impact and finding records;
+- assessment metadata and source commit.
 
-- Table names and schema definitions.
-- Row counts for `graph_snapshots`, `graph_upload_chunks`,
-  `register_state`, `finding_records`, `graph_module_snapshots`,
-  and `register_metadata`.
-- Graph assessment ID, source commit, 720 modules, node count and edge count.
-- Finding counts and assessment history.
-- PostgreSQL extensions, indexes, constraints and database size.
+The workflow must POST these records to the EOSA API. The API validates and
+persists them in K3s PostgreSQL.
 
-Known source snapshot baseline from the latest inspection:
-- `graph_snapshots`: 1
-- `graph_upload_chunks`: 0
-- `register_state`: 1
-- `finding_records`: 305
-- `graph_module_snapshots`: 0
-- `register_metadata`: 1
+### 6. Validate before cutover
 
-These counts are a baseline, not proof of a valid restore. In particular, the empty
-module index must be investigated and backfilled after the restored graph is checked.
+Verify the new assessment in both PostgreSQL and the dashboard:
 
-### 5. Application cutover
+- A new assessment ID and expected NiFi source commit.
+- 720 modules represented in the graph.
+- Expected graph node and edge counts for that run.
+- Findings and vulnerability records reconcile to the generated SBOM.
+- Module-level dependency details match the selected module.
+- Graph explorer, finding pagination, remediation views and detail endpoints
+  return consistent data.
+- Re-running the same assessment is idempotent, and interrupted upload recovery
+  works.
 
-Do not cut Render over to the K3s ClusterIP; it cannot route to that private service.
-Preferred final topology is the EOSA dashboard API inside K3s with authenticated
-HTTPS ingress for browser and GitHub Actions traffic. A Cloudflare Tunnel is one
-possible ingress when a domain is available. Another option is a narrowly scoped
-private network solution. Never expose PostgreSQL directly.
+Do not compare new-run counts mechanically to the old Neon snapshot: the
+repository commit and scan date may differ. Use the generated run artifacts as
+the baseline for that assessment.
 
-The application should use a dedicated PostgreSQL role with only the required
-database privileges. Keep OIDC secrets and ingestion tokens in Kubernetes Secrets.
-Update GitHub Actions ingestion URL only after the K3s API is reachable and tested.
+### 7. Cutover and rollback
 
-### 6. Rollback
+Keep Neon intact until the new K3s assessment and dashboard are validated.
+Only then switch the production ingestion configuration to the K3s HTTPS API.
+Rollback is to restore the previous Render/Neon application configuration.
+Do not delete Neon or its snapshot as part of this bootstrap.
 
-Keep Neon and its snapshot intact until:
-- dashboard reads and writes pass against K3s;
-- graph module detail and risk index return correct data;
-- a new unified NiFi assessment uploads findings and graph successfully;
-- duplicate ingestion and interrupted upload recovery are tested;
-- a fresh K3s logical backup has been restored successfully in a test database.
+## Current implementation status
 
-Rollback means restoring the old Render environment configuration and Neon URL.
-Do not write to both databases during cutover; that creates divergent state.
+- PostgreSQL StatefulSet, PVC and internal ClusterIP Service are defined in
+  `deploy/k3s/postgres.yaml`.
+- Fresh-assessment bootstrap instructions are documented here.
+- EOSA API deployment, secure HTTPS ingress, workflow endpoint changes and
+  end-to-end assessment validation remain outstanding.
