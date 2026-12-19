@@ -107,20 +107,30 @@ findings and graph upload tests before running the full NiFi assessment.
 ## Data flow
 
 ```text
-NiFi GitHub Actions
-  -> HTTPS EOSA FastAPI ingestion endpoints
+NiFi repository push
+  -> repository_dispatch to the EOSA repository
+  -> EOSA Unified NiFi Assessment workflow (runs in the EOSA repository)
+  -> HTTPS EOSA ingestion endpoints
   -> eosa-api Service in K3s
   -> existing eosa-postgres Service
   -> PostgreSQL database eosa
   -> dashboard UI and graph/remediation APIs
 ```
 
-GitHub Actions must POST to the EOSA API, never connect directly to PostgreSQL.
-Configure `EOSA_INGEST_URL` and `EOSA_INGEST_TOKEN` in the NiFi repository
-secrets only after the HTTPS endpoint is live. The findings endpoint is
+The unified assessment workflow is defined in the EOSA repository at
+`.github/workflows/eosa-unified-assessment.yml`. The NiFi repository only
+dispatches the source commit to that workflow; it does not execute the unified
+assessment workflow itself.
+
+Therefore configure `EOSA_INGEST_URL` and `EOSA_INGEST_TOKEN` as Actions
+secrets in the **enterprise-open-source-assurance repository**, because that
+is where the unified assessment workflow runs. Do not put these secrets in the
+NiFi repository for this ingestion path. The URL must end with
 `/api/assessments/ingest/github`; graph chunks and finalization use the
 corresponding `/api/graphs/ingest/github/chunk` and
 `/api/graphs/ingest/github/finalize` paths.
+
+GitHub Actions must POST to the EOSA API, never connect directly to PostgreSQL.
 
 ## Storage and backup
 
