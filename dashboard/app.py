@@ -817,6 +817,11 @@ async def finalize_graph_upload(request: Request):
                  "schema": metadata["schema_version"], "document": assembled,
                  "nodes": node_count, "edges": edge_count, "modules": module_count})
 
+        # Build the module projection before publishing the completed upload.
+        # This keeps the first explorer request from paying the one-time full-graph
+        # indexing cost and ensures a finalized snapshot has its module index.
+        ensure_graph_module_index(conn, assessment_id)
+
         conn.execute(text("DELETE FROM graph_upload_chunks WHERE assessment_id=:id"),
                      {"id": assessment_id})
     return {"assessment_id": assessment_id, "duplicate": False, "modules": module_count,
