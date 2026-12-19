@@ -43,3 +43,5 @@
 .applicability-summary.unknown{background:#fff9ed;border-color:#f0dfba;border-left-color:#d69b27}.applicability-summary.unknown strong{color:#946611}
 .applicability-summary.not-affected{background:#effaf4;border-color:#cde8d8;border-left-color:#329768}.applicability-summary.not-affected strong{color:#267a54}
 .applicability-summary.no-finding{background:#f7f9fc}
+
+#priorityRows,#findingRows,#remRows,#moduleList{content-visibility:auto;contain-intrinsic-size:600px}
