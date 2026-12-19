@@ -34,3 +34,12 @@
 .applicability-value.unknown{color:#946611}.applicability-value.unknown:before{background:#d69b27}
 .applicability-value.not-affected{color:#267a54}.applicability-value.not-affected:before{background:#329768}
 @media(max-width:760px){.graph-canvas{height:440px}.graph-risk-legend{max-width:72%}.graph-node text{font-size:10px}}
+
+.applicability-summary{display:grid;grid-template-columns:1fr auto;gap:4px 12px;align-items:center;margin:13px 0;padding:12px 14px;border:1px solid #e2e7ef;border-left:4px solid #9aa8bc;border-radius:8px;background:#f8fafc}
+.applicability-summary>span{font-size:10px;color:#69778e;font-weight:750;text-transform:uppercase;letter-spacing:.6px}
+.applicability-summary>strong{font-size:12px}
+.applicability-summary>small{grid-column:1/-1;font-size:10px;color:#69778e;line-height:1.45}
+.applicability-summary.affected{background:#fff4f3;border-color:#f0cbc7;border-left-color:#d84c43}.applicability-summary.affected strong{color:#bf3f37}
+.applicability-summary.unknown{background:#fff9ed;border-color:#f0dfba;border-left-color:#d69b27}.applicability-summary.unknown strong{color:#946611}
+.applicability-summary.not-affected{background:#effaf4;border-color:#cde8d8;border-left-color:#329768}.applicability-summary.not-affected strong{color:#267a54}
+.applicability-summary.no-finding{background:#f7f9fc}
