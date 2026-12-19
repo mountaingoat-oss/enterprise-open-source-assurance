@@ -74,6 +74,13 @@ with database() as conn:
         conn.execute(text("INSERT INTO register_state(id,document) VALUES(1,:document)"),{"document":json.dumps(new_register("Apache NiFi"))})
     conn.execute(text("""CREATE TABLE IF NOT EXISTS graph_snapshots (assessment_id VARCHAR(120) PRIMARY KEY, source_commit VARCHAR(64) NOT NULL, product VARCHAR(200) NOT NULL, schema_version VARCHAR(100) NOT NULL, graph_document TEXT NOT NULL, node_count INTEGER NOT NULL, edge_count INTEGER NOT NULL, module_count INTEGER NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)"""))
     conn.execute(text("""CREATE TABLE IF NOT EXISTS graph_upload_chunks (assessment_id VARCHAR(120) NOT NULL, chunk_index INTEGER NOT NULL, total_chunks INTEGER NOT NULL, metadata TEXT NOT NULL, modules TEXT NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (assessment_id, chunk_index))"""))
+    conn.execute(text("""CREATE TABLE IF NOT EXISTS graph_module_snapshots (
+        assessment_id VARCHAR(120) NOT NULL, module_selector VARCHAR(500) NOT NULL,
+        module_order INTEGER NOT NULL, module JSONB NOT NULL,
+        node_count INTEGER NOT NULL, edge_count INTEGER NOT NULL,
+        PRIMARY KEY (assessment_id, module_selector)
+    )"""))
+    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_graph_module_order ON graph_module_snapshots(assessment_id, module_order)"))
 
 def current_user(request:Request):
     if AUTH_DISABLED: return "local-development"
@@ -127,12 +134,79 @@ def counts(items,field):
         key=str(item.get(field) or "unknown"); out[key]=out.get(key,0)+1
     return out
 
+def _latest_observation(item):
+    history = item.get("observation_history") or []
+    return history[-1] if history else {}
+
+
+def _finding_summary(item):
+    return {
+        "finding_id": item.get("finding_id"), "advisory_id": item.get("advisory_id"),
+        "package_name": item.get("package_name"), "package_version": item.get("package_version"),
+        "disposition": item.get("disposition"), "remediation_status": item.get("remediation_status"),
+        "latest_observation_status": item.get("latest_observation_status"),
+        "latest_module_impact": item.get("latest_module_impact"),
+        "observation_history": [_latest_observation(item)],
+    }
+
+
+def _finding_sort_key(item):
+    severity = str(_latest_observation(item).get("severity") or "").lower()
+    return ({"critical": 0, "high": 1, "moderate": 2, "low": 3}.get(severity, 4),
+            item.get("package_name") or "", item.get("finding_id") or "")
+
+
 @app.get("/api/dashboard")
-def dashboard(user:str=Depends(current_user)):
-    with database() as conn: state=read_state(conn)
-    fs=list(state["findings"].values())
-    fs.sort(key=lambda f:({"critical":0,"high":1,"moderate":2,"low":3}.get(str((f.get("observation_history") or [{}])[-1].get("severity") or "").lower(),4),f.get("package_name") or "",f["finding_id"]))
-    return {"product":state.get("product","unknown"),"updated_at":state["updated_at"],"assessment_history":state["assessment_history"],"total":len(fs),"dispositions":counts(fs,"disposition"),"remediation":counts(fs,"remediation_status"),"latest_observation":counts(fs,"latest_observation_status"),"findings":fs}
+def dashboard(user: str = Depends(current_user)):
+    with database() as conn:
+        state = read_state(conn)
+    findings = list(state["findings"].values())
+    impacts = [item.get("latest_module_impact") for item in findings if item.get("latest_module_impact")]
+    unresolved = {"unresolved_package_version", "ambiguous_sbom_version", "unmatchable_package_identity"}
+    priority = sorted(findings, key=_finding_sort_key)[:8]
+    return {
+        "product": state.get("product", "unknown"), "updated_at": state.get("updated_at"),
+        "assessment_history": state.get("assessment_history", []), "total": len(findings),
+        "dispositions": counts(findings, "disposition"),
+        "remediation": counts(findings, "remediation_status"),
+        "latest_observation": counts(findings, "latest_observation_status"),
+        "critical_high": sum(str(_latest_observation(item).get("severity") or "").upper()
+                             in {"CRITICAL", "HIGH"} for item in findings),
+        "mapped_count": sum(item.get("status") == "resolved_dependency_match" for item in impacts),
+        "unresolved_count": sum(item.get("status") in unresolved for item in impacts),
+        "priority_findings": [_finding_summary(item) for item in priority],
+    }
+
+
+@app.get("/api/findings")
+def list_findings(q: str = "", disposition: str = "", severity: str = "",
+                  impact: str = "", offset: int = 0, limit: int = 100,
+                  user: str = Depends(current_user)):
+    if offset < 0 or limit < 1 or limit > 200:
+        raise HTTPException(400, "Use offset >= 0 and limit between 1 and 200")
+    with database() as conn:
+        state = read_state(conn)
+    query = q.strip().lower()
+    selected = []
+    for item in state["findings"].values():
+        observation = _latest_observation(item)
+        if disposition and item.get("disposition") != disposition:
+            continue
+        if severity and str(observation.get("severity") or "").upper() != severity.upper():
+            continue
+        if impact and (item.get("latest_module_impact") or {}).get("status") != impact:
+            continue
+        if query:
+            haystack = " ".join(str(item.get(key) or "") for key in
+                                ("finding_id", "advisory_id", "package_name", "package_version")).lower()
+            if query not in haystack:
+                continue
+        selected.append(item)
+    selected.sort(key=_finding_sort_key)
+    total = len(selected)
+    page = selected[offset:offset + limit]
+    return {"total": total, "offset": offset, "limit": limit,
+            "findings": [_finding_summary(item) for item in page]}
 
 @app.get("/api/findings/{finding_id}")
 def finding_detail(finding_id:str,user:str=Depends(current_user)):
@@ -198,18 +272,23 @@ async def ingest_from_github(request:Request):
     scheme, _, credential=supplied.partition(" ")
     if scheme.lower() != "bearer" or not credential or not hmac.compare_digest(credential.encode("utf-8"),EOSA_INGEST_TOKEN.encode("utf-8")):
         raise HTTPException(401,"Invalid ingestion credentials")
-    content_length=request.headers.get("content-length")
+    content_length = request.headers.get("content-length")
     if content_length:
         try:
-            if int(content_length)>25*1024*1024: raise HTTPException(413,"Assessment payload exceeds 25 MiB")
-        except ValueError: raise HTTPException(400,"Invalid Content-Length")
-    chunks=[]; total=0
-    async for chunk in request.stream():
-        total+=len(chunk)
-        if total>25*1024*1024: raise HTTPException(413,"Assessment payload exceeds 25 MiB")
-        chunks.append(chunk)
-    try: envelope=json.loads(b"".join(chunks).decode("utf-8"))
-    except (UnicodeDecodeError,json.JSONDecodeError) as exc: raise HTTPException(400,"Request body must be valid UTF-8 JSON") from exc
+            if int(content_length) > 25 * 1024 * 1024:
+                raise HTTPException(413, "Assessment payload exceeds 25 MiB")
+        except ValueError:
+            raise HTTPException(400, "Invalid Content-Length")
+    raw_body = await request.body()
+    if len(raw_body) > 25 * 1024 * 1024:
+        raise HTTPException(413, "Assessment payload exceeds 25 MiB")
+    fingerprint = hashlib.sha256(raw_body).hexdigest()
+    try:
+        envelope = json.loads(raw_body)
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise HTTPException(400, "Request body must be valid UTF-8 JSON") from exc
+    request._body = b""
+    del raw_body
     if not isinstance(envelope,dict): raise HTTPException(400,"Expected a JSON object")
     assessment_id=str(envelope.get("assessment_id") or "").strip()
     source_commit=str(envelope.get("source_commit") or "").strip()
@@ -228,15 +307,22 @@ async def ingest_from_github(request:Request):
             raise HTTPException(400,"impact_document finding collections must be arrays")
         if sum(len(impact_document.get(key, [])) for key in ("impacted_findings","unmatched_findings","out_of_scope_findings"))>100000:
             raise HTTPException(400,"impact_document exceeds 100000 records")
-    canonical=json.dumps({"assessment_id":assessment_id,"source_commit":source_commit,"product":product,"findings_document":findings_document,"impact_document":impact_document},sort_keys=True,separators=(",",":"),ensure_ascii=False).encode("utf-8")
-    fingerprint=hashlib.sha256(canonical).hexdigest()
     with database() as conn:
         state=read_state(conn,lock=True)
         existing=next((item for item in state["assessment_history"] if item["assessment_id"]==assessment_id),None)
         if existing:
-            if existing.get("payload_sha256")==fingerprint:
-                return {"assessment_id":assessment_id,"findings_ingested":existing["findings_observed"],"duplicate":True,"status":"already_ingested"}
-            raise HTTPException(409,"Assessment ID already exists with a different payload")
+            if existing.get("payload_sha256") == fingerprint:
+                return {"assessment_id": assessment_id, "findings_ingested": existing["findings_observed"],
+                        "duplicate": True, "status": "already_ingested"}
+            legacy_payload = json.dumps({
+                "assessment_id": assessment_id, "source_commit": source_commit,
+                "product": product, "findings_document": findings_document,
+                "impact_document": impact_document,
+            }, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+            if existing.get("payload_sha256") == hashlib.sha256(legacy_payload).hexdigest():
+                return {"assessment_id": assessment_id, "findings_ingested": existing["findings_observed"],
+                        "duplicate": True, "status": "already_ingested"}
+            raise HTTPException(409, "Assessment ID already exists with a different payload")
         try:
             ingest_observations(state,findings_document,assessment_id,source_commit)
             impact_stats=attach_module_impact(state,impact_document,assessment_id,source_commit) if impact_document is not None else {"impact_records_attached":0,"impact_records_unmatched":0}
@@ -469,16 +555,15 @@ async def finalize_graph_upload(request: Request):
                 discovered == selected == resolved == module_count):
             raise HTTPException(422, "Graph module coverage is inconsistent")
 
-        prior = conn.execute(text("""SELECT source_commit,graph_document
-            FROM graph_snapshots WHERE assessment_id=:id"""),
-            {"id": assessment_id}).fetchone()
+        prior = conn.execute(text("SELECT 1 FROM graph_snapshots WHERE assessment_id=:id"),
+                             {"id": assessment_id}).fetchone()
 
         if IS_POSTGRES:
             # PostgreSQL performs the large JSON aggregation. Only the final
             # database row is materialized by the application, avoiding Python
             # copies of the complete graph (which can exceed Render's RAM limit).
             if prior:
-                raise HTTPException(409, "Assessment graph already exists with different content")
+                raise HTTPException(409, "Assessment graph already exists")
             conn.execute(text("""INSERT INTO graph_snapshots
                 (assessment_id,source_commit,product,schema_version,graph_document,node_count,edge_count,module_count)
                 SELECT CAST(:insert_assessment_id AS VARCHAR(120)),:commit,:product,:schema,
@@ -536,12 +621,7 @@ async def finalize_graph_upload(request: Request):
                      "module_results": modules}
             assembled = json.dumps(graph, separators=(",", ":"), ensure_ascii=False)
             if prior:
-                if prior[0] == metadata.get("source_commit") and prior[1] == assembled:
-                    conn.execute(text("DELETE FROM graph_upload_chunks WHERE assessment_id=:id"),
-                                 {"id": assessment_id})
-                    return {"assessment_id": assessment_id, "duplicate": True, "modules": module_count,
-                            "nodes": node_count, "edges": edge_count, "status": "persisted"}
-                raise HTTPException(409, "Assessment graph already exists with different content")
+                raise HTTPException(409, "Assessment graph already exists")
             conn.execute(text("""INSERT INTO graph_snapshots
                 (assessment_id,source_commit,product,schema_version,graph_document,node_count,edge_count,module_count)
                 VALUES (:id,:commit,:product,:schema,:document,:nodes,:edges,:modules)"""),
@@ -554,6 +634,33 @@ async def finalize_graph_upload(request: Request):
                      {"id": assessment_id})
     return {"assessment_id": assessment_id, "duplicate": False, "modules": module_count,
             "nodes": node_count, "edges": edge_count, "status": "persisted"}
+
+
+
+def ensure_graph_module_index(conn, assessment_id: str):
+    """Materialize module JSON once; explorer requests no longer rescan the full graph."""
+    if not IS_POSTGRES:
+        return
+    indexed = conn.execute(text(
+        "SELECT 1 FROM graph_module_snapshots WHERE assessment_id=:id LIMIT 1"
+    ), {"id": assessment_id}).fetchone()
+    if indexed:
+        return
+    conn.execute(text("""
+        INSERT INTO graph_module_snapshots
+            (assessment_id, module_selector, module_order, module, node_count, edge_count)
+        SELECT g.assessment_id, COALESCE(elem->>'module_selector', elem->>'module'),
+               modules.ordinal, elem,
+               jsonb_array_length(COALESCE(elem->'nodes', '[]'::jsonb)),
+               jsonb_array_length(COALESCE(elem->'edges', '[]'::jsonb))
+        FROM graph_snapshots g
+        CROSS JOIN LATERAL jsonb_array_elements(
+            g.graph_document::jsonb->'module_results'
+        ) WITH ORDINALITY AS modules(elem, ordinal)
+        WHERE g.assessment_id=:id
+          AND COALESCE(elem->>'module_selector', elem->>'module') IS NOT NULL
+        ON CONFLICT (assessment_id, module_selector) DO NOTHING
+    """), {"id": assessment_id})
 
 
 @app.get("/api/graphs")
@@ -585,65 +692,93 @@ def graph_modules(assessment_id: str, q: str = "", offset: int = 0, limit: int =
                                   {"id": assessment_id}).fetchone()
             if not exists:
                 raise HTTPException(404, "Dependency graph not found for assessment")
-            filter_sql = " AND lower(COALESCE(elem->>'module_selector', elem->>'module', '')) LIKE :query" if query else ""
+            ensure_graph_module_index(conn, assessment_id)
+            filter_sql = " AND lower(module_selector) LIKE :query" if query else ""
             params = {"id": assessment_id, "offset": offset, "limit": limit}
             if query:
                 params["query"] = f"%{query}%"
-            total = conn.execute(text(f"""
-                SELECT COUNT(*) FROM graph_snapshots g
-                CROSS JOIN LATERAL jsonb_array_elements(g.graph_document::jsonb->'module_results') elem
-                WHERE g.assessment_id=:id {filter_sql}
-            """), params).scalar_one()
-            rows = conn.execute(text(f"""
-                SELECT elem->>'module' AS module, elem->>'module_selector' AS module_selector,
-                       jsonb_array_length(COALESCE(elem->'nodes','[]'::jsonb)) AS node_count,
-                       jsonb_array_length(COALESCE(elem->'edges','[]'::jsonb)) AS edge_count
-                FROM graph_snapshots g
-                CROSS JOIN LATERAL jsonb_array_elements(g.graph_document::jsonb->'module_results')
-                     WITH ORDINALITY AS modules(elem, ordinal)
-                WHERE g.assessment_id=:id {filter_sql}
-                ORDER BY modules.ordinal OFFSET :offset LIMIT :limit
-            """), params).mappings().all()
+            total = conn.execute(text(
+                "SELECT COUNT(*) FROM graph_module_snapshots WHERE assessment_id=:id" + filter_sql
+            ), params).scalar_one()
+            rows = conn.execute(text("""
+                SELECT module->>'module' AS module, module_selector, node_count, edge_count
+                FROM graph_module_snapshots WHERE assessment_id=:id
+            """ + filter_sql + " ORDER BY module_order OFFSET :offset LIMIT :limit"),
+                params).mappings().all()
             modules = [dict(row) for row in rows]
         else:
             graph = _load_graph(conn, assessment_id)
-            selected = [m for m in graph["module_results"] if not query or query in str(m.get("module_selector") or m.get("module") or "").lower()]
+            selected = [module for module in graph["module_results"]
+                        if not query or query in str(module.get("module_selector") or module.get("module") or "").lower()]
             total = len(selected)
             modules = [{"module": m.get("module"), "module_selector": m.get("module_selector"),
                         "node_count": len(m.get("nodes", [])), "edge_count": len(m.get("edges", []))}
-                       for m in selected[offset:offset+limit]]
-    return {"assessment_id": assessment_id, "total": total, "offset": offset, "limit": limit,
-            "modules": modules}
+                       for m in selected[offset:offset + limit]]
+    return {"assessment_id": assessment_id, "total": total, "offset": offset,
+            "limit": limit, "modules": modules}
 
 
 @app.get("/api/graphs/{assessment_id}/modules/detail")
-def graph_module_detail(assessment_id: str, selector: str, user: str = Depends(current_user)):
+def graph_module_detail(assessment_id: str, selector: str,
+                        user: str = Depends(current_user)):
     with database() as conn:
         if IS_POSTGRES:
+            exists = conn.execute(text("SELECT 1 FROM graph_snapshots WHERE assessment_id=:id"),
+                                  {"id": assessment_id}).fetchone()
+            if not exists:
+                raise HTTPException(404, "Dependency graph not found for assessment")
+            ensure_graph_module_index(conn, assessment_id)
             row = conn.execute(text("""
-                SELECT g.source_commit, elem AS module
-                FROM graph_snapshots g
-                CROSS JOIN LATERAL jsonb_array_elements(g.graph_document::jsonb->'module_results') elem
-                WHERE g.assessment_id=:id
-                  AND (elem->>'module_selector'=:selector OR elem->>'module'=:selector)
-                LIMIT 1
-            """), {"id": assessment_id, "selector": selector}).mappings().first()
+                SELECT g.source_commit, m.module FROM graph_module_snapshots m
+                JOIN graph_snapshots g USING (assessment_id)
+                WHERE m.assessment_id=:id AND m.module_selector=:selector
+            """), {"id": assessment_id, "selector": selector}).first()
             if row is None:
-                exists = conn.execute(text("SELECT 1 FROM graph_snapshots WHERE assessment_id=:id"),
-                                      {"id": assessment_id}).fetchone()
-                if not exists:
-                    raise HTTPException(404, "Dependency graph not found for assessment")
                 raise HTTPException(404, "Module not found in this graph snapshot")
-            module = row["module"]
+            module = row[1]
             if isinstance(module, str):
                 module = json.loads(module)
-            return {"assessment_id": assessment_id, "source_commit": row["source_commit"], "module": module}
+            return {"assessment_id": assessment_id, "source_commit": row[0], "module": module}
         graph = _load_graph(conn, assessment_id)
     for module in graph["module_results"]:
         if selector in {module.get("module_selector"), module.get("module")}:
-            return {"assessment_id": assessment_id, "source_commit": graph.get("source_commit"),
-                    "module": module}
+            return {"assessment_id": assessment_id, "source_commit": graph.get("source_commit"), "module": module}
     raise HTTPException(404, "Module not found in this graph snapshot")
+
+
+@app.get("/api/graphs/{assessment_id}/risk-index")
+def graph_risk_index(assessment_id: str, user: str = Depends(current_user)):
+    with database() as conn:
+        exists = conn.execute(text("SELECT 1 FROM graph_snapshots WHERE assessment_id=:id"),
+                              {"id": assessment_id}).fetchone()
+        if not exists:
+            raise HTTPException(404, "Dependency graph not found for assessment")
+        state = read_state(conn)
+    index = {}
+    for finding in state["findings"].values():
+        impacts = finding.get("module_impact_history") or []
+        if not impacts and finding.get("latest_module_impact"):
+            impacts = [finding["latest_module_impact"]]
+        observation = next(
+            (item for item in reversed(finding.get("observation_history") or [])
+             if item.get("assessment_id") == assessment_id),
+            _latest_observation(finding),
+        )
+        compact = {
+            "finding_id": finding.get("finding_id"), "advisory_id": finding.get("advisory_id"),
+            "package_name": finding.get("package_name"), "package_version": finding.get("package_version"),
+            "disposition": finding.get("disposition"), "remediation_status": finding.get("remediation_status"),
+            "fixed_versions": observation.get("fixed_versions", []),
+        }
+        for impact in impacts:
+            if impact.get("assessment_id") != assessment_id:
+                continue
+            for match in impact.get("module_matches") or []:
+                selector, coordinate = match.get("module_selector"), match.get("dependency_coordinate")
+                if selector and coordinate:
+                    key = json.dumps([selector, coordinate], separators=(",", ":"))
+                    index.setdefault(key, []).append({"finding": compact, "impact": impact, "observation": observation})
+    return {"assessment_id": assessment_id, "matches": index}
 
 
 @app.get("/api/graphs/{assessment_id}/paths")
@@ -653,19 +788,16 @@ def graph_paths(assessment_id: str, selector: str, source: str, target: str,
         raise HTTPException(400, "limit must be between 1 and 20")
     with database() as conn:
         if IS_POSTGRES:
+            exists = conn.execute(text("SELECT 1 FROM graph_snapshots WHERE assessment_id=:id"),
+                                  {"id": assessment_id}).fetchone()
+            if not exists:
+                raise HTTPException(404, "Dependency graph not found for assessment")
+            ensure_graph_module_index(conn, assessment_id)
             row = conn.execute(text("""
-                SELECT elem AS module
-                FROM graph_snapshots g
-                CROSS JOIN LATERAL jsonb_array_elements(g.graph_document::jsonb->'module_results') elem
-                WHERE g.assessment_id=:id
-                  AND (elem->>'module_selector'=:selector OR elem->>'module'=:selector)
-                LIMIT 1
+                SELECT module FROM graph_module_snapshots
+                WHERE assessment_id=:id AND module_selector=:selector
             """), {"id": assessment_id, "selector": selector}).first()
             if row is None:
-                exists = conn.execute(text("SELECT 1 FROM graph_snapshots WHERE assessment_id=:id"),
-                                      {"id": assessment_id}).fetchone()
-                if not exists:
-                    raise HTTPException(404, "Dependency graph not found for assessment")
                 raise HTTPException(404, "Module not found")
             module = row[0]
             if isinstance(module, str):
