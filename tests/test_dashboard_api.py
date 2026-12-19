@@ -70,7 +70,9 @@ class DashboardApiTests(unittest.TestCase):
         self.assertFalse(first.json()["duplicate"])
         self.assertEqual(first.json()["impact_records_attached"], 1)
         dashboard = self.client.get("/api/dashboard").json()
-        machine = next(x for x in dashboard["findings"] if x["advisory_id"] == "GHSA-MACHINE-0001")
+        self.assertNotIn("findings", dashboard)
+        page = self.client.get("/api/findings?limit=10").json()
+        machine = next(x for x in page["findings"] if x["advisory_id"] == "GHSA-MACHINE-0001")
         self.assertEqual(machine["latest_module_impact"]["status"], "resolved_dependency_match")
         self.assertEqual(machine["latest_module_impact"]["module_matches"][0]["module"], "org.example:nifi-module:1.0")
         retry = self.client.post(url, json=envelope, headers=headers)
@@ -134,7 +136,10 @@ class DashboardApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         dashboard = self.client.get("/api/dashboard").json()
         self.assertEqual(dashboard["total"], 1)
-        finding_id = dashboard["findings"][0]["finding_id"]
+        self.assertNotIn("findings", dashboard)
+        page = self.client.get("/api/findings?limit=1").json()
+        self.assertEqual(page["total"], 1)
+        finding_id = page["findings"][0]["finding_id"]
 
         decision = self.client.post(f"/api/findings/{finding_id}/decision", json={
             "disposition": "applicable", "rationale": "Confirmed for test",
@@ -183,6 +188,9 @@ class DashboardApiTests(unittest.TestCase):
         self.assertEqual(page.json()["total"], 2)
         self.assertEqual(len(page.json()["modules"]), 1)
         self.assertEqual(page.json()["modules"][0]["module_selector"], "one")
+        risk = self.client.get("/api/graphs/graph-test-1/risk-index")
+        self.assertEqual(risk.status_code, 200, risk.text)
+        self.assertEqual(risk.json()["matches"], {})
         detail = self.client.get("/api/graphs/graph-test-1/modules/detail?selector=one")
         self.assertEqual(detail.status_code, 200, detail.text)
         self.assertEqual(detail.json()["module"]["nodes"][0]["coordinate"], "org.example:one:1.0")
