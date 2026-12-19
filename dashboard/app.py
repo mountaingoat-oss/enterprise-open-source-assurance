@@ -772,7 +772,7 @@ async def finalize_graph_upload(request: Request):
                 with database() as chunk_conn:
                     chunk_conn.execute(text("""INSERT INTO graph_module_snapshots
                         (assessment_id,module_selector,module_order,module,node_count,edge_count)
-                        SELECT :id,
+                        SELECT CAST(:assessment_id_insert AS varchar(120)),
                                COALESCE(item->>'module_selector', item->>'module'),
                                :module_offset + modules.ordinal,
                                item,
@@ -782,9 +782,12 @@ async def finalize_graph_upload(request: Request):
                         CROSS JOIN LATERAL jsonb_array_elements(
                             COALESCE(CAST(staged.modules AS jsonb)->'module_results','[]'::jsonb)
                         ) WITH ORDINALITY AS modules(item, ordinal)
-                        WHERE staged.assessment_id=:id AND staged.chunk_index=:idx
+                        WHERE staged.assessment_id=CAST(:assessment_id_filter AS varchar(120))
+                          AND staged.chunk_index=:idx
                         ON CONFLICT (assessment_id,module_selector) DO NOTHING"""),
-                        {"id": assessment_id, "idx": index, "module_offset": module_offset})
+                        {"assessment_id_insert": assessment_id,
+                         "assessment_id_filter": assessment_id,
+                         "idx": index, "module_offset": module_offset})
                 module_offset += chunk_module_counts[index]
 
             with database() as verify_conn:
