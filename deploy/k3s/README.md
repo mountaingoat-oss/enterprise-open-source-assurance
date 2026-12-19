@@ -1,45 +1,41 @@
 # EOSA PostgreSQL on K3s
 
-This directory deploys the sole EOSA PostgreSQL database as a single-replica
-StatefulSet. The Service is deliberately ClusterIP-only: never expose port 5432
-publicly.
+EOSA will reuse the PostgreSQL instance that is already running in K3s.
+Do not create a second PostgreSQL StatefulSet or PVC.
 
-## Prerequisites
+## Existing database service
 
-- A healthy K3s node with sufficient free persistent disk space.
-- The `local-path` StorageClass.
-- Confirm disk capacity and the local-path backing directory before applying the PVC.
-- A backup plan for the node's EBS volume. Local-path storage is node-local and
-  is not resilient to node or disk loss.
+The confirmed cluster resources are:
 
-## Create database credentials
+- Namespace: `eosa-postgres`
+- StatefulSet/pod: `eosa-postgres` / `eosa-postgres-0`
+- Service: `eosa-postgres` (ClusterIP, port 5432)
+- PVC: `eosa-postgres-data` (10Gi, Bound, local-path)
 
-Create a strong, unique password locally. Do not commit the Secret or paste its
-value into chat. Prefer a protected temporary file or a secret manager; shell
-history can retain literal command arguments.
+The in-cluster service DNS is:
 
-```bash
-sudo kubectl create namespace eosa
-sudo kubectl create secret generic eosa-postgres-secret -n eosa \
-  --from-literal=username=eosa_app \
-  --from-literal=password='<GENERATE-AND-INSERT-LOCALLY>'
-```
+`eosa-postgres.eosa-postgres.svc.cluster.local:5432`
 
-## Deploy and validate PostgreSQL
+The database name, application username and Secret reference must be read
+from the existing StatefulSet configuration. Do not assume defaults or
+recreate/rotate the existing credentials as part of this work.
+
+## Inspect before connecting
+
+Run these commands on the K3s node. They show configuration names/references,
+not secret values:
 
 ```bash
-sudo kubectl apply -f deploy/k3s/postgres.yaml
-sudo kubectl rollout status statefulset/eosa-postgres -n eosa --timeout=180s
-sudo kubectl get pods,pvc,svc -n eosa
-sudo kubectl exec -n eosa eosa-postgres-0 -- sh -c \
-  'pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+sudo kubectl get statefulset eosa-postgres -n eosa-postgres -o yaml
+sudo kubectl get secrets -n eosa-postgres
+sudo kubectl get pvc eosa-postgres-data -n eosa-postgres
 ```
 
-The in-cluster database host is
-`eosa-postgres.eosa.svc.cluster.local:5432`, database `eosa`.
-The Service is not reachable directly from GitHub-hosted runners. Do not
-change it to NodePort or LoadBalancer and do not open EC2 port 5432 to the
-internet.
+Do not print or share Secret data. Configure the EOSA API with the existing
+database name/user and securely inject the password through a Kubernetes
+Secret. If the existing PostgreSQL user does not have the privileges required
+by EOSA schema initialization, create a separate least-privilege application
+role locally; do not use the PostgreSQL superuser for the dashboard.
 
 ## Populate EOSA data by running an assessment
 
@@ -47,26 +43,26 @@ K3s PostgreSQL is the sole EOSA database. Bootstrap it with a fresh unified
 assessment; do not import or restore a database from another provider.
 
 1. Deploy the EOSA dashboard/API into K3s and configure its database URL to the
-   internal PostgreSQL Service.
+   existing internal PostgreSQL Service.
 2. Expose only the authenticated dashboard/ingestion API through HTTPS. GitHub
    Actions must not be given direct PostgreSQL access.
-3. Configure the unified NiFi assessment workflow to send its graph and
-   assessment payloads to that K3s API endpoint, using a dedicated ingestion
-   token stored as a GitHub Actions secret.
+3. Configure the unified NiFi assessment workflow to send graph and assessment
+   payloads to that K3s API endpoint, using a dedicated ingestion token stored
+   as a GitHub Actions secret.
 4. Run the full unified assessment from the NiFi repository. It must include
    dependency graph generation, SBOM/vulnerability assessment, and the finding
    and module-impact payloads supported by the workflow.
-5. Verify the assessment ID, source commit, 720 modules, graph nodes/edges,
-   findings and module mappings in the K3s database and dashboard.
+5. Verify the assessment ID, source commit, module inventory, graph nodes/edges,
+   findings and module mappings in PostgreSQL and the dashboard.
 
-Do not point the workflow at the K3s PostgreSQL service itself. The workflow
-must POST to the EOSA ingestion API; the API owns schema creation, validation,
-idempotency and database writes.
+Do not point the workflow at PostgreSQL itself. The workflow must POST to the
+EOSA ingestion API; the API owns schema creation, validation, idempotency and
+database writes.
 
 ## Storage and backup
 
-The current local-path provisioner stores PVC data on the node's local
-filesystem. It survives pod replacement but is not a replicated database or
-independent backup. Do not delete the PVC or PV. Set the PV reclaim policy to
-`Retain` after provisioning and establish off-node backups. This is essential
-because K3s PostgreSQL is the only EOSA database.
+The existing database PVC is 10Gi on the `local-path` StorageClass. Its
+capacity and actual free space must be checked before loading the full NiFi
+assessment. Local-path storage is node-local, not replicated, and not an
+independent backup. Do not delete or recreate the existing PVC or PV. Set its
+PV reclaim policy to `Retain` and establish off-node backups.
