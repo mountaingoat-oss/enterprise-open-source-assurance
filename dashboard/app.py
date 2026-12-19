@@ -82,15 +82,16 @@ def write_state(conn,state):
         conn.execute(text("""
             INSERT INTO finding_records
                 (finding_id, document, severity, disposition, remediation_status,
-                 impact_status, latest_observation_status, package_name, advisory_id)
+                 impact_status, latest_observation_status, package_name, advisory_id, package_version)
             SELECT item.key, item.value,
-                   upper(COALESCE(item.value->'observation_history'->-1->>'severity', '')),
+                   upper(COALESCE(item.value->'observation_history' -> -1 ->>'severity', '')),
                    COALESCE(item.value->>'disposition', ''),
                    COALESCE(item.value->>'remediation_status', ''),
                    COALESCE(item.value->'latest_module_impact'->>'status', ''),
                    COALESCE(item.value->>'latest_observation_status', ''),
                    COALESCE(item.value->>'package_name', ''),
-                   COALESCE(item.value->>'advisory_id', '')
+                   COALESCE(item.value->>'advisory_id', ''),
+                   COALESCE(item.value->>'package_version', '')
             FROM register_state state
             CROSS JOIN LATERAL jsonb_each(CAST(state.document AS jsonb)->'findings') AS item
             WHERE state.id=1
@@ -118,7 +119,7 @@ with database() as conn:
         severity VARCHAR(20) NOT NULL DEFAULT '', disposition VARCHAR(40) NOT NULL DEFAULT '',
         remediation_status VARCHAR(40) NOT NULL DEFAULT '', impact_status VARCHAR(80) NOT NULL DEFAULT '',
         latest_observation_status VARCHAR(80) NOT NULL DEFAULT '',
-        package_name TEXT NOT NULL DEFAULT '', advisory_id TEXT NOT NULL DEFAULT ''
+        package_name TEXT NOT NULL DEFAULT '', advisory_id TEXT NOT NULL DEFAULT '', package_version TEXT NOT NULL DEFAULT ''
     )"""))
     conn.execute(text("CREATE INDEX IF NOT EXISTS ix_finding_records_severity ON finding_records(severity)"))
     conn.execute(text("CREATE INDEX IF NOT EXISTS ix_finding_records_disposition ON finding_records(disposition)"))
@@ -135,15 +136,16 @@ with database() as conn:
             conn.execute(text("""
                 INSERT INTO finding_records
                     (finding_id,document,severity,disposition,remediation_status,impact_status,
-                     latest_observation_status,package_name,advisory_id)
+                     latest_observation_status,package_name,advisory_id,package_version)
                 SELECT item.key,item.value,
-                       upper(COALESCE(item.value->'observation_history'->-1->>'severity','')),
+                       upper(COALESCE(item.value->'observation_history' -> -1 ->>'severity','')),
                        COALESCE(item.value->>'disposition',''),
                        COALESCE(item.value->>'remediation_status',''),
                        COALESCE(item.value->'latest_module_impact'->>'status',''),
                        COALESCE(item.value->>'latest_observation_status',''),
                        COALESCE(item.value->>'package_name',''),
-                       COALESCE(item.value->>'advisory_id','')
+                       COALESCE(item.value->>'advisory_id',''),
+                       COALESCE(item.value->>'package_version','')
                 FROM register_state state
                 CROSS JOIN LATERAL jsonb_each(CAST(state.document AS jsonb)->'findings') AS item
                 WHERE state.id=1
@@ -309,7 +311,7 @@ def list_findings(q: str = "", disposition: str = "", severity: str = "",
         if impact:
             clauses.append("impact_status=:impact"); params["impact"] = impact
         if q.strip():
-            clauses.append("(lower(finding_id || ' ' || advisory_id || ' ' || package_name) LIKE :query)")
+            clauses.append("(lower(finding_id || ' ' || advisory_id || ' ' || package_name || ' ' || package_version) LIKE :query)")
             params["query"] = "%" + q.strip().lower() + "%"
         where = " WHERE " + " AND ".join(clauses) if clauses else ""
         with database() as conn:
@@ -1016,7 +1018,7 @@ def remediation_workspace(status: str = "", severity: str = "", q: str = "",
         if severity:
             clauses.append("severity=:severity"); params["severity"] = severity.upper()
         if q.strip():
-            clauses.append("(lower(finding_id || ' ' || advisory_id || ' ' || package_name) LIKE :query)")
+            clauses.append("(lower(finding_id || ' ' || advisory_id || ' ' || package_name || ' ' || package_version) LIKE :query)")
             params["query"] = "%" + q.strip().lower() + "%"
         where = " WHERE " + " AND ".join(clauses) if clauses else ""
         with database() as conn:
