@@ -74,7 +74,10 @@ class DashboardApiTests(unittest.TestCase):
         page = self.client.get("/api/findings?limit=10").json()
         machine = next(x for x in page["findings"] if x["advisory_id"] == "GHSA-MACHINE-0001")
         self.assertEqual(machine["latest_module_impact"]["status"], "resolved_dependency_match")
-        self.assertEqual(machine["latest_module_impact"]["module_matches"][0]["module"], "org.example:nifi-module:1.0")
+        self.assertNotIn("module_matches", machine["latest_module_impact"])
+        detail = self.client.get(f"/api/findings/{machine['finding_id']}").json()
+        self.assertEqual(detail["latest_module_impact"]["module_matches"][0]["module"],
+                         "org.example:nifi-module:1.0")
         retry = self.client.post(url, json=envelope, headers=headers)
         self.assertEqual(retry.status_code, 200, retry.text)
         self.assertTrue(retry.json()["duplicate"])
