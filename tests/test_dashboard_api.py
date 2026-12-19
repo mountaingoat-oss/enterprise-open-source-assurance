@@ -23,7 +23,9 @@ class DashboardApiTests(unittest.TestCase):
         dashboard_module.EOSA_INGEST_TOKEN = ""
 
     def test_health_and_local_identity(self):
-        self.assertEqual(self.client.get("/api/health").status_code, 200)
+        health = self.client.get("/api/health")
+        self.assertEqual(health.status_code, 200)
+        self.assertIn("app;dur=", health.headers["server-timing"])
         self.assertEqual(self.client.get("/api/me").json()["email"], "local-development")
 
     def test_private_mode_rejects_anonymous_api_requests(self):
@@ -70,9 +72,14 @@ class DashboardApiTests(unittest.TestCase):
         self.assertFalse(first.json()["duplicate"])
         self.assertEqual(first.json()["impact_records_attached"], 1)
         dashboard = self.client.get("/api/dashboard").json()
-        machine = next(x for x in dashboard["findings"] if x["advisory_id"] == "GHSA-MACHINE-0001")
+        self.assertNotIn("findings", dashboard)
+        page = self.client.get("/api/findings?limit=10").json()
+        machine = next(x for x in page["findings"] if x["advisory_id"] == "GHSA-MACHINE-0001")
         self.assertEqual(machine["latest_module_impact"]["status"], "resolved_dependency_match")
-        self.assertEqual(machine["latest_module_impact"]["module_matches"][0]["module"], "org.example:nifi-module:1.0")
+        self.assertNotIn("module_matches", machine["latest_module_impact"])
+        detail = self.client.get(f"/api/findings/{machine['finding_id']}").json()
+        self.assertEqual(detail["latest_module_impact"]["module_matches"][0]["module"],
+                         "org.example:nifi-module:1.0")
         retry = self.client.post(url, json=envelope, headers=headers)
         self.assertEqual(retry.status_code, 200, retry.text)
         self.assertTrue(retry.json()["duplicate"])
@@ -134,7 +141,10 @@ class DashboardApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         dashboard = self.client.get("/api/dashboard").json()
         self.assertEqual(dashboard["total"], 1)
-        finding_id = dashboard["findings"][0]["finding_id"]
+        self.assertNotIn("findings", dashboard)
+        page = self.client.get("/api/findings?limit=1").json()
+        self.assertEqual(page["total"], 1)
+        finding_id = page["findings"][0]["finding_id"]
 
         decision = self.client.post(f"/api/findings/{finding_id}/decision", json={
             "disposition": "applicable", "rationale": "Confirmed for test",
@@ -149,6 +159,9 @@ class DashboardApiTests(unittest.TestCase):
         detail = self.client.get(f"/api/findings/{finding_id}").json()
         self.assertEqual(detail["disposition"], "applicable")
         self.assertEqual(detail["remediation_status"], "planned")
+        queue = self.client.get("/api/remediation?limit=1").json()
+        self.assertEqual(queue["total"], 1)
+        self.assertEqual(len(queue["findings"]), 1)
         self.assertEqual(len(detail["decision_history"]), 1)
         self.assertEqual(detail["decision_history"][0]["reviewer"], "local-development")
         self.assertEqual(len(detail["remediation_history"]), 1)
@@ -183,6 +196,9 @@ class DashboardApiTests(unittest.TestCase):
         self.assertEqual(page.json()["total"], 2)
         self.assertEqual(len(page.json()["modules"]), 1)
         self.assertEqual(page.json()["modules"][0]["module_selector"], "one")
+        risk = self.client.get("/api/graphs/graph-test-1/risk-index")
+        self.assertEqual(risk.status_code, 200, risk.text)
+        self.assertEqual(risk.json()["matches"], {})
         detail = self.client.get("/api/graphs/graph-test-1/modules/detail?selector=one")
         self.assertEqual(detail.status_code, 200, detail.text)
         self.assertEqual(detail.json()["module"]["nodes"][0]["coordinate"], "org.example:one:1.0")
