@@ -28,7 +28,7 @@ if not DATABASE_URL and os.environ.get("DB_HOST") and os.environ.get("DB_NAME") 
         host=os.environ["DB_HOST"],
         port=int(os.environ.get("DB_PORT", "5432")),
         database=os.environ["DB_NAME"],
-    )
+    ).render_as_string(hide_password=False)
 AUTH_DISABLED=os.environ.get("AUTH_DISABLED","false").lower()=="true"
 SESSION_SECRET=os.environ.get("SESSION_SECRET","")
 OIDC_CLIENT_ID=os.environ.get("OIDC_CLIENT_ID","")
