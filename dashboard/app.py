@@ -758,51 +758,55 @@ async def finalize_graph_upload(request: Request):
                              {"id": assessment_id}).fetchone()
 
         if IS_POSTGRES:
-            # PostgreSQL performs the large JSON aggregation. Only the final
-            # database row is materialized by the application, avoiding Python
-            # copies of the complete graph (which can exceed Render's RAM limit).
             if prior:
                 raise HTTPException(409, "Assessment graph already exists")
+
+            # Persist each staged chunk in its own transaction. A process or
+            # database restart can resume safely: the staged chunks remain and
+            # module rows are inserted idempotently by their primary key.
+            for index in range(total):
+                with database() as chunk_conn:
+                    chunk_conn.execute(text("""INSERT INTO graph_module_snapshots
+                        (assessment_id,module_selector,module_order,module,node_count,edge_count)
+                        SELECT :id,
+                               COALESCE(item->>'module_selector', item->>'module'),
+                               COALESCE((
+                                   SELECT SUM(jsonb_array_length(
+                                       COALESCE(CAST(previous.modules AS jsonb)->'module_results',
+                                                '[]'::jsonb)))
+                                   FROM graph_upload_chunks previous
+                                   WHERE previous.assessment_id=:id
+                                     AND previous.chunk_index < :idx
+                               ), 0) + modules.ordinal,
+                               item,
+                               jsonb_array_length(COALESCE(item->'nodes','[]'::jsonb)),
+                               jsonb_array_length(COALESCE(item->'edges','[]'::jsonb))
+                        FROM graph_upload_chunks staged
+                        CROSS JOIN LATERAL jsonb_array_elements(
+                            COALESCE(CAST(staged.modules AS jsonb)->'module_results','[]'::jsonb)
+                        ) WITH ORDINALITY AS modules(item, ordinal)
+                        WHERE staged.assessment_id=:id AND staged.chunk_index=:idx
+                        ON CONFLICT (assessment_id,module_selector) DO NOTHING"""),
+                        {"id": assessment_id, "idx": index})
+
+            with database() as verify_conn:
+                indexed_count = verify_conn.execute(text(
+                    "SELECT COUNT(*) FROM graph_module_snapshots WHERE assessment_id=:id"
+                ), {"id": assessment_id}).scalar_one()
+            if indexed_count != module_count:
+                raise HTTPException(500, f"Module persistence incomplete: stored {indexed_count} of {module_count}")
+
+            # PostgreSQL graph reads use graph_module_snapshots. Keep the
+            # snapshot document as compact metadata instead of materializing
+            # a second, monolithic copy of every node, edge and module.
+            compact_graph = {**metadata, "module_results": [], "nodes": [], "edges": []}
             conn.execute(text("""INSERT INTO graph_snapshots
                 (assessment_id,source_commit,product,schema_version,graph_document,node_count,edge_count,module_count)
-                SELECT CAST(:insert_assessment_id AS VARCHAR(120)),:commit,:product,:schema,
-                    (
-                        CAST(:metadata AS jsonb)
-                        || jsonb_build_object(
-                            'module_results', COALESCE((
-                                SELECT jsonb_agg(item ORDER BY chunk_index, ordinal)
-                                FROM graph_upload_chunks c
-                                CROSS JOIN LATERAL jsonb_array_elements(
-                                    CAST(c.modules AS jsonb)->'module_results'
-                                ) WITH ORDINALITY AS e(item, ordinal)
-                                WHERE c.assessment_id=CAST(:module_chunk_assessment_id AS VARCHAR(120))
-                            ), '[]'::jsonb),
-                            'nodes', COALESCE((
-                                SELECT jsonb_agg(item ORDER BY chunk_index, ordinal)
-                                FROM graph_upload_chunks c
-                                CROSS JOIN LATERAL jsonb_array_elements(
-                                    CAST(c.modules AS jsonb)->'nodes'
-                                ) WITH ORDINALITY AS e(item, ordinal)
-                                WHERE c.assessment_id=CAST(:node_chunk_assessment_id AS VARCHAR(120))
-                            ), '[]'::jsonb),
-                            'edges', COALESCE((
-                                SELECT jsonb_agg(item ORDER BY chunk_index, ordinal)
-                                FROM graph_upload_chunks c
-                                CROSS JOIN LATERAL jsonb_array_elements(
-                                    CAST(c.modules AS jsonb)->'edges'
-                                ) WITH ORDINALITY AS e(item, ordinal)
-                                WHERE c.assessment_id=CAST(:edge_chunk_assessment_id AS VARCHAR(120))
-                            ), '[]'::jsonb)
-                        )
-                    )::text,
-                    :nodes,:edges,:modules"""),
-                {"insert_assessment_id": assessment_id,
-                 "module_chunk_assessment_id": assessment_id,
-                 "node_chunk_assessment_id": assessment_id,
-                 "edge_chunk_assessment_id": assessment_id,
-                 "commit": metadata["source_commit"],
+                VALUES (:id,:commit,:product,:schema,:document,:nodes,:edges,:modules)"""),
+                {"id": assessment_id, "commit": metadata["source_commit"],
                  "product": envelope.get("product") or "Apache NiFi",
-                 "schema": metadata["schema_version"], "metadata": metadata_json,
+                 "schema": metadata["schema_version"],
+                 "document": json.dumps(compact_graph, separators=(",", ":"), ensure_ascii=False),
                  "nodes": node_count, "edges": edge_count, "modules": module_count})
         else:
             # SQLite is used for local development/tests; its small fixtures can
@@ -829,10 +833,10 @@ async def finalize_graph_upload(request: Request):
                  "schema": metadata["schema_version"], "document": assembled,
                  "nodes": node_count, "edges": edge_count, "modules": module_count})
 
-        # Build the module projection before publishing the completed upload.
-        # This keeps the first explorer request from paying the one-time full-graph
-        # indexing cost and ensures a finalized snapshot has its module index.
-        ensure_graph_module_index(conn, assessment_id)
+        # PostgreSQL modules were persisted incrementally above. SQLite's
+        # compact test/local path still builds its projection on first read.
+        if not IS_POSTGRES:
+            ensure_graph_module_index(conn, assessment_id)
 
         conn.execute(text("DELETE FROM graph_upload_chunks WHERE assessment_id=:id"),
                      {"id": assessment_id})
