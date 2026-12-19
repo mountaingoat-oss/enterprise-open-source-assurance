@@ -2,10 +2,9 @@
 
 ## Objective
 
-Create a clean EOSA data store in K3s and populate it by running a new unified
-assessment against the NiFi repository. This is not a Neon database migration.
-No Neon export or restore is required, and Neon must remain untouched during
-bootstrap.
+Create the sole EOSA data store in K3s and populate it by running a new unified
+assessment against the NiFi repository. There is no external database migration
+or restore step.
 
 ## Target architecture
 
@@ -32,8 +31,7 @@ PostgreSQL directly. PostgreSQL remains private to the cluster.
 6. Set the bound PV reclaim policy to `Retain`.
 
 Local-path storage is node-local. A node or EBS loss can destroy this database
-volume; establish off-node backups before treating it as the only authoritative
-copy.
+volume; establish off-node backups because this is the sole EOSA database.
 
 ### 2. Deploy the EOSA API in K3s
 
@@ -55,9 +53,9 @@ and validated; the PostgreSQL manifest alone does not complete this phase.
 Provide an HTTPS endpoint for the dashboard and GitHub-hosted Actions runner.
 Use authenticated ingress (for example, Cloudflare Tunnel where an appropriate
 domain is available). Do not expose PostgreSQL port 5432, and do not assume a
-ClusterIP is reachable from Render or GitHub-hosted runners.
+ClusterIP is reachable from GitHub-hosted runners.
 
-### 4. Reconfigure assessment ingestion
+### 4. Configure assessment ingestion
 
 1. Inspect the unified NiFi assessment workflow and identify every dashboard
    ingestion URL and authentication secret it uses.
@@ -65,9 +63,7 @@ ClusterIP is reachable from Render or GitHub-hosted runners.
    token.
 3. Ensure the workflow sends graph upload/finalization, SBOM/vulnerability
    findings, and module-impact data to the K3s API.
-4. Keep the old Neon/Render path unchanged until the new endpoint passes a
-   controlled test.
-5. Do not configure dual-write; it can create divergent assessment state.
+4. Configure K3s as the single write target; do not dual-write.
 
 ### 5. Run a fresh unified assessment
 
@@ -85,7 +81,7 @@ The run should generate and ingest:
 The workflow must POST these records to the EOSA API. The API validates and
 persists them in K3s PostgreSQL.
 
-### 6. Validate before cutover
+### 6. Validate
 
 Verify the new assessment in both PostgreSQL and the dashboard:
 
@@ -99,21 +95,12 @@ Verify the new assessment in both PostgreSQL and the dashboard:
 - Re-running the same assessment is idempotent, and interrupted upload recovery
   works.
 
-Do not compare new-run counts mechanically to the old Neon snapshot: the
-repository commit and scan date may differ. Use the generated run artifacts as
-the baseline for that assessment.
-
-### 7. Cutover and rollback
-
-Keep Neon intact until the new K3s assessment and dashboard are validated.
-Only then switch the production ingestion configuration to the K3s HTTPS API.
-Rollback is to restore the previous Render/Neon application configuration.
-Do not delete Neon or its snapshot as part of this bootstrap.
+Use the generated run artifacts as the baseline for that assessment.
 
 ## Current implementation status
 
 - PostgreSQL StatefulSet, PVC and internal ClusterIP Service are defined in
   `deploy/k3s/postgres.yaml`.
 - Fresh-assessment bootstrap instructions are documented here.
-- EOSA API deployment, secure HTTPS ingress, workflow endpoint changes and
-  end-to-end assessment validation remain outstanding.
+- EOSA API deployment, secure HTTPS ingress, workflow endpoint configuration
+  and end-to-end assessment validation remain outstanding.
