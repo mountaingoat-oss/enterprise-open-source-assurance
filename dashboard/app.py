@@ -66,7 +66,35 @@ def read_state(conn,lock=False):
     return json.loads(row[0])
 
 def write_state(conn,state):
-    conn.execute(text("UPDATE register_state SET document=:document,updated_at=CURRENT_TIMESTAMP WHERE id=1"),{"document":json.dumps(state,separators=(",",":"))})
+    document = json.dumps(state, separators=(",", ":"))
+    conn.execute(text("UPDATE register_state SET document=:document,updated_at=CURRENT_TIMESTAMP WHERE id=1"),
+                 {"document": document})
+    if IS_POSTGRES:
+        conn.execute(text("""
+            INSERT INTO register_metadata(id, product, updated_at, assessment_history)
+            VALUES (1, :product, :updated_at, CAST(:history AS jsonb))
+            ON CONFLICT (id) DO UPDATE SET product=EXCLUDED.product,
+                updated_at=EXCLUDED.updated_at, assessment_history=EXCLUDED.assessment_history
+        """), {"product": state.get("product", "unknown"),
+               "updated_at": state.get("updated_at"),
+               "history": json.dumps(state.get("assessment_history", []))})
+        conn.execute(text("DELETE FROM finding_records"))
+        conn.execute(text("""
+            INSERT INTO finding_records
+                (finding_id, document, severity, disposition, remediation_status,
+                 impact_status, latest_observation_status, package_name, advisory_id)
+            SELECT item.key, item.value,
+                   upper(COALESCE(item.value->'observation_history'->-1->>'severity', '')),
+                   COALESCE(item.value->>'disposition', ''),
+                   COALESCE(item.value->>'remediation_status', ''),
+                   COALESCE(item.value->'latest_module_impact'->>'status', ''),
+                   COALESCE(item.value->>'latest_observation_status', ''),
+                   COALESCE(item.value->>'package_name', ''),
+                   COALESCE(item.value->>'advisory_id', '')
+            FROM register_state state
+            CROSS JOIN LATERAL jsonb_each(CAST(state.document AS jsonb)->'findings') AS item
+            WHERE state.id=1
+        """))
 
 with database() as conn:
     conn.execute(text("CREATE TABLE IF NOT EXISTS register_state(id INTEGER PRIMARY KEY,document TEXT NOT NULL,updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)"))
@@ -81,6 +109,46 @@ with database() as conn:
         PRIMARY KEY (assessment_id, module_selector)
     )"""))
     conn.execute(text("CREATE INDEX IF NOT EXISTS ix_graph_module_order ON graph_module_snapshots(assessment_id, module_order)"))
+    conn.execute(text("""CREATE TABLE IF NOT EXISTS register_metadata (
+        id INTEGER PRIMARY KEY, product VARCHAR(200) NOT NULL,
+        updated_at VARCHAR(80), assessment_history JSONB NOT NULL
+    )"""))
+    conn.execute(text("""CREATE TABLE IF NOT EXISTS finding_records (
+        finding_id VARCHAR(128) PRIMARY KEY, document JSONB NOT NULL,
+        severity VARCHAR(20) NOT NULL DEFAULT '', disposition VARCHAR(40) NOT NULL DEFAULT '',
+        remediation_status VARCHAR(40) NOT NULL DEFAULT '', impact_status VARCHAR(80) NOT NULL DEFAULT '',
+        latest_observation_status VARCHAR(80) NOT NULL DEFAULT '',
+        package_name TEXT NOT NULL DEFAULT '', advisory_id TEXT NOT NULL DEFAULT ''
+    )"""))
+    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_finding_records_severity ON finding_records(severity)"))
+    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_finding_records_disposition ON finding_records(disposition)"))
+    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_finding_records_remediation ON finding_records(remediation_status)"))
+    if IS_POSTGRES:
+        if conn.execute(text("SELECT 1 FROM register_metadata WHERE id=1")).fetchone() is None:
+            conn.execute(text("""
+                INSERT INTO register_metadata(id,product,updated_at,assessment_history)
+                SELECT 1, document::jsonb->>'product', document::jsonb->>'updated_at',
+                       COALESCE(document::jsonb->'assessment_history','[]'::jsonb)
+                FROM register_state WHERE id=1
+            """))
+        if conn.execute(text("SELECT 1 FROM finding_records LIMIT 1")).fetchone() is None:
+            conn.execute(text("""
+                INSERT INTO finding_records
+                    (finding_id,document,severity,disposition,remediation_status,impact_status,
+                     latest_observation_status,package_name,advisory_id)
+                SELECT item.key,item.value,
+                       upper(COALESCE(item.value->'observation_history'->-1->>'severity','')),
+                       COALESCE(item.value->>'disposition',''),
+                       COALESCE(item.value->>'remediation_status',''),
+                       COALESCE(item.value->'latest_module_impact'->>'status',''),
+                       COALESCE(item.value->>'latest_observation_status',''),
+                       COALESCE(item.value->>'package_name',''),
+                       COALESCE(item.value->>'advisory_id','')
+                FROM register_state state
+                CROSS JOIN LATERAL jsonb_each(CAST(state.document AS jsonb)->'findings') AS item
+                WHERE state.id=1
+                ON CONFLICT (finding_id) DO NOTHING
+            """))
 
 def current_user(request:Request):
     if AUTH_DISABLED: return "local-development"
@@ -145,8 +213,13 @@ def _finding_summary(item):
         "package_name": item.get("package_name"), "package_version": item.get("package_version"),
         "disposition": item.get("disposition"), "remediation_status": item.get("remediation_status"),
         "latest_observation_status": item.get("latest_observation_status"),
-        "latest_module_impact": item.get("latest_module_impact"),
-        "observation_history": [_latest_observation(item)],
+        "latest_module_impact": ({
+            key: item.get("latest_module_impact", {}).get(key)
+            for key in ("status", "applicability_status", "impacted_module_count", "identity_resolution")
+            if item.get("latest_module_impact", {}).get(key) is not None
+        } if item.get("latest_module_impact") else None),
+        "observation_history": ([{"severity": _latest_observation(item).get("severity")}]
+                                if _latest_observation(item) else []),
     }
 
 
@@ -158,6 +231,50 @@ def _finding_sort_key(item):
 
 @app.get("/api/dashboard")
 def dashboard(user: str = Depends(current_user)):
+    if IS_POSTGRES:
+        with database() as conn:
+            meta = conn.execute(text("""
+                SELECT product, updated_at, assessment_history FROM register_metadata WHERE id=1
+            """)).mappings().one()
+            total = conn.execute(text("SELECT COUNT(*) FROM finding_records")).scalar_one()
+            grouped = conn.execute(text("""
+                SELECT disposition, remediation_status, latest_observation_status,
+                       severity, impact_status, COUNT(*) AS n
+                FROM finding_records GROUP BY disposition, remediation_status,
+                     latest_observation_status, severity, impact_status
+            """)).mappings().all()
+            priority_rows = conn.execute(text("""
+                SELECT document FROM finding_records
+                ORDER BY CASE severity WHEN 'CRITICAL' THEN 0 WHEN 'HIGH' THEN 1
+                     WHEN 'MODERATE' THEN 2 WHEN 'LOW' THEN 3 ELSE 4 END,
+                     package_name, finding_id LIMIT 8
+            """)).all()
+        dispositions, remediation, latest_observation = {}, {}, {}
+        critical_high = mapped_count = unresolved_count = 0
+        unresolved = {"unresolved_package_version", "ambiguous_sbom_version",
+                      "unmatchable_package_identity"}
+        for row in grouped:
+            n = row["n"]
+            for target, key in ((dispositions, row["disposition"]),
+                                (remediation, row["remediation_status"]),
+                                (latest_observation, row["latest_observation_status"])):
+                label = key or "unknown"
+                target[label] = target.get(label, 0) + n
+            if row["severity"] in {"CRITICAL", "HIGH"}:
+                critical_high += n
+            if row["impact_status"] == "resolved_dependency_match":
+                mapped_count += n
+            if row["impact_status"] in unresolved:
+                unresolved_count += n
+        priority = [_finding_summary(row[0]) for row in priority_rows]
+        return {
+            "product": meta["product"], "updated_at": meta["updated_at"],
+            "assessment_history": meta["assessment_history"], "total": total,
+            "dispositions": dispositions, "remediation": remediation,
+            "latest_observation": latest_observation, "critical_high": critical_high,
+            "mapped_count": mapped_count, "unresolved_count": unresolved_count,
+            "priority_findings": priority,
+        }
     with database() as conn:
         state = read_state(conn)
     findings = list(state["findings"].values())
@@ -167,8 +284,7 @@ def dashboard(user: str = Depends(current_user)):
     return {
         "product": state.get("product", "unknown"), "updated_at": state.get("updated_at"),
         "assessment_history": state.get("assessment_history", []), "total": len(findings),
-        "dispositions": counts(findings, "disposition"),
-        "remediation": counts(findings, "remediation_status"),
+        "dispositions": counts(findings, "disposition"), "remediation": counts(findings, "remediation_status"),
         "latest_observation": counts(findings, "latest_observation_status"),
         "critical_high": sum(str(_latest_observation(item).get("severity") or "").upper()
                              in {"CRITICAL", "HIGH"} for item in findings),
@@ -184,6 +300,27 @@ def list_findings(q: str = "", disposition: str = "", severity: str = "",
                   user: str = Depends(current_user)):
     if offset < 0 or limit < 1 or limit > 200:
         raise HTTPException(400, "Use offset >= 0 and limit between 1 and 200")
+    if IS_POSTGRES:
+        clauses, params = [], {"offset": offset, "limit": limit}
+        if disposition:
+            clauses.append("disposition=:disposition"); params["disposition"] = disposition
+        if severity:
+            clauses.append("severity=:severity"); params["severity"] = severity.upper()
+        if impact:
+            clauses.append("impact_status=:impact"); params["impact"] = impact
+        if q.strip():
+            clauses.append("(lower(finding_id || ' ' || advisory_id || ' ' || package_name) LIKE :query)")
+            params["query"] = "%" + q.strip().lower() + "%"
+        where = " WHERE " + " AND ".join(clauses) if clauses else ""
+        with database() as conn:
+            total = conn.execute(text("SELECT COUNT(*) FROM finding_records" + where), params).scalar_one()
+            rows = conn.execute(text("""
+                SELECT document FROM finding_records
+            """ + where + """ ORDER BY CASE severity WHEN 'CRITICAL' THEN 0 WHEN 'HIGH' THEN 1
+                WHEN 'MODERATE' THEN 2 WHEN 'LOW' THEN 3 ELSE 4 END, package_name, finding_id
+                OFFSET :offset LIMIT :limit"""), params).all()
+        return {"total": total, "offset": offset, "limit": limit,
+                "findings": [_finding_summary(row[0]) for row in rows]}
     with database() as conn:
         state = read_state(conn)
     query = q.strip().lower()
@@ -204,13 +341,19 @@ def list_findings(q: str = "", disposition: str = "", severity: str = "",
         selected.append(item)
     selected.sort(key=_finding_sort_key)
     total = len(selected)
-    page = selected[offset:offset + limit]
     return {"total": total, "offset": offset, "limit": limit,
-            "findings": [_finding_summary(item) for item in page]}
+            "findings": [_finding_summary(item) for item in selected[offset:offset + limit]]}
+
 
 @app.get("/api/findings/{finding_id}")
 def finding_detail(finding_id:str,user:str=Depends(current_user)):
-    with database() as conn: item=read_state(conn)["findings"].get(finding_id)
+    with database() as conn:
+        if IS_POSTGRES:
+            row = conn.execute(text("SELECT document FROM finding_records WHERE finding_id=:id"),
+                               {"id": finding_id}).first()
+            item = row[0] if row else None
+        else:
+            item = read_state(conn)["findings"].get(finding_id)
     if item is None: raise HTTPException(404,"Finding not found")
     return item
 
@@ -753,9 +896,17 @@ def graph_risk_index(assessment_id: str, user: str = Depends(current_user)):
                               {"id": assessment_id}).fetchone()
         if not exists:
             raise HTTPException(404, "Dependency graph not found for assessment")
-        state = read_state(conn)
+        if IS_POSTGRES:
+            rows = conn.execute(text("""
+                SELECT document FROM finding_records
+                WHERE jsonb_array_length(COALESCE(document->'module_impact_history','[]'::jsonb)) > 0
+                   OR document->'latest_module_impact' IS NOT NULL
+            """)).all()
+            findings = [row[0] for row in rows]
+        else:
+            findings = list(read_state(conn)["findings"].values())
     index = {}
-    for finding in state["findings"].values():
+    for finding in findings:
         impacts = finding.get("module_impact_history") or []
         if not impacts and finding.get("latest_module_impact"):
             impacts = [finding["latest_module_impact"]]
@@ -777,7 +928,23 @@ def graph_risk_index(assessment_id: str, user: str = Depends(current_user)):
                 selector, coordinate = match.get("module_selector"), match.get("dependency_coordinate")
                 if selector and coordinate:
                     key = json.dumps([selector, coordinate], separators=(",", ":"))
-                    index.setdefault(key, []).append({"finding": compact, "impact": impact, "observation": observation})
+                    impact_summary = {
+                        field: impact.get(field) for field in (
+                            "status", "applicability_status", "applicability_reason",
+                            "maven_identity", "affected_versions", "affected_ranges",
+                            "impacted_module_count", "reason", "identity_resolution",
+                        ) if impact.get(field) is not None
+                    }
+                    observation_summary = {
+                        field: observation.get(field) for field in (
+                            "severity", "fixed_versions", "affected_versions",
+                            "affected_ranges", "scanner_sources", "observed_at",
+                        ) if observation.get(field) is not None
+                    }
+                    index.setdefault(key, []).append({
+                        "finding": compact, "impact": impact_summary,
+                        "observation": observation_summary,
+                    })
     return {"assessment_id": assessment_id, "matches": index}
 
 
@@ -838,25 +1005,48 @@ def graph_paths(assessment_id: str, selector: str, source: str, target: str,
 
 @app.get("/api/remediation")
 def remediation_workspace(status: str = "", severity: str = "", q: str = "",
+                           offset: int = 0, limit: int = 100,
                            user: str = Depends(current_user)):
+    if offset < 0 or limit < 1 or limit > 200:
+        raise HTTPException(400, "Use offset >= 0 and limit between 1 and 200")
+    if IS_POSTGRES:
+        clauses, params = [], {"offset": offset, "limit": limit}
+        if status:
+            clauses.append("remediation_status=:status"); params["status"] = status
+        if severity:
+            clauses.append("severity=:severity"); params["severity"] = severity.upper()
+        if q.strip():
+            clauses.append("(lower(finding_id || ' ' || advisory_id || ' ' || package_name) LIKE :query)")
+            params["query"] = "%" + q.strip().lower() + "%"
+        where = " WHERE " + " AND ".join(clauses) if clauses else ""
+        with database() as conn:
+            total = conn.execute(text("SELECT COUNT(*) FROM finding_records" + where), params).scalar_one()
+            rows = conn.execute(text("""
+                SELECT document FROM finding_records
+            """ + where + """ ORDER BY CASE WHEN remediation_status='verified' THEN 1 ELSE 0 END,
+                package_name, finding_id OFFSET :offset LIMIT :limit"""), params).all()
+        return {"total": total, "offset": offset, "limit": limit,
+                "findings": [_finding_summary(row[0]) for row in rows]}
     with database() as conn:
         state = read_state(conn)
-    items = list(state["findings"].values())
-    q = q.strip().lower()
+    query = q.strip().lower()
     result = []
-    for item in items:
-        latest = (item.get("observation_history") or [{}])[-1]
+    for item in state["findings"].values():
+        latest = _latest_observation(item)
         if status and item.get("remediation_status") != status:
             continue
         if severity and str(latest.get("severity") or "").upper() != severity.upper():
             continue
         haystack = " ".join(str(item.get(k) or "") for k in
                             ("finding_id", "advisory_id", "package_name", "package_version")).lower()
-        if q and q not in haystack:
+        if query and query not in haystack:
             continue
         result.append(item)
-    result.sort(key=lambda x: (x.get("remediation_status") in {"verified"}, x.get("package_name") or ""))
-    return {"total": len(result), "findings": result}
+    result.sort(key=lambda item: (item.get("remediation_status") == "verified",
+                                  item.get("package_name") or ""))
+    return {"total": len(result), "offset": offset, "limit": limit,
+            "findings": [_finding_summary(item) for item in result[offset:offset + limit]]}
+
 
 @app.post("/api/assessments/ingest")
 async def ingest(assessment_id:str=Form(min_length=1,max_length=120),source_commit:str=Form(default="",max_length=80),findings_file:UploadFile=File(...),user:str=Depends(current_user)):
