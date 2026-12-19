@@ -23,7 +23,9 @@ class DashboardApiTests(unittest.TestCase):
         dashboard_module.EOSA_INGEST_TOKEN = ""
 
     def test_health_and_local_identity(self):
-        self.assertEqual(self.client.get("/api/health").status_code, 200)
+        health = self.client.get("/api/health")
+        self.assertEqual(health.status_code, 200)
+        self.assertIn("app;dur=", health.headers["server-timing"])
         self.assertEqual(self.client.get("/api/me").json()["email"], "local-development")
 
     def test_private_mode_rejects_anonymous_api_requests(self):
