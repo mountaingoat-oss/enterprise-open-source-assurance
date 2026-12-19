@@ -1,6 +1,6 @@
 """EOSA private dashboard: OIDC login, PostgreSQL persistence, and finding workflows."""
 from __future__ import annotations
-import json, os, hashlib, hmac
+import json, os, hashlib, hmac, time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -35,6 +35,16 @@ else:
     engine=create_engine(f"sqlite:///{(data_dir/'eosa.sqlite3').resolve()}",connect_args={"check_same_thread":False},pool_pre_ping=True)
 IS_POSTGRES=engine.dialect.name=="postgresql"
 app=FastAPI(title="EOSA Dashboard",version="0.2.0")
+
+
+@app.middleware("http")
+async def add_server_timing(request: Request, call_next):
+    started = time.perf_counter()
+    response = await call_next(request)
+    elapsed_ms = (time.perf_counter() - started) * 1000
+    response.headers["Server-Timing"] = f"app;dur={elapsed_ms:.1f}"
+    response.headers["X-Process-Time-Ms"] = f"{elapsed_ms:.1f}"
+    return response
 app.add_middleware(SessionMiddleware,secret_key=SESSION_SECRET or "local-development-only-change-me",same_site="lax",https_only=not AUTH_DISABLED,max_age=8*60*60)
 app.mount("/static",StaticFiles(directory=STATIC_DIR),name="static")
 oauth=OAuth()
