@@ -724,6 +724,7 @@ async def finalize_graph_upload(request: Request):
         # Validate one bounded chunk at a time. Do not fetch all staged payloads
         # or retain the complete graph's node/edge arrays in the web process.
         selectors = set()
+        chunk_module_counts = []
         module_count = node_count = edge_count = 0
         for index in range(total):
             row = conn.execute(text("""SELECT total_chunks,metadata,modules
@@ -737,7 +738,9 @@ async def finalize_graph_upload(request: Request):
                 for key in ("module_results", "nodes", "edges")
             ):
                 raise HTTPException(422, "Invalid staged graph chunk")
-            for module in part.get("module_results", []):
+            chunk_modules = part.get("module_results", [])
+            chunk_module_counts.append(len(chunk_modules))
+            for module in chunk_modules:
                 if not isinstance(module, dict) or not isinstance(module.get("nodes"), list) or not isinstance(module.get("edges"), list):
                     raise HTTPException(422, "Every module must contain nodes and edges arrays")
                 selector = str(module.get("module_selector") or module.get("module") or "")
@@ -764,20 +767,14 @@ async def finalize_graph_upload(request: Request):
             # Persist each staged chunk in its own transaction. A process or
             # database restart can resume safely: the staged chunks remain and
             # module rows are inserted idempotently by their primary key.
+            module_offset = 0
             for index in range(total):
                 with database() as chunk_conn:
                     chunk_conn.execute(text("""INSERT INTO graph_module_snapshots
                         (assessment_id,module_selector,module_order,module,node_count,edge_count)
                         SELECT :id,
                                COALESCE(item->>'module_selector', item->>'module'),
-                               COALESCE((
-                                   SELECT SUM(jsonb_array_length(
-                                       COALESCE(CAST(previous.modules AS jsonb)->'module_results',
-                                                '[]'::jsonb)))
-                                   FROM graph_upload_chunks previous
-                                   WHERE previous.assessment_id=:id
-                                     AND previous.chunk_index < :idx
-                               ), 0) + modules.ordinal,
+                               :module_offset + modules.ordinal,
                                item,
                                jsonb_array_length(COALESCE(item->'nodes','[]'::jsonb)),
                                jsonb_array_length(COALESCE(item->'edges','[]'::jsonb))
@@ -787,7 +784,8 @@ async def finalize_graph_upload(request: Request):
                         ) WITH ORDINALITY AS modules(item, ordinal)
                         WHERE staged.assessment_id=:id AND staged.chunk_index=:idx
                         ON CONFLICT (assessment_id,module_selector) DO NOTHING"""),
-                        {"id": assessment_id, "idx": index})
+                        {"id": assessment_id, "idx": index, "module_offset": module_offset})
+                module_offset += chunk_module_counts[index]
 
             with database() as verify_conn:
                 indexed_count = verify_conn.execute(text(
