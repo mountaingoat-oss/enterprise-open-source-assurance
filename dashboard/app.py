@@ -65,7 +65,7 @@ def read_state(conn,lock=False):
     if row is None: raise RuntimeError("EOSA register row is missing")
     return json.loads(row[0])
 
-def write_state(conn,state):
+def write_state(conn,state,sync_findings=True):
     document = json.dumps(state, separators=(",", ":"))
     conn.execute(text("UPDATE register_state SET document=:document,updated_at=CURRENT_TIMESTAMP WHERE id=1"),
                  {"document": document})
@@ -78,24 +78,56 @@ def write_state(conn,state):
         """), {"product": state.get("product", "unknown"),
                "updated_at": state.get("updated_at"),
                "history": json.dumps(state.get("assessment_history", []))})
-        conn.execute(text("DELETE FROM finding_records"))
-        conn.execute(text("""
-            INSERT INTO finding_records
-                (finding_id, document, severity, disposition, remediation_status,
-                 impact_status, latest_observation_status, package_name, advisory_id, package_version)
-            SELECT item.key, item.value,
-                   upper(COALESCE(item.value->'observation_history' -> -1 ->>'severity', '')),
-                   COALESCE(item.value->>'disposition', ''),
-                   COALESCE(item.value->>'remediation_status', ''),
-                   COALESCE(item.value->'latest_module_impact'->>'status', ''),
-                   COALESCE(item.value->>'latest_observation_status', ''),
-                   COALESCE(item.value->>'package_name', ''),
-                   COALESCE(item.value->>'advisory_id', ''),
-                   COALESCE(item.value->>'package_version', '')
-            FROM register_state state
-            CROSS JOIN LATERAL jsonb_each(CAST(state.document AS jsonb)->'findings') AS item
-            WHERE state.id=1
-        """))
+        if sync_findings:
+            conn.execute(text("DELETE FROM finding_records"))
+            conn.execute(text("""
+                INSERT INTO finding_records
+                    (finding_id, document, severity, disposition, remediation_status,
+                     impact_status, latest_observation_status, package_name, advisory_id, package_version)
+                SELECT item.key, item.value,
+                       upper(COALESCE(item.value->'observation_history' -> -1 ->>'severity', '')),
+                       COALESCE(item.value->>'disposition', ''),
+                       COALESCE(item.value->>'remediation_status', ''),
+                       COALESCE(item.value->'latest_module_impact'->>'status', ''),
+                       COALESCE(item.value->>'latest_observation_status', ''),
+                       COALESCE(item.value->>'package_name', ''),
+                       COALESCE(item.value->>'advisory_id', ''),
+                       COALESCE(item.value->>'package_version', '')
+                FROM register_state state
+                CROSS JOIN LATERAL jsonb_each(CAST(state.document AS jsonb)->'findings') AS item
+                WHERE state.id=1
+            """))
+
+def sync_finding_record(conn, item):
+    if not IS_POSTGRES:
+        return
+    observation = _latest_observation(item)
+    impact = item.get("latest_module_impact") or {}
+    conn.execute(text("""
+        INSERT INTO finding_records
+            (finding_id, document, severity, disposition, remediation_status,
+             impact_status, latest_observation_status, package_name, advisory_id, package_version)
+        VALUES (:id, CAST(:document AS jsonb), :severity, :disposition, :remediation,
+                :impact, :observation_status, :package, :advisory, :version)
+        ON CONFLICT (finding_id) DO UPDATE SET
+            document=EXCLUDED.document, severity=EXCLUDED.severity,
+            disposition=EXCLUDED.disposition, remediation_status=EXCLUDED.remediation_status,
+            impact_status=EXCLUDED.impact_status,
+            latest_observation_status=EXCLUDED.latest_observation_status,
+            package_name=EXCLUDED.package_name, advisory_id=EXCLUDED.advisory_id,
+            package_version=EXCLUDED.package_version
+    """), {
+        "id": item["finding_id"], "document": json.dumps(item, separators=(",", ":")),
+        "severity": str(observation.get("severity") or "").upper(),
+        "disposition": item.get("disposition") or "",
+        "remediation": item.get("remediation_status") or "",
+        "impact": impact.get("status") or "",
+        "observation_status": item.get("latest_observation_status") or "",
+        "package": item.get("package_name") or "",
+        "advisory": item.get("advisory_id") or "",
+        "version": item.get("package_version") or "",
+    })
+
 
 with database() as conn:
     conn.execute(text("CREATE TABLE IF NOT EXISTS register_state(id INTEGER PRIMARY KEY,document TEXT NOT NULL,updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)"))
@@ -901,8 +933,9 @@ def graph_risk_index(assessment_id: str, user: str = Depends(current_user)):
         if IS_POSTGRES:
             rows = conn.execute(text("""
                 SELECT document FROM finding_records
-                WHERE jsonb_array_length(COALESCE(document->'module_impact_history','[]'::jsonb)) > 0
-                   OR document->'latest_module_impact' IS NOT NULL
+                WHERE (jsonb_typeof(document->'module_impact_history')='array'
+                       AND jsonb_array_length(document->'module_impact_history') > 0)
+                   OR jsonb_typeof(document->'latest_module_impact')='object'
             """)).all()
             findings = [row[0] for row in rows]
         else:
@@ -1081,7 +1114,8 @@ def decide(finding_id:str,request:DecisionRequest,user:str=Depends(current_user)
         state=read_state(conn,lock=True)
         try: record_decision(state,finding_id,request.disposition,request.rationale,user,request.evidence_references,request.review_by)
         except ValueError as exc: raise HTTPException(400,str(exc)) from exc
-        write_state(conn,state)
+        write_state(conn,state,sync_findings=False)
+        sync_finding_record(conn, state["findings"][finding_id])
     return {"finding_id":finding_id,"disposition":request.disposition,"reviewer":user}
 
 @app.post("/api/findings/{finding_id}/remediation")
@@ -1091,7 +1125,8 @@ def remediate(finding_id:str,request:RemediationRequest,user:str=Depends(current
         state=read_state(conn,lock=True)
         try: record_remediation(state,finding_id,request.status,request.rationale,request.owner,request.evidence_references)
         except ValueError as exc: raise HTTPException(400,str(exc)) from exc
-        write_state(conn,state)
+        write_state(conn,state,sync_findings=False)
+        sync_finding_record(conn, state["findings"][finding_id])
     return {"finding_id":finding_id,"remediation_status":request.status}
 
 @app.get("/api/report.md")
