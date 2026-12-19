@@ -17,6 +17,18 @@ from scripts.finding_register import new_register, ingest_observations, stable_f
 
 STATIC_DIR=Path(__file__).parent/"static"
 DATABASE_URL=os.environ.get("DATABASE_URL","")
+# K3s deployments can provide PostgreSQL fields from Kubernetes Secret keys
+# without assembling a credential-bearing URL in a manifest.
+if not DATABASE_URL and os.environ.get("DB_HOST") and os.environ.get("DB_NAME") and os.environ.get("DB_USER"):
+    from sqlalchemy.engine import URL
+    DATABASE_URL = URL.create(
+        "postgresql+psycopg",
+        username=os.environ["DB_USER"],
+        password=os.environ.get("DB_PASSWORD", ""),
+        host=os.environ["DB_HOST"],
+        port=int(os.environ.get("DB_PORT", "5432")),
+        database=os.environ["DB_NAME"],
+    )
 AUTH_DISABLED=os.environ.get("AUTH_DISABLED","false").lower()=="true"
 SESSION_SECRET=os.environ.get("SESSION_SECRET","")
 OIDC_CLIENT_ID=os.environ.get("OIDC_CLIENT_ID","")
