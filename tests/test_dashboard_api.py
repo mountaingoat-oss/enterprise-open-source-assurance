@@ -196,9 +196,40 @@ class DashboardApiTests(unittest.TestCase):
         self.assertEqual(page.json()["total"], 2)
         self.assertEqual(len(page.json()["modules"]), 1)
         self.assertEqual(page.json()["modules"][0]["module_selector"], "one")
-        risk = self.client.get("/api/graphs/graph-test-1/risk-index")
+        with dashboard_module.database() as conn:
+            state = dashboard_module.read_state(conn)
+            state["findings"]["finding-risk-one"] = {
+                "finding_id": "finding-risk-one",
+                "advisory_id": "GHSA-TEST-ONE",
+                "package_name": "org.example:two",
+                "package_version": "1.0",
+                "disposition": "unreviewed",
+                "remediation_status": "open",
+                "observation_history": [{
+                    "assessment_id": "graph-test-1", "severity": "HIGH",
+                    "fixed_versions": ["1.1.0"], "scanner_sources": ["osv"]
+                }],
+                "module_impact_history": [{
+                    "assessment_id": "graph-test-1",
+                    "status": "resolved_dependency_match",
+                    "applicability_status": "affected",
+                    "module_matches": [
+                        {"module_selector": "one", "dependency_coordinate": "org.example:two:1.0"},
+                        {"module_selector": "two", "dependency_coordinate": "org.example:two:1.0"}
+                    ]
+                }]
+            }
+            dashboard_module.write_state(conn, state)
+        risk = self.client.get("/api/graphs/graph-test-1/risk-index",
+                               params={"selector": "one"})
         self.assertEqual(risk.status_code, 200, risk.text)
-        self.assertEqual(risk.json()["matches"], {})
+        self.assertEqual(risk.json()["selector"], "one")
+        self.assertEqual(len(risk.json()["matches"]), 1)
+        self.assertIn('["one","org.example:two:1.0"]', risk.json()["matches"])
+        other_risk = self.client.get("/api/graphs/graph-test-1/risk-index",
+                                     params={"selector": "two"})
+        self.assertEqual(other_risk.status_code, 200, other_risk.text)
+        self.assertEqual(len(other_risk.json()["matches"]), 1)
         detail = self.client.get("/api/graphs/graph-test-1/modules/detail?selector=one")
         self.assertEqual(detail.status_code, 200, detail.text)
         self.assertEqual(detail.json()["module"]["nodes"][0]["coordinate"], "org.example:one:1.0")

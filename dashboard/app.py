@@ -179,6 +179,8 @@ with database() as conn:
     conn.execute(text("CREATE INDEX IF NOT EXISTS ix_finding_records_disposition ON finding_records(disposition)"))
     conn.execute(text("CREATE INDEX IF NOT EXISTS ix_finding_records_remediation ON finding_records(remediation_status)"))
     if IS_POSTGRES:
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_finding_records_document_gin ON finding_records USING GIN (document jsonb_path_ops)"))
+    if IS_POSTGRES:
         if conn.execute(text("SELECT 1 FROM register_metadata WHERE id=1")).fetchone() is None:
             conn.execute(text("""
                 INSERT INTO register_metadata(id,product,updated_at,assessment_history)
@@ -956,19 +958,36 @@ def graph_module_detail(assessment_id: str, selector: str,
 
 
 @app.get("/api/graphs/{assessment_id}/risk-index")
-def graph_risk_index(assessment_id: str, user: str = Depends(current_user)):
+def graph_risk_index(assessment_id: str, selector: str = "", user: str = Depends(current_user)):
+    """Return vulnerability correlation for one module; omit selector only for legacy full-index clients."""
+    selector = selector.strip()
     with database() as conn:
         exists = conn.execute(text("SELECT 1 FROM graph_snapshots WHERE assessment_id=:id"),
                               {"id": assessment_id}).fetchone()
         if not exists:
             raise HTTPException(404, "Dependency graph not found for assessment")
         if IS_POSTGRES:
-            rows = conn.execute(text("""
-                SELECT document FROM finding_records
-                WHERE (jsonb_typeof(document->'module_impact_history')='array'
-                       AND jsonb_array_length(document->'module_impact_history') > 0)
-                   OR jsonb_typeof(document->'latest_module_impact')='object'
-            """)).all()
+            if selector:
+                history_filter = json.dumps({"module_impact_history": [{
+                    "assessment_id": assessment_id,
+                    "module_matches": [{"module_selector": selector}]
+                }]}, separators=(",", ":"))
+                latest_filter = json.dumps({"latest_module_impact": {
+                    "assessment_id": assessment_id,
+                    "module_matches": [{"module_selector": selector}]
+                }}, separators=(",", ":"))
+                rows = conn.execute(text("""
+                    SELECT document FROM finding_records
+                    WHERE document @> CAST(:history_filter AS jsonb)
+                       OR document @> CAST(:latest_filter AS jsonb)
+                """), {"history_filter": history_filter, "latest_filter": latest_filter}).all()
+            else:
+                rows = conn.execute(text("""
+                    SELECT document FROM finding_records
+                    WHERE (jsonb_typeof(document->'module_impact_history')='array'
+                           AND jsonb_array_length(document->'module_impact_history') > 0)
+                       OR jsonb_typeof(document->'latest_module_impact')='object'
+                """)).all()
             findings = [row[0] for row in rows]
         else:
             findings = list(read_state(conn)["findings"].values())
@@ -992,9 +1011,11 @@ def graph_risk_index(assessment_id: str, user: str = Depends(current_user)):
             if impact.get("assessment_id") != assessment_id:
                 continue
             for match in impact.get("module_matches") or []:
-                selector, coordinate = match.get("module_selector"), match.get("dependency_coordinate")
-                if selector and coordinate:
-                    key = json.dumps([selector, coordinate], separators=(",", ":"))
+                module_selector, coordinate = match.get("module_selector"), match.get("dependency_coordinate")
+                if selector and module_selector != selector:
+                    continue
+                if module_selector and coordinate:
+                    key = json.dumps([module_selector, coordinate], separators=(",", ":"))
                     impact_summary = {
                         field: impact.get(field) for field in (
                             "status", "applicability_status", "applicability_reason",
@@ -1006,13 +1027,13 @@ def graph_risk_index(assessment_id: str, user: str = Depends(current_user)):
                         field: observation.get(field) for field in (
                             "severity", "fixed_versions", "affected_versions",
                             "affected_ranges", "scanner_sources", "observed_at",
-                        ) if observation.get(field) is not None
+                        ) if field in observation and observation.get(field) is not None
                     }
                     index.setdefault(key, []).append({
                         "finding": compact, "impact": impact_summary,
                         "observation": observation_summary,
                     })
-    return {"assessment_id": assessment_id, "matches": index}
+    return {"assessment_id": assessment_id, "selector": selector or None, "matches": index}
 
 
 @app.get("/api/graphs/{assessment_id}/paths")
