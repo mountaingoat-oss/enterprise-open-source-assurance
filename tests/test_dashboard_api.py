@@ -208,5 +208,59 @@ class DashboardApiTests(unittest.TestCase):
         self.assertEqual(paths.status_code, 200, paths.text)
         self.assertEqual(paths.json()["paths"], [["org.example:one:1.0", "org.example:two:1.0"]])
 
+
+    def test_graph_chunk_finalize_publishes_only_complete_snapshot(self):
+        dashboard_module.EOSA_INGEST_TOKEN = "test-machine-token"
+        headers = {"Authorization": "Bearer test-machine-token"}
+        assessment_id = "graph-finalize-test"
+        source_commit = "b" * 40
+        metadata = {
+            "source_commit": source_commit,
+            "schema_version": "1.4-reactor-transitive-batched-occurrences",
+            "collection_status": "complete",
+            "modules_discovered": 1,
+            "modules_selected": 1,
+            "modules_resolved": 1,
+            "modules_failed": 0,
+            "integrity_errors": [],
+        }
+        module = {
+            "module": "org.example:demo:1.0",
+            "module_selector": "demo",
+            "nodes": [{"coordinate": "org.example:demo:1.0"}],
+            "edges": [],
+        }
+        staged = self.client.post("/api/graphs/ingest/github/chunk", headers=headers, json={
+            "assessment_id": assessment_id,
+            "source_commit": source_commit,
+            "product": "Apache NiFi",
+            "chunk_index": 0,
+            "total_chunks": 1,
+            "graph_metadata": metadata,
+            "module_results": [module],
+            "nodes": module["nodes"],
+            "edges": [],
+        })
+        self.assertEqual(staged.status_code, 200, staged.text)
+        self.assertEqual(staged.json()["status"], "staged")
+        before_finalize = self.client.get("/api/graphs").json()["graphs"]
+        self.assertNotIn(assessment_id, [item["assessment_id"] for item in before_finalize])
+
+        finalized = self.client.post("/api/graphs/ingest/github/finalize", headers=headers,
+                                     json={"assessment_id": assessment_id, "expected_modules": 1})
+        self.assertEqual(finalized.status_code, 200, finalized.text)
+        self.assertEqual(finalized.json()["status"], "persisted")
+        listed = self.client.get("/api/graphs").json()["graphs"]
+        self.assertIn(assessment_id, [item["assessment_id"] for item in listed])
+        detail = self.client.get(
+            f"/api/graphs/{assessment_id}/modules/detail", params={"selector": "demo"})
+        self.assertEqual(detail.status_code, 200, detail.text)
+        self.assertEqual(detail.json()["module"]["module"], module["module"])
+        with dashboard_module.database() as conn:
+            remaining = conn.execute(dashboard_module.text(
+                "SELECT COUNT(*) FROM graph_upload_chunks WHERE assessment_id=:id"),
+                {"id": assessment_id}).scalar_one()
+        self.assertEqual(remaining, 0)
+
 if __name__ == "__main__":
     unittest.main()
