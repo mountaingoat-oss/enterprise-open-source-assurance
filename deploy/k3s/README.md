@@ -67,6 +67,18 @@ sudo kubectl create secret generic eosa-api-auth-secret -n eosa-api \
 The manifest also declares the namespace, so the separate namespace command
 is only needed before creating the Secret.
 
+Kubernetes Secrets are namespace-scoped. Copy the existing PostgreSQL Secret
+into the API namespace without displaying its values:
+
+```bash
+sudo kubectl get secret eosa-postgres-secret -n eosa-postgres -o json \
+  | jq '{apiVersion,kind,metadata:{name:"eosa-postgres-secret",namespace:"eosa-api"},type,data}' \
+  | sudo kubectl apply -f -
+```
+
+This creates a second Kubernetes Secret object containing the same credentials;
+it does not alter the original Secret or PostgreSQL instance.
+
 After the GHCR image is published and pull access is configured:
 
 ```bash
