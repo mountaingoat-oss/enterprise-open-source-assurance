@@ -25,6 +25,7 @@ spec:
       labels:
         app.kubernetes.io/name: eosa-api
     spec:
+      serviceAccountName: eosa-secrets-reader
       containers:
         - name: api
           image: ghcr.io/mountaingoat-oss/enterprise-open-source-assurance:latest
