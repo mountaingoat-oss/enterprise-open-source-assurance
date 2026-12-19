@@ -87,6 +87,23 @@ jobs:
       EOSA_INGEST_URL: ${{ secrets.EOSA_INGEST_URL }}
       EOSA_INGEST_TOKEN: ${{ secrets.EOSA_INGEST_TOKEN }}
     steps:
+      - name: Validate mandatory EOSA dashboard configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$EOSA_INGEST_URL" ]]; then
+            echo "::error::Repository secret EOSA_INGEST_URL is missing."
+            exit 1
+          fi
+          if [[ -z "$EOSA_INGEST_TOKEN" ]]; then
+            echo "::error::Repository secret EOSA_INGEST_TOKEN is missing."
+            exit 1
+          fi
+          case "$EOSA_INGEST_URL" in
+            https://*/api/assessments/ingest/github) ;;
+            *) echo "::error::EOSA_INGEST_URL must be the HTTPS GitHub ingestion endpoint."; exit 1 ;;
+          esac
+          echo "EOSA dashboard publication is configured."
       - name: Checkout EOSA
         uses: actions/checkout@v4
         with:
@@ -185,7 +202,6 @@ jobs:
           if-no-files-found: error
           retention-days: 90
       - name: Submit normalized findings to EOSA dashboard
-        if: ${{ env.EOSA_INGEST_URL != '' && env.EOSA_INGEST_TOKEN != '' }}
         shell: bash
         env:
           ASSESSMENT_ID: ${{ github.run_id }}
@@ -222,11 +238,7 @@ jobs:
             -H "Authorization: Bearer $EOSA_INGEST_TOKEN" \
             -H "Content-Type: application/json" \
             --data-binary "@$RUNNER_TEMP/eosa-ingest-payload.json"
-      - name: Explain dashboard submission was skipped
-        if: ${{ env.EOSA_INGEST_URL == '' || env.EOSA_INGEST_TOKEN == '' }}
-        run: echo "Dashboard ingestion skipped because EOSA_INGEST_URL or EOSA_INGEST_TOKEN is not configured."
       - name: Persist complete dependency graph in EOSA
-        if: ${{ env.EOSA_INGEST_URL != '' && env.EOSA_INGEST_TOKEN != '' }}
         shell: bash
         env:
           ASSESSMENT_ID: ${{ github.run_id }}
