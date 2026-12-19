@@ -19,9 +19,18 @@ The cluster inspection confirmed:
 Service DNS:
 `eosa-postgres.eosa-postgres.svc.cluster.local:5432`
 
-The database name, username and Secret reference have not yet been verified.
-Read them from the existing StatefulSet environment configuration and Secret
-references. Never expose Secret values in logs, chat or source control.
+Verified database configuration:
+
+- Database: `eosa`
+- Runtime role: `eosa_admin`
+- PostgreSQL: `18.7` (Alpine build)
+- Secret: `eosa-postgres-secret` in namespace `eosa-postgres`
+- Secret keys referenced by the StatefulSet: `POSTGRES_USER`,
+  `POSTGRES_PASSWORD`, `POSTGRES_DB`
+
+The password value has not been read or exposed. Preserve this Secret and
+reuse its existing credentials; do not rotate or recreate it as part of this
+integration.
 
 ## Target architecture
 
@@ -43,7 +52,9 @@ PostgreSQL directly. PostgreSQL remains private to the cluster.
 1. Inspect the existing StatefulSet env vars and Secret references without
    printing Secret data.
 2. Confirm the database name, application role and required schema privileges.
-3. Check actual free space on the 10Gi PVC and node filesystem.
+3. Check actual free space on the 10Gi PVC and node filesystem. The first
+   `df` attempt reported the container root filesystem rather than clearly
+   identifying the PVC mount, so PVC free space is not yet verified.
 4. Do not recreate the StatefulSet, Service, PVC or PV.
 5. Set the bound PV reclaim policy to `Retain` and establish off-node backups.
 
@@ -57,8 +68,11 @@ volume; backups are required.
 3. Deploy the dashboard/API into K3s (preferably namespace `eosa`).
 4. Configure its database URL to the existing service:
    `eosa-postgres.eosa-postgres.svc.cluster.local:5432`.
-5. Use the verified database name and a dedicated least-privilege application
-   role. Store credentials, OIDC secrets and ingestion token in Kubernetes
+5. Configure database `eosa` and the verified existing role `eosa_admin` using
+   the existing Secret. Before production use, verify whether `eosa_admin` has
+   only the privileges EOSA requires; if it is a superuser, create a separate
+   least-privilege application role and store its credentials in a new
+   Kubernetes Secret. Keep OIDC secrets and the ingestion token in Kubernetes
    Secrets, not manifests or source control.
 6. Verify startup schema initialization and `/api/health` from inside the
    cluster.
