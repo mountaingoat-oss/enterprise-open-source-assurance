@@ -167,7 +167,7 @@ jobs:
           inventory = json.loads(Path("canonical-inventory/canonical-inventory.json").read_text())
           summary = inventory["summary"]
           print("Canonical inventory:", json.dumps(summary, sort_keys=True))
-          with open("${{ github.step_summary }}", "a", encoding="utf-8") as stream:
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as stream:
               stream.write("## Canonical package inventory\\n\\n")
               stream.write(f"- Source observations: {summary['observations']}\\n")
               stream.write(f"- Canonical packages: {summary['canonical_packages']}\\n")
@@ -208,7 +208,7 @@ jobs:
             cat source-evidence/assessment-report.md
             echo
             echo "## Canonical package inventory"
-            cat canonical-inventory/canonical-inventory.json
+            echo "Inventory JSON is included in the canonical-inventory directory of the unified artifact."
             echo
             echo "## Vulnerability-to-module impact analysis"
             cat vulnerability-impact/vulnerability-impact.md
