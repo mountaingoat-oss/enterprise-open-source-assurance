@@ -831,7 +831,7 @@ def assessment_inventory(assessment_id: str, q: str = "", offset: int = 0, limit
             where = " AND ".join(clauses)
             total = conn.execute(text("SELECT COUNT(*) FROM assessment_inventory_records WHERE " + where), params).scalar_one()
             package_rows = conn.execute(text("""SELECT package_id,document FROM assessment_inventory_records WHERE """ + where +
-                " ORDER BY lower(name),version,purl OFFSET :offset LIMIT :limit"), params).all()
+                " ORDER BY lower(name),version,purl LIMIT :limit OFFSET :offset"), params).all()
             page = [(pid,json.loads(doc)) for pid,doc in package_rows]
             page_ids = [pid for pid,_ in page]
             related = {kind:{} for kind in ("package_observations","package_module_associations","findings")}
