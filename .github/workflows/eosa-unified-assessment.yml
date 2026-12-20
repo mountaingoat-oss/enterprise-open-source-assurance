@@ -377,55 +377,58 @@ jobs:
             https://*/api/assessments/ingest/github) ;;
             *) echo "::error::EOSA_INGEST_URL must be the HTTPS GitHub ingestion endpoint."; exit 1 ;;
           esac
-      - name: Submit canonical inventory and OSV assessment to EOSA dashboard
+      - name: Register assessment and prepare bounded canonical inventory chunks
         shell: bash
+        env:
+          CHUNK_DIR: ${{ runner.temp }}/eosa-inventory-chunks
         run: |
           set -euo pipefail
           python - <<'PY'
           import json, os
           from pathlib import Path
-          inventory = json.loads(Path("canonical-inventory/canonical-inventory.json").read_text(encoding="utf-8"))
-          vulnerability_assessment = json.loads(Path("vulnerability-assessment/vulnerability-assessment.json").read_text(encoding="utf-8"))
-          sbom = json.loads(Path("sbom-evidence/sbom.cdx.json").read_text(encoding="utf-8"))
-          findings = {
-              "normalisation_method": "canonical-inventory-osv-scan",
-              "summary": vulnerability_assessment["summary"],
-              "findings": vulnerability_assessment["findings"],
-          }
-          payload = {
-              "assessment_id": os.environ["ASSESSMENT_ID"],
-              "source_commit": os.environ["SOURCE_COMMIT"],
-              "product": os.environ["PRODUCT_NAME"],
-              "findings_document": findings,
-              "evidence_document": {
-                  "sbom": sbom,
-                  "reconciliation": {
-                      "method": "syft-maven-canonical-purl-reconciliation",
-                      "summary": inventory["summary"],
-                  },
-                  "normalisation": findings,
-                  "scanner_summary": {
-                      "osv_scanner_version": Path("osv-evidence/osv-scanner-version.txt").read_text().strip(),
-                      "canonical_sbom_components": len(json.loads(Path("canonical-inventory/canonical-inventory.cdx.json").read_text()).get("components", [])),
-                  },
-              },
-              "canonical_inventory_document": inventory,
-              "vulnerability_assessment_document": vulnerability_assessment,
-          }
-          Path(os.environ["RUNNER_TEMP"], "eosa-ingest-payload.json").write_text(
-              json.dumps(payload, separators=(",", ":")), encoding="utf-8"
-          )
+          inventory=json.loads(Path("canonical-inventory/canonical-inventory.json").read_text(encoding="utf-8"))
+          assessment=json.loads(Path("vulnerability-assessment/vulnerability-assessment.json").read_text(encoding="utf-8"))
+          sbom=json.loads(Path("sbom-evidence/sbom.cdx.json").read_text(encoding="utf-8"))
+          findings={"normalisation_method":"canonical-inventory-osv-scan","summary":assessment["summary"],"findings":assessment["findings"]}
+          evidence={"sbom":sbom,"reconciliation":{"method":"syft-maven-canonical-purl-reconciliation","summary":inventory["summary"]},"normalisation":findings,"scanner_summary":{"osv_scanner_version":Path("osv-evidence/osv-scanner-version.txt").read_text().strip(),"canonical_sbom_components":len(json.loads(Path("canonical-inventory/canonical-inventory.cdx.json").read_text()).get("components",[]))}}
+          root=Path(os.environ["CHUNK_DIR"]); root.mkdir(parents=True,exist_ok=True)
+          (root/"registration.json").write_text(json.dumps({"assessment_id":os.environ["ASSESSMENT_ID"],"source_commit":os.environ["SOURCE_COMMIT"],"product":os.environ["PRODUCT_NAME"],"findings_document":findings,"evidence_document":evidence},separators=(",",":")),encoding="utf-8")
+          arrays={"canonical_packages":inventory["canonical_packages"],"package_observations":inventory["package_observations"],"package_module_associations":inventory["package_module_associations"],"findings":assessment["findings"],"unmatched_observations":assessment["unmatched_observations"]}
+          def split(items):
+              batches=[]; current=[]; size=2
+              for item in items:
+                  encoded=json.dumps(item,separators=(",",":"),ensure_ascii=False); n=len(encoded.encode("utf-8"))+(1 if current else 0)
+                  if current and size+n>1500000: batches.append(current); current=[]; size=2; n=len(encoded.encode("utf-8"))
+                  if n>1500000: raise SystemExit("A single inventory record exceeds 1.5 MB.")
+                  current.append(item); size+=n
+              if current: batches.append(current)
+              return batches
+          parts={k:split(v) for k,v in arrays.items()}; total=max(1,max(map(len,parts.values())))
+          metadata={"schema_version":inventory["schema_version"],"assessment_id":inventory["assessment_id"],"source_commit":inventory["source_commit"],"generation":inventory.get("generation",{}),"summary":inventory.get("summary",{}),"vulnerability_summary":assessment.get("summary",{}),"semantics":assessment.get("semantics",{})}
+          counts={k:len(v) for k,v in arrays.items()}
+          for i in range(total):
+              records={k:(parts[k][i] if i<len(parts[k]) else []) for k in arrays}
+              doc={"assessment_id":os.environ["ASSESSMENT_ID"],"source_commit":os.environ["SOURCE_COMMIT"],"product":os.environ["PRODUCT_NAME"],"chunk_index":i,"total_chunks":total,"expected_counts":counts,"metadata":metadata,"records":records}
+              target=root/f"chunk-{i:05d}.json"; target.write_text(json.dumps(doc,separators=(",",":"),ensure_ascii=False),encoding="utf-8")
+              if target.stat().st_size>10*1024*1024: raise SystemExit(f"Chunk {i} exceeds 10 MiB.")
+          (root/"finalize.json").write_text(json.dumps({"assessment_id":os.environ["ASSESSMENT_ID"]}),encoding="utf-8")
+          print(f"Prepared {total} chunks; record counts: {counts}")
           PY
-          gzip -n -c "$RUNNER_TEMP/eosa-ingest-payload.json" > "$RUNNER_TEMP/eosa-ingest-payload.json.gz"
-          echo "Compressed dashboard payload: $(du -h "$RUNNER_TEMP/eosa-ingest-payload.json.gz" | cut -f1)"
-          curl --fail --silent --show-error \
-            --connect-timeout 15 --max-time 180 \
-            --retry 5 --retry-all-errors --retry-delay 5 \
-            -X POST "$EOSA_INGEST_URL" \
-            -H "Authorization: Bearer $EOSA_INGEST_TOKEN" \
-            -H "Content-Type: application/json" \
-            -H "Content-Encoding: gzip" \
-            --data-binary "@$RUNNER_TEMP/eosa-ingest-payload.json.gz"
+      - name: Register assessment with EOSA dashboard
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail-with-body --silent --show-error --connect-timeout 20 --max-time 300 --retry 5 --retry-all-errors --retry-delay 5 -X POST "$EOSA_INGEST_URL" -H "Authorization: Bearer $EOSA_INGEST_TOKEN" -H "Content-Type: application/json" --data-binary "@$RUNNER_TEMP/eosa-inventory-chunks/registration.json"
+      - name: Upload canonical inventory chunks
+        shell: bash
+        run: |
+          set -euo pipefail
+          for chunk in "$RUNNER_TEMP"/eosa-inventory-chunks/chunk-*.json; do
+            curl --fail-with-body --silent --show-error --connect-timeout 20 --max-time 180 --retry 5 --retry-all-errors --retry-delay 3 -X POST "${EOSA_INGEST_URL}/chunk" -H "Authorization: Bearer $EOSA_INGEST_TOKEN" -H "Content-Type: application/json" --data-binary "@$chunk"
+            echo
+          done
+          curl --fail-with-body --silent --show-error --connect-timeout 20 --max-time 600 --retry 5 --retry-all-errors --retry-delay 5 -X POST "${EOSA_INGEST_URL}/finalize" -H "Authorization: Bearer $EOSA_INGEST_TOKEN" -H "Content-Type: application/json" --data-binary "@$RUNNER_TEMP/eosa-inventory-chunks/finalize.json"
+          echo
       - name: Persist complete dependency graph in EOSA
         shell: bash
         env:
