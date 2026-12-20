@@ -28,7 +28,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: eosa-unified-nifi-${{ github.ref }}-${{ github.run_id }}
+  group: eosa-unified-nifi-\${{ github.ref }}-\${{ github.run_id }}
   cancel-in-progress: false
 
 jobs:
@@ -36,13 +36,13 @@ jobs:
     name: Pin NiFi source revision
     runs-on: ubuntu-latest
     outputs:
-      source_commit: ${{ steps.source.outputs.commit }}
+      source_commit: \${{ steps.source.outputs.commit }}
     steps:
       - name: Checkout requested NiFi revision
         uses: actions/checkout@v4
         with:
           repository: mountaingoat-oss/nifi
-          ref: ${{ inputs.source_ref }}
+          ref: \${{ inputs.source_ref }}
           path: nifi
           persist-credentials: false
       - name: Record immutable source commit
@@ -54,156 +54,271 @@ jobs:
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
           echo "NiFi source commit: $commit" >> "$GITHUB_STEP_SUMMARY"
 
-  dependency-graph:
-    name: Build complete NiFi dependency graph
+  stage-1a-sbom:
+    name: Stage 1A - Generate Syft CycloneDX SBOM
     needs: resolve-source
-    uses: ./.github/workflows/maven-reactor-transitive-resolver.yml
-    with:
-      source_ref: ${{ needs.resolve-source.outputs.source_commit }}
-      modules: ""
-      max_modules: "0"
-      batch_count: ${{ inputs.batch_count }}
-      max_parallel: ${{ inputs.max_parallel }}
-    secrets: inherit
-
-  security-assessment:
-    name: Run source and SBOM security scans
-    needs: resolve-source
-    uses: ./.github/workflows/nifi-assessment.yml
-    with:
-      source_repository: mountaingoat-oss/nifi
-      product_name: ${{ inputs.product_name }}
-      source_ref: ${{ needs.resolve-source.outputs.source_commit }}
-      submit_dashboard: false
-    secrets: inherit
-
-  impact-and-report:
-    name: Reconcile inventory, match OSV advisories and publish unified report
-    needs: [resolve-source, dependency-graph, security-assessment]
-    if: ${{ needs.resolve-source.result == 'success' && needs.dependency-graph.result == 'success' && needs.security-assessment.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    env:
-      EOSA_INGEST_URL: ${{ secrets.EOSA_INGEST_URL }}
-      EOSA_INGEST_TOKEN: ${{ secrets.EOSA_INGEST_TOKEN }}
     steps:
-      - name: Validate mandatory EOSA dashboard configuration
+      - name: Checkout exact NiFi source revision
+        uses: actions/checkout@v4
+        with:
+          repository: mountaingoat-oss/nifi
+          ref: \${{ needs.resolve-source.outputs.source_commit }}
+          path: nifi
+          persist-credentials: false
+      - name: Verify source revision
+        shell: bash
+        env:
+          EXPECTED_COMMIT: \${{ needs.resolve-source.outputs.source_commit }}
+        run: |
+          set -euo pipefail
+          actual="$(git -C nifi rev-parse HEAD)"
+          test "$actual" = "$EXPECTED_COMMIT"
+          echo "SBOM source commit: $actual"
+      - name: Install pinned Syft
+        shell: bash
+        env:
+          SYFT_VERSION: "1.57.2"
+        run: |
+          set -euo pipefail
+          asset="syft_\${SYFT_VERSION}_linux_amd64.tar.gz"
+          base="https://github.com/anchore/syft/releases/download/v\${SYFT_VERSION}"
+          mkdir -p "$RUNNER_TEMP/syft"
+          curl --fail --location --silent --show-error "$base/$asset" -o "$RUNNER_TEMP/$asset"
+          curl --fail --location --silent --show-error "$base/syft_\${SYFT_VERSION}_checksums.txt" -o "$RUNNER_TEMP/syft-checksums.txt"
+          awk -v name="$asset" '$2 == name || $2 == "*" name { print; found=1 } END { if (!found) exit 1 }' \
+            "$RUNNER_TEMP/syft-checksums.txt" > "$RUNNER_TEMP/syft.sha256"
+          (cd "$RUNNER_TEMP" && sha256sum --check --strict syft.sha256)
+          tar -xzf "$RUNNER_TEMP/$asset" -C "$RUNNER_TEMP/syft"
+          install -m 0755 "$RUNNER_TEMP/syft/syft" "$RUNNER_TEMP/syft-bin"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/syft-bin" version
+      - name: Generate CycloneDX SBOM
         shell: bash
         run: |
           set -euo pipefail
-          if [[ -z "$EOSA_INGEST_URL" ]]; then
-            echo "::error::Repository secret EOSA_INGEST_URL is missing."
-            exit 1
-          fi
-          if [[ -z "$EOSA_INGEST_TOKEN" ]]; then
-            echo "::error::Repository secret EOSA_INGEST_TOKEN is missing."
-            exit 1
-          fi
-          case "$EOSA_INGEST_URL" in
-            https://*/api/assessments/ingest/github) ;;
-            *) echo "::error::EOSA_INGEST_URL must be the HTTPS GitHub ingestion endpoint."; exit 1 ;;
-          esac
-          echo "EOSA dashboard publication is configured."
+          mkdir -p sbom-evidence
+          "$RUNNER_TEMP/syft-bin" scan nifi -o cyclonedx-json=sbom-evidence/sbom.cdx.json
+          test -s sbom-evidence/sbom.cdx.json
+          git -C nifi rev-parse HEAD > sbom-evidence/source-commit.txt
+          "$RUNNER_TEMP/syft-bin" version > sbom-evidence/syft-version.txt
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          sbom = json.loads(Path("sbom-evidence/sbom.cdx.json").read_text())
+          components = sbom.get("components")
+          if not isinstance(components, list):
+              raise SystemExit("Syft did not produce a CycloneDX components array.")
+          print(f"Syft generated {len(components)} SBOM components.")
+          PY
+      - name: Upload Syft SBOM evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: nifi-syft-sbom-\${{ needs.resolve-source.outputs.source_commit }}
+          path: sbom-evidence/
+          if-no-files-found: error
+          retention-days: 30
+
+  stage-1b-dependency-graph:
+    name: Stage 1B - Resolve complete Maven dependency graph
+    needs: resolve-source
+    uses: ./.github/workflows/maven-reactor-transitive-resolver.yml
+    with:
+      source_ref: \${{ needs.resolve-source.outputs.source_commit }}
+      modules: ""
+      max_modules: "0"
+      batch_count: \${{ inputs.batch_count }}
+      max_parallel: \${{ inputs.max_parallel }}
+    secrets: inherit
+
+  reconcile-and-assess:
+    name: Stage 2 - Reconcile inventory; Stage 3 - OSV assessment
+    needs: [resolve-source, stage-1a-sbom, stage-1b-dependency-graph]
+    if: \${{ needs.resolve-source.result == 'success' && needs.stage-1a-sbom.result == 'success' && needs.stage-1b-dependency-graph.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      EOSA_INGEST_URL: \${{ secrets.EOSA_INGEST_URL }}
+      EOSA_INGEST_TOKEN: \${{ secrets.EOSA_INGEST_TOKEN }}
+      ASSESSMENT_ID: \${{ github.run_id }}
+      SOURCE_COMMIT: \${{ needs.resolve-source.outputs.source_commit }}
+      PRODUCT_NAME: \${{ inputs.product_name }}
+    steps:
       - name: Checkout EOSA
         uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Download complete dependency graph
+      - name: Download Syft SBOM
         uses: actions/download-artifact@v4
         with:
-          name: nifi-transitive-dependency-graph-${{ needs.resolve-source.outputs.source_commit }}
+          name: nifi-syft-sbom-\${{ needs.resolve-source.outputs.source_commit }}
+          path: sbom-evidence
+      - name: Download complete Maven dependency graph
+        uses: actions/download-artifact@v4
+        with:
+          name: nifi-transitive-dependency-graph-\${{ needs.resolve-source.outputs.source_commit }}
           path: graph-evidence
-      - name: Download source assessment evidence
-        uses: actions/download-artifact@v4
-        with:
-          name: eosa-source-assessment-${{ github.run_id }}
-          path: source-evidence
-      - name: Verify evidence belongs to the same source commit
+      - name: Verify Stage 1 evidence identity and completeness
         shell: bash
-        env:
-          EXPECTED_COMMIT: ${{ needs.resolve-source.outputs.source_commit }}
         run: |
           set -euo pipefail
-          test "$(cat source-evidence/source-commit.txt)" = "$EXPECTED_COMMIT"
+          test "$(cat sbom-evidence/source-commit.txt)" = "$SOURCE_COMMIT"
           python - <<'PY'
           import json, os
           from pathlib import Path
+          expected = os.environ["SOURCE_COMMIT"]
           graph = json.loads(Path("graph-evidence/transitive-dependency-graph.json").read_text())
-          expected = os.environ["EXPECTED_COMMIT"]
+          sbom = json.loads(Path("sbom-evidence/sbom.cdx.json").read_text())
           if graph.get("source_commit") != expected:
-              raise SystemExit("Dependency graph source commit mismatch.")
+              raise SystemExit("Maven graph source commit mismatch.")
           if graph.get("schema_version") != "1.4-reactor-transitive-batched-occurrences":
-              raise SystemExit("Expected dependency graph schema 1.4.")
+              raise SystemExit("Expected Maven graph schema 1.4.")
           if graph.get("collection_status") != "complete":
-              raise SystemExit("Dependency graph incomplete; refusing impact analysis.")
+              raise SystemExit("Maven dependency graph is incomplete.")
           if not (graph.get("modules_discovered") == graph.get("modules_selected") == graph.get("modules_resolved")):
-              raise SystemExit("Dependency graph module coverage incomplete.")
+              raise SystemExit("Maven graph module coverage is incomplete.")
           if graph.get("modules_failed") != 0 or graph.get("integrity_errors"):
-              raise SystemExit("Dependency graph has failed modules or integrity errors.")
+              raise SystemExit("Maven graph contains failed modules or integrity errors.")
           unresolved = (graph.get("resolution_completeness") or {}).get("unresolved_internal_reactor_dependency_count", 0)
           if unresolved:
-              raise SystemExit(f"Dependency graph has {unresolved} unresolved internal reactor dependencies.")
-          sbom = json.loads(Path("source-evidence/sbom.cdx.json").read_text())
-          for scan_name in ("osv.json", "osv-sbom.json"):
-              scan = json.loads(Path("source-evidence", scan_name).read_text())
-              if not isinstance(scan.get("results", []), list):
-                  raise SystemExit(f"{scan_name} has no valid results array.")
+              raise SystemExit(f"Maven graph has {unresolved} unresolved internal reactor dependencies.")
           if not isinstance(sbom.get("components"), list):
-              raise SystemExit("CycloneDX SBOM has no components array.")
-          print(f"Validated {graph['modules_resolved']} Maven modules and {len(sbom['components'])} SBOM components.")
+              raise SystemExit("Syft SBOM components array is missing.")
+          print(f"Stage 1 verified: {graph['modules_resolved']} Maven modules; {len(sbom['components'])} Syft components.")
           PY
-      - name: Build evidence-first canonical package inventory
+      - name: Stage 2 - Build canonical inventory from Syft and Maven evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p canonical-inventory osv-evidence vulnerability-assessment
+          printf '{"results":[]}\n' > osv-evidence/osv-source-empty.json
+          printf '{"results":[]}\n' > osv-evidence/osv-sbom-empty.json
+          python scripts/canonical_inventory.py \
+            --sbom sbom-evidence/sbom.cdx.json \
+            --graph graph-evidence/transitive-dependency-graph.json \
+            --osv-source osv-evidence/osv-source-empty.json \
+            --osv-sbom osv-evidence/osv-sbom-empty.json \
+            --assessment-id "$ASSESSMENT_ID" \
+            --source-commit "$SOURCE_COMMIT" \
+            --output canonical-inventory/stage2-inventory.json
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          inventory = json.loads(Path("canonical-inventory/stage2-inventory.json").read_text())
+          summary = inventory["summary"]
+          print("Stage 2 canonical inventory:", json.dumps(summary, sort_keys=True))
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as stream:
+              stream.write("## Stage 2 - Canonical inventory\n\n")
+              stream.write(f"- Canonical packages: {summary['canonical_packages']}\n")
+              stream.write(f"- Syft observations: {summary['syft_observations']}\n")
+              stream.write(f"- Maven observations: {summary['maven_observations']}\n")
+              stream.write(f"- Module associations: {summary['module_associations']}\n")
+          PY
+      - name: Create CycloneDX SBOM from canonical inventory
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          inventory = json.loads(Path("canonical-inventory/stage2-inventory.json").read_text())
+          components = []
+          for package in inventory["canonical_packages"]:
+              purl = package.get("purl")
+              version = package.get("version")
+              name = package.get("name")
+              if not purl or not version or not name:
+                  continue
+              display_name = f"{package['namespace']}:{name}" if package.get("namespace") else name
+              components.append({
+                  "type": "library",
+                  "bom-ref": purl,
+                  "name": display_name,
+                  "version": version,
+                  "purl": purl,
+                  "properties": [{"name": "eosa:package_id", "value": package["package_id"]}],
+              })
+          document = {
+              "bomFormat": "CycloneDX",
+              "specVersion": "1.5",
+              "serialNumber": "urn:uuid:00000000-0000-4000-8000-000000000001",
+              "version": 1,
+              "metadata": {"component": {"type": "application", "name": "EOSA canonical inventory"}},
+              "components": components,
+          }
+          Path("canonical-inventory/canonical-inventory.cdx.json").write_text(
+              json.dumps(document, indent=2) + "\n", encoding="utf-8"
+          )
+          print(f"Created canonical CycloneDX SBOM with {len(components)} components.")
+          if not components:
+              raise SystemExit("Canonical inventory produced no scannable PURL/version components.")
+          PY
+      - name: Install pinned OSV-Scanner
         shell: bash
         env:
-          ASSESSMENT_ID: ${{ github.run_id }}
-          SOURCE_COMMIT: ${{ needs.resolve-source.outputs.source_commit }}
+          OSV_SCANNER_VERSION: "2.7.1"
+        run: |
+          set -euo pipefail
+          asset="osv-scanner_linux_amd64"
+          base="https://github.com/google/osv-scanner/releases/download/v\${OSV_SCANNER_VERSION}"
+          curl --fail --location --silent --show-error "$base/$asset" -o "$RUNNER_TEMP/$asset"
+          curl --fail --location --silent --show-error "$base/osv-scanner_SHA256SUMS" -o "$RUNNER_TEMP/osv-scanner_SHA256SUMS"
+          awk -v name="$asset" '$2 == name || $2 == "*" name { print; found=1 } END { if (!found) exit 1 }' \
+            "$RUNNER_TEMP/osv-scanner_SHA256SUMS" > "$RUNNER_TEMP/osv-scanner.sha256"
+          (cd "$RUNNER_TEMP" && sha256sum --check --strict osv-scanner.sha256)
+          install -m 0755 "$RUNNER_TEMP/$asset" "$RUNNER_TEMP/osv-scanner"
+          "$RUNNER_TEMP/osv-scanner" --version
+      - name: Stage 3 - Scan canonical inventory SBOM against OSV
+        shell: bash
+        run: |
+          set +e
+          "$RUNNER_TEMP/osv-scanner" scan source --all-packages --format json \
+            --output-file osv-evidence/osv-canonical.json \
+            -L canonical-inventory/canonical-inventory.cdx.json
+          rc=$?
+          set -e
+          case "$rc" in
+            0) echo "completed-no-findings" > osv-evidence/osv-status.txt ;;
+            1) echo "completed-with-findings" > osv-evidence/osv-status.txt ;;
+            128) echo "completed-no-supported-packages-detected" > osv-evidence/osv-status.txt ;;
+            *) echo "scanner-error-exit-$rc" > osv-evidence/osv-status.txt; exit "$rc" ;;
+          esac
+          test -s osv-evidence/osv-canonical.json
+          "$RUNNER_TEMP/osv-scanner" --version > osv-evidence/osv-scanner-version.txt
+      - name: Finalize canonical inventory with Stage 3 OSV observations
+        shell: bash
         run: |
           set -euo pipefail
           python scripts/canonical_inventory.py \
-            --sbom source-evidence/sbom.cdx.json \
+            --sbom sbom-evidence/sbom.cdx.json \
             --graph graph-evidence/transitive-dependency-graph.json \
-            --osv-source source-evidence/osv.json \
-            --osv-sbom source-evidence/osv-sbom.json \
+            --osv-source osv-evidence/osv-source-empty.json \
+            --osv-sbom osv-evidence/osv-canonical.json \
             --assessment-id "$ASSESSMENT_ID" \
             --source-commit "$SOURCE_COMMIT" \
             --output canonical-inventory/canonical-inventory.json
-          python - <<'PY'
-          import json, os
-          from pathlib import Path
-          inventory = json.loads(Path("canonical-inventory/canonical-inventory.json").read_text())
-          summary = inventory["summary"]
-          print("Canonical inventory:", json.dumps(summary, sort_keys=True))
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as stream:
-              stream.write("## Canonical package inventory\\n\\n")
-              stream.write(f"- Source observations: {summary['observations']}\\n")
-              stream.write(f"- Canonical packages: {summary['canonical_packages']}\\n")
-              stream.write(f"- Module associations: {summary['module_associations']}\\n")
-              stream.write(f"- Unmatched observations: {summary['unmatched_observations']}\\n")
-          PY
-      - name: Match OSV advisories against canonical packages
-        run: |
-          set -euo pipefail
           python scripts/vulnerability_matching.py \
             --inventory canonical-inventory/canonical-inventory.json \
             --output vulnerability-assessment/vulnerability-assessment.json
           python - <<'PY'
           import json
           from pathlib import Path
-          result = json.loads(Path("vulnerability-assessment/vulnerability-assessment.json").read_text())
-          print("Canonical OSV matching:", json.dumps(result["summary"], sort_keys=True))
+          inventory = json.loads(Path("canonical-inventory/canonical-inventory.json").read_text())
+          assessment = json.loads(Path("vulnerability-assessment/vulnerability-assessment.json").read_text())
+          print("Final canonical inventory:", json.dumps(inventory["summary"], sort_keys=True))
+          print("Stage 3 OSV assessment:", json.dumps(assessment["summary"], sort_keys=True))
           PY
       - name: Assemble unified assessment package
         shell: bash
-        env:
-          SOURCE_COMMIT: ${{ needs.resolve-source.outputs.source_commit }}
-          PRODUCT_NAME: ${{ inputs.product_name }}
         run: |
           set -euo pipefail
           mkdir -p unified-assessment
-          cp -a source-evidence unified-assessment/source-evidence
+          cp -a sbom-evidence unified-assessment/sbom-evidence
           cp -a graph-evidence unified-assessment/dependency-graph
-          cp -a vulnerability-assessment unified-assessment/vulnerability-assessment
           cp -a canonical-inventory unified-assessment/canonical-inventory
+          cp -a osv-evidence unified-assessment/osv-evidence
+          cp -a vulnerability-assessment unified-assessment/vulnerability-assessment
           python - <<'PY' > vulnerability-assessment/stage3-summary.txt
           import json
           from pathlib import Path
@@ -219,81 +334,80 @@ jobs:
             echo "- Repository: mountaingoat-oss/nifi"
             echo "- Source commit: $SOURCE_COMMIT"
             echo
-            echo "## Dependency graph summary"
+            echo "## Stage 1A - Syft SBOM"
+            echo "CycloneDX SBOM generated from the pinned NiFi source revision."
+            echo
+            echo "## Stage 1B - Maven dependency graph"
             cat graph-evidence/resolver-summary.json
             echo
-            echo "## Source assurance and scanner evidence"
-            cat source-evidence/assessment-report.md
+            echo "## Stage 2 - Canonical package inventory"
+            python -c 'import json; print(json.dumps(json.load(open("canonical-inventory/canonical-inventory.json"))["summary"], indent=2, sort_keys=True))'
             echo
-            echo "## Canonical package inventory"
-            echo "Inventory JSON is included in the canonical-inventory directory of the unified artifact."
-            echo
-            echo "## Stage 3: OSV matches against canonical packages"
+            echo "## Stage 3 - OSV assessment against canonical packages"
             cat vulnerability-assessment/stage3-summary.txt
             echo
             echo "## Interpretation"
-            echo "Canonical package matches establish package/advisory identity only. Maven module associations establish dependency presence, not vulnerable-code reachability or exploitability. Unmatched observations remain visible; applicability is not assessed in this workflow."
+            echo "The OSV scan input is generated from the reconciled canonical inventory, not independently discovered source manifests or the original Syft SBOM. Package/advisory matches do not prove vulnerable-code reachability or exploitability. Applicability is not assessed."
           } > unified-assessment/unified-assessment.md
           {
             echo "## EOSA Unified NiFi Assessment"
             echo
             echo "- Product: $PRODUCT_NAME"
             echo "- Source commit: $SOURCE_COMMIT"
-            echo "- Complete report and evidence: downloadable workflow artifact"
-            echo "- Full report is kept in the artifact to respect GitHub's 1 MiB job-summary limit."
+            echo "- Canonical packages: $(python -c 'import json; print(json.load(open("canonical-inventory/canonical-inventory.json"))["summary"]["canonical_packages"])')"
+            echo "- OSV package/advisory matches: $(python -c 'import json; print(json.load(open("vulnerability-assessment/vulnerability-assessment.json"))["summary"]["matched_package_advisory_pairs"])')"
+            echo "- Full evidence: downloadable workflow artifact"
           } >> "$GITHUB_STEP_SUMMARY"
-      - name: Upload single unified assessment artifact
+      - name: Upload unified assessment artifact
         uses: actions/upload-artifact@v4
         with:
-          name: eosa-unified-nifi-assessment-${{ github.run_id }}
+          name: eosa-unified-nifi-assessment-\${{ github.run_id }}
           path: unified-assessment/
           if-no-files-found: error
           retention-days: 90
-      - name: Submit normalized findings to EOSA dashboard
+      - name: Validate mandatory EOSA dashboard configuration
         shell: bash
-        env:
-          ASSESSMENT_ID: ${{ github.run_id }}
-          SOURCE_COMMIT: ${{ needs.resolve-source.outputs.source_commit }}
-          PRODUCT: ${{ inputs.product_name }}
-          INVENTORY_FILE: ${{ github.workspace }}/canonical-inventory/canonical-inventory.json
-          VULNERABILITY_FILE: ${{ github.workspace }}/vulnerability-assessment/vulnerability-assessment.json
-          EVIDENCE_DIR: ${{ github.workspace }}/source-evidence
         run: |
           set -euo pipefail
+          if [[ -z "$EOSA_INGEST_URL" || -z "$EOSA_INGEST_TOKEN" ]]; then
+            echo "::error::EOSA_INGEST_URL and EOSA_INGEST_TOKEN repository secrets are required."
+            exit 1
+          fi
           case "$EOSA_INGEST_URL" in
             https://*/api/assessments/ingest/github) ;;
             *) echo "::error::EOSA_INGEST_URL must be the HTTPS GitHub ingestion endpoint."; exit 1 ;;
           esac
+      - name: Submit canonical inventory and OSV assessment to EOSA dashboard
+        shell: bash
+        run: |
+          set -euo pipefail
           python - <<'PY'
           import json, os
           from pathlib import Path
-          inventory = json.loads(Path(os.environ["INVENTORY_FILE"]).read_text(encoding="utf-8"))
-          vulnerability_assessment = json.loads(Path(os.environ["VULNERABILITY_FILE"]).read_text(encoding="utf-8"))
-          findings = {"normalisation_method": "canonical-package-osv-matching",
-                      "summary": vulnerability_assessment["summary"],
-                      "findings": vulnerability_assessment["findings"]}
-          evidence_dir = Path(os.environ["EVIDENCE_DIR"])
-          sbom = json.loads((evidence_dir / "sbom.cdx.json").read_text(encoding="utf-8"))
-          reconciliation = json.loads((evidence_dir / "package-reconciliation.json").read_text(encoding="utf-8"))
-          source_scan = json.loads((evidence_dir / "osv.json").read_text(encoding="utf-8"))
-          sbom_scan = json.loads((evidence_dir / "osv-sbom.json").read_text(encoding="utf-8"))
-          scanner_summary = {
-              "osv_source_status": (evidence_dir / "osv-status.txt").read_text(encoding="utf-8").strip(),
-              "osv_sbom_status": (evidence_dir / "osv-sbom-status.txt").read_text(encoding="utf-8").strip(),
-              "tool_versions": (evidence_dir / "tool-versions.txt").read_text(encoding="utf-8").splitlines(),
-              "osv_source_package_records": sum(len(x.get("packages", [])) for x in source_scan.get("results", [])),
-              "osv_sbom_package_records": sum(len(x.get("packages", [])) for x in sbom_scan.get("results", [])),
+          inventory = json.loads(Path("canonical-inventory/canonical-inventory.json").read_text(encoding="utf-8"))
+          vulnerability_assessment = json.loads(Path("vulnerability-assessment/vulnerability-assessment.json").read_text(encoding="utf-8"))
+          sbom = json.loads(Path("sbom-evidence/sbom.cdx.json").read_text(encoding="utf-8"))
+          findings = {
+              "normalisation_method": "canonical-inventory-osv-scan",
+              "summary": vulnerability_assessment["summary"],
+              "findings": vulnerability_assessment["findings"],
           }
           payload = {
               "assessment_id": os.environ["ASSESSMENT_ID"],
               "source_commit": os.environ["SOURCE_COMMIT"],
-              "product": os.environ["PRODUCT"],
+              "product": os.environ["PRODUCT_NAME"],
               "findings_document": findings,
               "evidence_document": {
                   "sbom": sbom,
-                  "reconciliation": reconciliation,
+                  "reconciliation": {
+                      "method": "syft-maven-canonical-purl-reconciliation",
+                      "summary": inventory["summary"],
+                  },
                   "normalisation": findings,
-                  "scanner_summary": scanner_summary,
+                  "scanner_summary": {
+                      "osv_scanner_version": Path("osv-evidence/osv-scanner-version.txt").read_text().strip(),
+                      "canonical_sbom_components": len(json.loads(Path("canonical-inventory/canonical-inventory.cdx.json").read_text()).get("components", [])),
+                  },
               },
               "canonical_inventory_document": inventory,
               "vulnerability_assessment_document": vulnerability_assessment,
@@ -315,26 +429,17 @@ jobs:
       - name: Persist complete dependency graph in EOSA
         shell: bash
         env:
-          ASSESSMENT_ID: ${{ github.run_id }}
-          SOURCE_COMMIT: ${{ needs.resolve-source.outputs.source_commit }}
-          PRODUCT: ${{ inputs.product_name }}
-          GRAPH_FILE: ${{ github.workspace }}/graph-evidence/transitive-dependency-graph.json
-          CHUNK_DIR: ${{ runner.temp }}/eosa-graph-chunks
+          GRAPH_FILE: \${{ github.workspace }}/graph-evidence/transitive-dependency-graph.json
+          CHUNK_DIR: \${{ runner.temp }}/eosa-graph-chunks
         run: |
           set -euo pipefail
-          case "$EOSA_INGEST_URL" in
-            https://*/api/assessments/ingest/github) ;;
-            *) echo "::error::EOSA_INGEST_URL must be the HTTPS GitHub ingestion endpoint."; exit 1 ;;
-          esac
-          GRAPH_INGEST_URL="${EOSA_INGEST_URL%/api/assessments/ingest/github}/api/graphs/ingest/github"
+          GRAPH_INGEST_URL="\${EOSA_INGEST_URL%/api/assessments/ingest/github}/api/graphs/ingest/github"
           mkdir -p "$CHUNK_DIR"
           python - <<'PY'
-          import json, os, sys, time
+          import json, os, time
           from pathlib import Path
-
           started = time.monotonic()
           graph_path = Path(os.environ["GRAPH_FILE"])
-          print(f"Reading dependency graph ({graph_path.stat().st_size / (1024 * 1024):.1f} MiB)...", flush=True)
           graph = json.loads(graph_path.read_text(encoding="utf-8"))
           if graph.get("source_commit") != os.environ["SOURCE_COMMIT"]:
               raise SystemExit("Refusing to upload a graph from a different source commit.")
@@ -342,43 +447,34 @@ jobs:
           if not arrays["module_results"]:
               raise SystemExit("Dependency graph has no module_results.")
           metadata_json = json.dumps(graph, separators=(",", ":"), ensure_ascii=False)
-          target = 2 * 1024 * 1024
-          max_record = 8 * 1024 * 1024
-
+          target, max_record = 2 * 1024 * 1024, 8 * 1024 * 1024
           def split(items, label):
-              parts, current, current_bytes = [], [], 2  # opening/closing brackets
+              parts, current, current_bytes = [], [], 2
               for number, item in enumerate(items, 1):
                   encoded = json.dumps(item, separators=(",", ":"), ensure_ascii=False)
                   size = len(encoded.encode("utf-8"))
                   if size > max_record:
-                      raise SystemExit(f"{label} record {number} is {size} bytes; exceeds 8 MiB safety limit.")
-                  required = size + (1 if current else 0)  # comma separator
+                      raise SystemExit(f"{label} record {number} exceeds 8 MiB.")
+                  required = size + (1 if current else 0)
                   if current and current_bytes + required > target:
                       parts.append(current)
-                      current, current_bytes = [], 2
-                      required = size
+                      current, current_bytes, required = [], 2, size
                   current.append(encoded)
                   current_bytes += required
-                  if number % 1000 == 0:
-                      print(f"Prepared {label}: {number}/{len(items)} records; {len(parts)} chunks closed.", flush=True)
               if current:
                   parts.append(current)
-              print(f"Prepared {label}: {len(items)} records in {len(parts)} chunks.", flush=True)
+              print(f"{label}: {len(items)} records in {len(parts)} chunks.")
               return parts
-
           split_arrays = {key: split(value, key) for key, value in arrays.items()}
           total = max(len(parts) for parts in split_arrays.values())
           out = Path(os.environ["CHUNK_DIR"])
           out.mkdir(parents=True, exist_ok=True)
-
-          def scalar(value):
-              return json.dumps(value, ensure_ascii=False)
-
+          scalar = lambda value: json.dumps(value, ensure_ascii=False)
           for index in range(total):
               fields = [
                   '"assessment_id":' + scalar(os.environ["ASSESSMENT_ID"]),
                   '"source_commit":' + scalar(os.environ["SOURCE_COMMIT"]),
-                  '"product":' + scalar(os.environ["PRODUCT"]),
+                  '"product":' + scalar(os.environ["PRODUCT_NAME"]),
                   '"chunk_index":' + str(index),
                   '"total_chunks":' + str(total),
                   '"graph_metadata":' + metadata_json,
@@ -386,29 +482,19 @@ jobs:
               for key in ("module_results", "nodes", "edges"):
                   records = split_arrays[key][index] if index < len(split_arrays[key]) else []
                   fields.append(scalar(key) + ':[' + ",".join(records) + ']')
-              payload_text = "{" + ",".join(fields) + "}"
-              payload_bytes = payload_text.encode("utf-8")
-              if len(payload_bytes) > 10 * 1024 * 1024:
-                  raise SystemExit(f"chunk-{index:04d}.json is {len(payload_bytes)} bytes; exceeds 10 MiB server limit.")
-              path = out / f"chunk-{index:04d}.json"
-              path.write_bytes(payload_bytes)
-              print(f"Prepared chunk {index + 1}/{total}: {len(payload_bytes) / (1024 * 1024):.2f} MiB", flush=True)
-
+              data = ("{" + ",".join(fields) + "}").encode("utf-8")
+              if len(data) > 10 * 1024 * 1024:
+                  raise SystemExit(f"Graph chunk {index} exceeds 10 MiB.")
+              (out / f"chunk-{index:04d}.json").write_bytes(data)
           finalize = {
               "assessment_id": os.environ["ASSESSMENT_ID"],
-              "product": os.environ["PRODUCT"],
+              "product": os.environ["PRODUCT_NAME"],
               "expected_modules": len(arrays["module_results"]),
           }
           (out / "finalize.json").write_text(json.dumps(finalize), encoding="utf-8")
-          print(
-              f"Prepared {total} chunks: {len(arrays['module_results'])} modules, "
-              f"{len(arrays['nodes'])} nodes, {len(arrays['edges'])} edges "
-              f"in {time.monotonic() - started:.1f}s.",
-              flush=True,
-          )
+          print(f"Prepared {total} graph chunks in {time.monotonic() - started:.1f}s.")
           PY
           for chunk in "$CHUNK_DIR"/chunk-*.json; do
-            echo "Uploading $(basename "$chunk") ($(du -h "$chunk" | cut -f1))"
             curl --fail-with-body --silent --show-error \
               --connect-timeout 20 --max-time 180 --retry 3 --retry-delay 5 \
               -X POST "$GRAPH_INGEST_URL/chunk" \
@@ -417,7 +503,6 @@ jobs:
               --data-binary "@$chunk"
             echo
           done
-          echo "Finalizing graph snapshot..."
           curl --fail-with-body --silent --show-error \
             --connect-timeout 20 --max-time 600 --retry 3 --retry-delay 5 \
             -X POST "$GRAPH_INGEST_URL/finalize" \
