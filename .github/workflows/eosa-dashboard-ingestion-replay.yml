@@ -1,0 +1,157 @@
+name: EOSA Dashboard Ingestion Replay (Temporary)
+
+on:
+  workflow_dispatch:
+    inputs:
+      artifact_run_id:
+        description: "Completed EOSA assessment run ID whose artifact should be replayed"
+        required: true
+        default: "50640383575"
+        type: string
+      product_name:
+        description: "Product display name used for ingestion"
+        required: true
+        default: "Apache NiFi"
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: eosa-dashboard-ingestion-replay-${{ inputs.artifact_run_id }}
+  cancel-in-progress: false
+
+jobs:
+  replay-ingestion:
+    name: Replay existing assessment into EOSA dashboard
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      EOSA_INGEST_URL: ${{ secrets.EOSA_INGEST_URL }}
+      EOSA_INGEST_TOKEN: ${{ secrets.EOSA_INGEST_TOKEN }}
+      ASSESSMENT_ID: ${{ inputs.artifact_run_id }}
+      PRODUCT_NAME: ${{ inputs.product_name }}
+    steps:
+      - name: Validate dashboard configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$EOSA_INGEST_URL" || -z "$EOSA_INGEST_TOKEN" ]]; then
+            echo "::error::EOSA_INGEST_URL and EOSA_INGEST_TOKEN repository secrets are required."
+            exit 1
+          fi
+          case "$EOSA_INGEST_URL" in
+            https://*/api/assessments/ingest/github) ;;
+            *) echo "::error::EOSA_INGEST_URL must be the HTTPS GitHub ingestion endpoint."; exit 1 ;;
+          esac
+
+      - name: Download existing unified assessment artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: eosa-unified-nifi-assessment-${{ inputs.artifact_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: ${{ github.repository }}
+          run-id: ${{ inputs.artifact_run_id }}
+          path: assessment-artifact
+
+      - name: Verify artifact and rebuild the original ingestion payload
+        id: payload
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s assessment-artifact/canonical-inventory/canonical-inventory.json
+          test -s assessment-artifact/vulnerability-assessment/vulnerability-assessment.json
+          test -s assessment-artifact/sbom-evidence/sbom.cdx.json
+          test -s assessment-artifact/sbom-evidence/source-commit.txt
+          test -s assessment-artifact/osv-evidence/osv-scanner-version.txt
+
+          SOURCE_COMMIT="$(tr -d '\r\n' < assessment-artifact/sbom-evidence/source-commit.txt)"
+          if [[ ! "$SOURCE_COMMIT" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+            echo "::error::Artifact contains an invalid source commit."
+            exit 1
+          fi
+          echo "source_commit=$SOURCE_COMMIT" >> "$GITHUB_OUTPUT"
+
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+
+          root = Path("assessment-artifact")
+          inventory = json.loads((root / "canonical-inventory/canonical-inventory.json").read_text(encoding="utf-8"))
+          vulnerability_assessment = json.loads((root / "vulnerability-assessment/vulnerability-assessment.json").read_text(encoding="utf-8"))
+          sbom = json.loads((root / "sbom-evidence/sbom.cdx.json").read_text(encoding="utf-8"))
+          canonical_sbom = json.loads((root / "canonical-inventory/canonical-inventory.cdx.json").read_text(encoding="utf-8"))
+
+          findings = {
+              "normalisation_method": "canonical-inventory-osv-scan",
+              "summary": vulnerability_assessment["summary"],
+              "findings": vulnerability_assessment["findings"],
+          }
+          payload = {
+              "assessment_id": os.environ["ASSESSMENT_ID"],
+              "source_commit": (root / "sbom-evidence/source-commit.txt").read_text(encoding="utf-8").strip(),
+              "product": os.environ["PRODUCT_NAME"],
+              "findings_document": findings,
+              "evidence_document": {
+                  "sbom": sbom,
+                  "reconciliation": {
+                      "method": "syft-maven-canonical-purl-reconciliation",
+                      "summary": inventory["summary"],
+                  },
+                  "normalisation": findings,
+                  "scanner_summary": {
+                      "osv_scanner_version": (root / "osv-evidence/osv-scanner-version.txt").read_text(encoding="utf-8").strip(),
+                      "canonical_sbom_components": len(canonical_sbom.get("components", [])),
+                  },
+              },
+              "canonical_inventory_document": inventory,
+              "vulnerability_assessment_document": vulnerability_assessment,
+          }
+          Path(os.environ["RUNNER_TEMP"], "eosa-ingest-payload.json").write_text(
+              json.dumps(payload, separators=(",", ":")), encoding="utf-8"
+          )
+          PY
+
+          python - <<'PY'
+          import gzip, os
+          from pathlib import Path
+          source = Path(os.environ["RUNNER_TEMP"]) / "eosa-ingest-payload.json"
+          target = Path(os.environ["RUNNER_TEMP"]) / "eosa-ingest-payload.json.gz"
+          with source.open("rb") as src, target.open("wb") as raw:
+              with gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as compressed:
+                  while chunk := src.read(1024 * 1024):
+                      compressed.write(chunk)
+          print(f"Uncompressed payload: {source.stat().st_size / 1024 / 1024:.2f} MiB")
+          print(f"Compressed payload:   {target.stat().st_size / 1024 / 1024:.2f} MiB")
+          PY
+
+      - name: Submit replay payload and expose complete API response
+        shell: bash
+        run: |
+          set -euo pipefail
+          response_file="$RUNNER_TEMP/eosa-ingest-response.txt"
+          status="$(
+            curl --silent --show-error \
+              --connect-timeout 15 --max-time 300 \
+              --output "$response_file" \
+              --write-out '%{http_code}' \
+              -X POST "$EOSA_INGEST_URL" \
+              -H "Authorization: Bearer $EOSA_INGEST_TOKEN" \
+              -H "Content-Type: application/json" \
+              -H "Content-Encoding: gzip" \
+              --data-binary "@$RUNNER_TEMP/eosa-ingest-payload.json.gz"
+          )"
+          echo "Dashboard HTTP status: $status"
+          echo "Dashboard response body:"
+          if [[ -s "$response_file" ]]; then
+            cat "$response_file"
+            echo
+          else
+            echo "(empty response body)"
+          fi
+          if [[ ! "$status" =~ ^2[0-9][0-9]$ ]]; then
+            echo "::error::EOSA dashboard ingestion replay failed with HTTP $status."
+            exit 1
+          fi
+          echo "Dashboard ingestion replay succeeded."
