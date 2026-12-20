@@ -240,6 +240,7 @@ def _osv_observations(document: dict, scanner: str, assessment_id: str,
                         "package_name": package.get("name"),
                         "package_version": package.get("version"),
                         "advisory_ids": advisory_ids,
+                        "vulnerability_id": vulnerability.get("id"),
                         "severity": group.get("max_severity") or
                             (vulnerability.get("database_specific") or {}).get("severity"),
                         "summary": vulnerability.get("summary"),
@@ -249,6 +250,27 @@ def _osv_observations(document: dict, scanner: str, assessment_id: str,
                             for version_range in affected.get("ranges", [])
                             for event in version_range.get("events", [])
                             if event.get("fixed")
+                        }),
+                        "affected_versions": sorted({
+                            str(version)
+                            for affected in vulnerability.get("affected", [])
+                            for version in affected.get("versions", [])
+                            if version
+                        }),
+                        "affected_ranges": [
+                            {
+                                "affected_package": affected.get("package") or {},
+                                "type": version_range.get("type"),
+                                "events": version_range.get("events", []),
+                                "database_specific": version_range.get("database_specific", {}),
+                            }
+                            for affected in vulnerability.get("affected", [])
+                            for version_range in affected.get("ranges", [])
+                        ],
+                        "references": sorted({
+                            str(reference.get("url"))
+                            for reference in vulnerability.get("references", [])
+                            if reference.get("url")
                         }),
                         "result_index": result_index,
                         "package_index": package_index,
@@ -338,7 +360,15 @@ def build_inventory(sbom: dict, graph: dict, assessment_id: str,
             "name": parsed.get("name"),
             "version": parsed.get("version"),
             "qualifiers": {},
-            "package_type": "library",
+            # The current evidence sources do not provide one reliable common
+            # package-kind taxonomy. Preserve type evidence rather than labeling
+            # every Maven reactor node or POM as a library.
+            "package_type": "unknown",
+            "package_type_evidence": sorted({
+                str((record.get("source_metadata") or {}).get("type"))
+                for record in records
+                if (record.get("source_metadata") or {}).get("type")
+            }),
             "identity_status": "validated",
         }
         # PURL version is part of the path before query/fragment.
@@ -351,7 +381,6 @@ def build_inventory(sbom: dict, graph: dict, assessment_id: str,
                 if "=" in pair:
                     key, value = pair.split("=", 1)
                     package["qualifiers"][unquote(key)] = unquote(value)
-        package["package_type"] = "library"
         packages.append(package)
         identity_to_package[purl] = package_id
         for observation in records:
@@ -371,10 +400,15 @@ def build_inventory(sbom: dict, graph: dict, assessment_id: str,
             observations.append(observation)
             continue
         fallback = observation.pop("_osv_fallback", {})
+        fallback_name = str(fallback.get("name") or "")
         candidates = [
             package for package in packages
             if (package.get("version") or "") == (fallback.get("version") or "")
-            and (package.get("name") or "") == (fallback.get("name") or "")
+            and fallback_name in {
+                str(package.get("name") or ""),
+                f"{package.get('namespace') or ''}:{package.get('name') or ''}",
+                f"{package.get('namespace') or ''}/{package.get('name') or ''}",
+            }
             and (package.get("ecosystem") or "").lower() ==
                 str(fallback.get("ecosystem") or "").lower()
         ]
@@ -489,6 +523,8 @@ def build_inventory(sbom: dict, graph: dict, assessment_id: str,
             "source_artifacts": {
                 "syft_sbom": {"reference": sbom_reference, "sha256": None},
                 "maven_graph": {"reference": graph_reference, "sha256": None},
+                "osv_source": {"reference": osv_source_reference, "sha256": None},
+                "osv_sbom": {"reference": osv_sbom_reference, "sha256": None},
             },
             "maven_graph_schema_version": graph.get("schema_version"),
             "maven_graph_sha256": graph.get("graph_sha256"),
@@ -521,6 +557,8 @@ def main() -> int:
         )
         inventory["generation"]["source_artifacts"]["syft_sbom"]["sha256"] = _sha256(sbom_path)
         inventory["generation"]["source_artifacts"]["maven_graph"]["sha256"] = _sha256(graph_path)
+        inventory["generation"]["source_artifacts"]["osv_source"]["sha256"] = _sha256(Path(args.osv_source))
+        inventory["generation"]["source_artifacts"]["osv_sbom"]["sha256"] = _sha256(Path(args.osv_sbom))
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_text(json.dumps(inventory, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         print(json.dumps(inventory["summary"], indent=2))

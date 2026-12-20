@@ -1,6 +1,6 @@
 """EOSA private dashboard: OIDC login, PostgreSQL persistence, and finding workflows."""
 from __future__ import annotations
-import json, os, hashlib, hmac, time
+import json, os, hashlib, hmac, time, zlib
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -160,6 +160,12 @@ with database() as conn:
     conn.execute(text("""CREATE TABLE IF NOT EXISTS assessment_evidence (
         assessment_id VARCHAR(120) PRIMARY KEY, source_commit VARCHAR(64) NOT NULL,
         product VARCHAR(200) NOT NULL, evidence_document TEXT NOT NULL,
+        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )"""))
+    conn.execute(text("""CREATE TABLE IF NOT EXISTS assessment_inventory (
+        assessment_id VARCHAR(120) PRIMARY KEY, source_commit VARCHAR(64) NOT NULL,
+        product VARCHAR(200) NOT NULL, inventory_document TEXT NOT NULL,
+        vulnerability_document TEXT NOT NULL,
         created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
     )"""))
     conn.execute(text("""CREATE TABLE IF NOT EXISTS graph_upload_chunks (assessment_id VARCHAR(120) NOT NULL, chunk_index INTEGER NOT NULL, total_chunks INTEGER NOT NULL, metadata TEXT NOT NULL, modules TEXT NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (assessment_id, chunk_index))"""))
@@ -488,7 +494,25 @@ async def ingest_from_github(request:Request):
             raise HTTPException(400, "Invalid Content-Length")
     raw_body = await request.body()
     if len(raw_body) > 25 * 1024 * 1024:
-        raise HTTPException(413, "Assessment payload exceeds 25 MiB")
+        raise HTTPException(413, "Compressed assessment payload exceeds 25 MiB")
+    if request.headers.get("content-encoding", "").lower() == "gzip":
+        decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        try:
+            decoded = decompressor.decompress(raw_body, 64 * 1024 * 1024 + 1)
+            if len(decoded) > 64 * 1024 * 1024 or decompressor.unconsumed_tail:
+                raise HTTPException(413, "Decompressed assessment payload exceeds 64 MiB")
+            decoded += decompressor.flush()
+            if len(decoded) > 64 * 1024 * 1024:
+                raise HTTPException(413, "Decompressed assessment payload exceeds 64 MiB")
+            if not decompressor.eof:
+                raise HTTPException(400, "Compressed assessment payload is incomplete")
+            raw_body = decoded
+        except zlib.error as exc:
+            raise HTTPException(400, "Assessment payload is not valid gzip data") from exc
+    elif request.headers.get("content-encoding"):
+        raise HTTPException(415, "Unsupported Content-Encoding")
+    if len(raw_body) > 64 * 1024 * 1024:
+        raise HTTPException(413, "Assessment payload exceeds 64 MiB")
     fingerprint = hashlib.sha256(raw_body).hexdigest()
     try:
         envelope = json.loads(raw_body)
@@ -503,6 +527,8 @@ async def ingest_from_github(request:Request):
     findings_document=envelope.get("findings_document")
     impact_document=envelope.get("impact_document")
     evidence_document=envelope.get("evidence_document")
+    inventory_document=envelope.get("canonical_inventory_document")
+    vulnerability_document=envelope.get("vulnerability_assessment_document")
     if not assessment_id or len(assessment_id)>120: raise HTTPException(400,"assessment_id is required and must be at most 120 characters")
     if len(source_commit) not in (40,64) or any(c not in "0123456789abcdefABCDEF" for c in source_commit): raise HTTPException(400,"source_commit must be a 40- or 64-character hexadecimal commit")
     if not product or len(product)>200: raise HTTPException(400,"product is required and must be at most 200 characters")
@@ -516,6 +542,29 @@ async def ingest_from_github(request:Request):
         components=evidence_document["sbom"].get("components",[])
         if not isinstance(components,list) or len(components)>250000:
             raise HTTPException(400,"SBOM components must be an array of at most 250000 entries")
+    if inventory_document is not None:
+        if not isinstance(inventory_document, dict):
+            raise HTTPException(400, "canonical_inventory_document must be a JSON object")
+        if inventory_document.get("assessment_id") != assessment_id or str(inventory_document.get("source_commit") or "").lower() != source_commit.lower():
+            raise HTTPException(409, "Canonical inventory assessment ID or source commit mismatch")
+        if inventory_document.get("schema_version") != "1.0":
+            raise HTTPException(422, "Unsupported canonical inventory schema")
+        for key in ("canonical_packages", "package_observations", "package_module_associations"):
+            if not isinstance(inventory_document.get(key), list):
+                raise HTTPException(400, f"canonical_inventory_document.{key} must be an array")
+            if len(inventory_document[key]) > 500000:
+                raise HTTPException(413, "Canonical inventory exceeds the 500000-record safety limit")
+    if vulnerability_document is not None:
+        if not isinstance(vulnerability_document, dict):
+            raise HTTPException(400, "vulnerability_assessment_document must be a JSON object")
+        if vulnerability_document.get("assessment_id") != assessment_id or str(vulnerability_document.get("source_commit") or "").lower() != source_commit.lower():
+            raise HTTPException(409, "Vulnerability assessment ID or source commit mismatch")
+        if not isinstance(vulnerability_document.get("findings"), list) or not isinstance(vulnerability_document.get("unmatched_observations"), list):
+            raise HTTPException(400, "Vulnerability assessment must contain findings and unmatched_observations arrays")
+        if len(vulnerability_document["findings"]) > 100000 or len(vulnerability_document["unmatched_observations"]) > 100000:
+            raise HTTPException(413, "Vulnerability assessment exceeds the 100000-record safety limit")
+    if (inventory_document is None) != (vulnerability_document is None):
+        raise HTTPException(400, "Canonical inventory and vulnerability assessment must be submitted together")
     findings=findings_document["findings"]
     if len(findings)>100000 or any(not isinstance(item,dict) for item in findings): raise HTTPException(400,"findings must be an array of at most 100000 objects")
     if impact_document is not None:
@@ -557,8 +606,84 @@ async def ingest_from_github(request:Request):
                     evidence_document=EXCLUDED.evidence_document
             """),{"id":assessment_id,"commit":source_commit,"product":product,
                   "document":json.dumps(evidence_document,separators=(",",":"),ensure_ascii=False)})
-    return {"assessment_id":assessment_id,"findings_ingested":len(findings),**impact_stats,"duplicate":False,"status":"ingested"}
+        if inventory_document is not None:
+            conn.execute(text("""
+                INSERT INTO assessment_inventory
+                    (assessment_id,source_commit,product,inventory_document,vulnerability_document)
+                VALUES (:id,:commit,:product,:inventory,:vulnerabilities)
+                ON CONFLICT (assessment_id) DO UPDATE SET
+                    source_commit=EXCLUDED.source_commit, product=EXCLUDED.product,
+                    inventory_document=EXCLUDED.inventory_document,
+                    vulnerability_document=EXCLUDED.vulnerability_document
+            """), {
+                "id": assessment_id, "commit": source_commit, "product": product,
+                "inventory": json.dumps(inventory_document, separators=(",", ":"), ensure_ascii=False),
+                "vulnerabilities": json.dumps(vulnerability_document, separators=(",", ":"), ensure_ascii=False),
+            })
+    return {"assessment_id":assessment_id,"findings_ingested":len(findings),
+            "canonical_packages": len(inventory_document["canonical_packages"]) if inventory_document else 0,
+            "vulnerability_matches": len(vulnerability_document["findings"]) if vulnerability_document else 0,
+            **impact_stats,"duplicate":False,"status":"ingested"}
 
+
+
+@app.get("/api/assessments/{assessment_id}/inventory")
+def assessment_inventory(assessment_id: str, q: str = "", offset: int = 0, limit: int = 100,
+                         user: str = Depends(current_user)):
+    """Return a bounded canonical package page with attached OSV and Maven evidence."""
+    if offset < 0 or limit < 1 or limit > 250:
+        raise HTTPException(400, "Use offset >= 0 and limit between 1 and 250")
+    with database() as conn:
+        row = conn.execute(text("""
+            SELECT source_commit, product, inventory_document, vulnerability_document, created_at
+            FROM assessment_inventory WHERE assessment_id=:id
+        """), {"id": assessment_id}).first()
+    if row is None:
+        raise HTTPException(404, "Canonical inventory is unavailable for this assessment. Run a new unified assessment.")
+    inventory = json.loads(row[2])
+    vulnerabilities = json.loads(row[3])
+    packages = inventory.get("canonical_packages", [])
+    observations = inventory.get("package_observations", [])
+    associations = inventory.get("package_module_associations", [])
+    findings = vulnerabilities.get("findings", [])
+    query = q.strip().lower()
+    selected = [p for p in packages if not query or query in " ".join(
+        str(p.get(k) or "") for k in ("name", "namespace", "version", "purl", "ecosystem")
+    ).lower()]
+    selected.sort(key=lambda p: (str(p.get("name") or "").lower(),
+                                 str(p.get("version") or ""), str(p.get("purl") or "")))
+    page = selected[offset:offset + limit]
+    page_ids = {p.get("package_id") for p in page}
+    def group_by_package(collection):
+        grouped = {}
+        for item in collection:
+            package_id = item.get("package_id")
+            if package_id in page_ids:
+                grouped.setdefault(package_id, []).append(item)
+        return grouped
+    observation_map = group_by_package(observations)
+    association_map = group_by_package(associations)
+    finding_map = group_by_package(findings)
+    enriched = []
+    for package in page:
+        item = dict(package)
+        pid = package.get("package_id")
+        item["observations"] = observation_map.get(pid, [])
+        item["module_associations"] = association_map.get(pid, [])
+        item["vulnerabilities"] = finding_map.get(pid, [])
+        item["vulnerability_count"] = len(item["vulnerabilities"])
+        item["module_count"] = len({x.get("module_selector") for x in item["module_associations"]})
+        enriched.append(item)
+    return {
+        "assessment_id": assessment_id, "source_commit": row[0], "product": row[1],
+        "created_at": str(row[4]), "generation": inventory.get("generation", {}),
+        "summary": inventory.get("summary", {}),
+        "vulnerability_summary": vulnerabilities.get("summary", {}),
+        "semantics": vulnerabilities.get("semantics", {}),
+        "package_total": len(packages), "filtered_total": len(selected),
+        "offset": offset, "limit": limit, "packages": enriched,
+        "unmatched_observations": vulnerabilities.get("unmatched_observations", []),
+    }
 
 
 @app.post("/api/assessments/ingest/evidence/github")

@@ -121,6 +121,67 @@ class DashboardApiTests(unittest.TestCase):
             dashboard_module.AUTH_DISABLED = previous_auth_disabled
             dashboard_module.EOSA_INGEST_TOKEN = ""
 
+    def test_github_ingestion_persists_canonical_inventory_and_osv_matches(self):
+        dashboard_module.EOSA_INGEST_TOKEN = "test-machine-token"
+        headers = {"Authorization": "Bearer test-machine-token"}
+        assessment_id = "inventory-run-1"
+        commit = "c" * 40
+        finding = {
+            "primary_advisory_id": "GHSA-INVENTORY-0001",
+            "advisory_id": "GHSA-INVENTORY-0001",
+            "advisory_ids": ["GHSA-INVENTORY-0001"],
+            "ecosystem": "maven", "package_name": "demo-lib", "package_version": "1.2.0",
+            "severity": "HIGH", "scanner_sources": ["osv-sbom"],
+            "source_files": ["sbom.cdx.json"], "purl": "pkg:maven/org.example/demo-lib@1.2.0",
+            "fixed_versions": ["1.2.1"], "affected_versions": ["1.2.0"],
+        }
+        inventory = {
+            "schema_version": "1.0", "assessment_id": assessment_id, "source_commit": commit,
+            "summary": {"canonical_packages": 1, "observations": 2, "module_associations": 1},
+            "generation": {"engine": "eosa-canonical-inventory"},
+            "canonical_packages": [{
+                "package_id": "pkg-1", "purl": finding["purl"], "ecosystem": "maven",
+                "name": "demo-lib", "version": "1.2.0",
+            }],
+            "package_observations": [{
+                "observation_id": "obs-1", "package_id": "pkg-1", "source": "syft",
+                "reconciliation_status": "matched",
+            }],
+            "package_module_associations": [{
+                "package_id": "pkg-1", "module_selector": "nifi-api",
+                "resolution_status": "selected",
+            }],
+        }
+        vulnerability_assessment = {
+            "schema_version": "1.0", "assessment_id": assessment_id, "source_commit": commit,
+            "summary": {"matched_package_advisory_pairs": 1, "unmatched_osv_observations": 0},
+            "semantics": {"applicability_status": "not_assessed"},
+            "findings": [{**finding, "package_id": "pkg-1"}],
+            "unmatched_observations": [],
+        }
+        payload = {
+            "assessment_id": assessment_id, "source_commit": commit, "product": "Apache NiFi",
+            "findings_document": {"findings": [finding]},
+            "canonical_inventory_document": inventory,
+            "vulnerability_assessment_document": vulnerability_assessment,
+        }
+        import gzip
+        compressed = gzip.compress(json.dumps(payload).encode("utf-8"), mtime=0)
+        compressed_headers = {**headers, "Content-Type": "application/json", "Content-Encoding": "gzip"}
+        response = self.client.post("/api/assessments/ingest/github", data=compressed,
+                                    headers=compressed_headers)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["canonical_packages"], 1)
+        self.assertEqual(response.json()["vulnerability_matches"], 1)
+        page = self.client.get(f"/api/assessments/{assessment_id}/inventory?limit=10")
+        self.assertEqual(page.status_code, 200, page.text)
+        body = page.json()
+        self.assertEqual(body["package_total"], 1)
+        self.assertEqual(body["packages"][0]["vulnerability_count"], 1)
+        self.assertEqual(body["packages"][0]["module_associations"][0]["module_selector"], "nifi-api")
+        self.assertEqual(body["semantics"]["applicability_status"], "not_assessed")
+
+
     def test_import_decide_remediate_and_history(self):
         finding = {
             "primary_advisory_id": "GHSA-TEST-0001",
