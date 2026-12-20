@@ -66,6 +66,8 @@ class SameOriginWrites(BaseHTTPMiddleware):
     async def dispatch(self,request,call_next):
         machine_ingest_paths = {
             "/api/assessments/ingest/github",
+            "/api/assessments/ingest/github/chunk",
+            "/api/assessments/ingest/github/finalize",
             "/api/assessments/ingest/evidence/github",
             "/api/graphs/ingest/github",
             "/api/graphs/ingest/github/chunk",
@@ -758,40 +760,41 @@ async def finalize_assessment_inventory_upload(request: Request):
         expected = json.loads(upload[3])
         metadata = json.loads(upload[4])
         totals = {key: 0 for key in expected}
-        rows = []
-        for _, encoded in chunks:
-            chunk = json.loads(encoded)
-            for key, items in chunk["records"].items():
-                totals[key] += len(items)
-                rows.extend((key, item) for item in items)
-        if totals != expected:
-            raise HTTPException(409, "Finalized inventory record counts do not match expected_counts")
         allowed = {"canonical_packages", "package_observations", "package_module_associations", "findings", "unmatched_observations"}
-        if set(totals) != allowed:
+        if set(expected) != allowed:
             raise HTTPException(400, "Unexpected inventory record types")
         package_ids = set()
-        for kind, item in rows:
-            if kind == "canonical_packages":
-                package_id = str(item.get("package_id") or "")
-                if not package_id or package_id in package_ids:
-                    raise HTTPException(422, "Canonical package IDs must be present and unique")
-                package_ids.add(package_id)
-        if totals["canonical_packages"] != len(package_ids):
-            raise HTTPException(422, "Canonical package identity validation failed")
         conn.execute(text("DELETE FROM assessment_inventory_records WHERE assessment_id=:id"), {"id":assessment_id})
         positions = {key: 0 for key in expected}
-        for kind, item in rows:
-            idx = positions[kind]; positions[kind] += 1
-            conn.execute(text("""INSERT INTO assessment_inventory_records
-                (assessment_id,record_type,record_index,package_id,name,namespace,version,purl,ecosystem,document)
-                VALUES (:id,:kind,:idx,:pid,:name,:namespace,:version,:purl,:ecosystem,:document)"""), {
-                "id":assessment_id,"kind":kind,"idx":idx,"pid":str(item.get("package_id") or ""),
-                "name":str(item.get("name") or item.get("package_name") or ""),
-                "namespace":str(item.get("namespace") or ""),
-                "version":str(item.get("version") or item.get("package_version") or ""),
-                "purl":str(item.get("purl") or ""),
-                "ecosystem":str(item.get("ecosystem") or ""),
-                "document":json.dumps(item,separators=(",",":"),ensure_ascii=False)})
+        # Process one bounded chunk at a time. Do not reconstruct the full
+        # 100+ MiB inventory in application memory during finalization.
+        for _, encoded in chunks:
+            chunk = json.loads(encoded)
+            for kind, items in chunk["records"].items():
+                if kind not in allowed or not isinstance(items, list):
+                    raise HTTPException(400, "Invalid inventory record array")
+                for item in items:
+                    totals[kind] += 1
+                    idx = positions[kind]; positions[kind] += 1
+                    package_id = str(item.get("package_id") or "")
+                    if kind == "canonical_packages":
+                        if not package_id or package_id in package_ids:
+                            raise HTTPException(422, "Canonical package IDs must be present and unique")
+                        package_ids.add(package_id)
+                    conn.execute(text("""INSERT INTO assessment_inventory_records
+                        (assessment_id,record_type,record_index,package_id,name,namespace,version,purl,ecosystem,document)
+                        VALUES (:id,:kind,:idx,:pid,:name,:namespace,:version,:purl,:ecosystem,:document)"""), {
+                        "id":assessment_id,"kind":kind,"idx":idx,"pid":package_id,
+                        "name":str(item.get("name") or item.get("package_name") or ""),
+                        "namespace":str(item.get("namespace") or ""),
+                        "version":str(item.get("version") or item.get("package_version") or ""),
+                        "purl":str(item.get("purl") or ""),
+                        "ecosystem":str(item.get("ecosystem") or ""),
+                        "document":json.dumps(item,separators=(",",":"),ensure_ascii=False)})
+        if totals != expected:
+            raise HTTPException(409, "Finalized inventory record counts do not match expected_counts")
+        if totals["canonical_packages"] != len(package_ids):
+            raise HTTPException(422, "Canonical package identity validation failed")
         vuln_meta = metadata.get("vulnerability_assessment", {})
         inventory_meta = metadata.get("inventory", {})
         conn.execute(text("""INSERT INTO assessment_inventory_uploads
