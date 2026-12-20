@@ -78,7 +78,7 @@ jobs:
     secrets: inherit
 
   impact-and-report:
-    name: Analyze vulnerability impact and publish unified report
+    name: Reconcile inventory, match OSV advisories and publish unified report
     needs: [resolve-source, dependency-graph, security-assessment]
     if: ${{ needs.resolve-source.result == 'success' && needs.dependency-graph.result == 'success' && needs.security-assessment.result == 'success' }}
     runs-on: ubuntu-latest
@@ -176,14 +176,18 @@ jobs:
               stream.write(f"- Module associations: {summary['module_associations']}\\n")
               stream.write(f"- Unmatched observations: {summary['unmatched_observations']}\\n")
           PY
-      - name: Run vulnerability-to-module impact analysis
+      - name: Match OSV advisories against canonical packages
         run: |
           set -euo pipefail
-          python scripts/vulnerability_impact.py \
-            --graph graph-evidence/transitive-dependency-graph.json \
-            --findings source-evidence/vulnerability-findings.json \
-            --sbom source-evidence/sbom.cdx.json \
-            --output-dir vulnerability-impact
+          python scripts/vulnerability_matching.py \
+            --inventory canonical-inventory/canonical-inventory.json \
+            --output vulnerability-assessment/vulnerability-assessment.json
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          result = json.loads(Path("vulnerability-assessment/vulnerability-assessment.json").read_text())
+          print("Canonical OSV matching:", json.dumps(result["summary"], sort_keys=True))
+          PY
       - name: Assemble unified assessment package
         shell: bash
         env:
@@ -194,7 +198,7 @@ jobs:
           mkdir -p unified-assessment
           cp -a source-evidence unified-assessment/source-evidence
           cp -a graph-evidence unified-assessment/dependency-graph
-          cp -a vulnerability-impact unified-assessment/vulnerability-impact
+          cp -a vulnerability-assessment unified-assessment/vulnerability-assessment
           cp -a canonical-inventory unified-assessment/canonical-inventory
           {
             echo "# EOSA Unified NiFi Assessment"
@@ -212,9 +216,15 @@ jobs:
             echo "## Canonical package inventory"
             echo "Inventory JSON is included in the canonical-inventory directory of the unified artifact."
             echo
-            echo "## Vulnerability-to-module impact analysis"
-            cat vulnerability-impact/vulnerability-impact.md
-            echo
+            echo "## Stage 3: OSV matches against canonical packages"
+            python - <<'PY'
+            import json
+            from pathlib import Path
+            result = json.loads(Path("vulnerability-assessment/vulnerability-assessment.json").read_text())
+            print(json.dumps(result["summary"], indent=2, sort_keys=True))
+            print()
+            print("Applicability: not assessed. Package/advisory matching does not establish code reachability or exploitability.")
+            PY
             echo "## Interpretation"
             echo "Selected Maven paths establish dependency presence, not vulnerable-code reachability or exploitability. Findings without selected-path matches remain unresolved for applicability and must not be automatically marked not affected. Human review is required before remediation or deployment decisions."
           } > unified-assessment/unified-assessment.md
@@ -239,9 +249,9 @@ jobs:
           ASSESSMENT_ID: ${{ github.run_id }}
           SOURCE_COMMIT: ${{ needs.resolve-source.outputs.source_commit }}
           PRODUCT: ${{ inputs.product_name }}
-          FINDINGS_FILE: ${{ github.workspace }}/source-evidence/vulnerability-findings.json
+          INVENTORY_FILE: ${{ github.workspace }}/canonical-inventory/canonical-inventory.json
+          VULNERABILITY_FILE: ${{ github.workspace }}/vulnerability-assessment/vulnerability-assessment.json
           EVIDENCE_DIR: ${{ github.workspace }}/source-evidence
-          IMPACT_FILE: ${{ github.workspace }}/vulnerability-impact/vulnerability-impact.json
         run: |
           set -euo pipefail
           case "$EOSA_INGEST_URL" in
@@ -251,8 +261,11 @@ jobs:
           python - <<'PY'
           import json, os
           from pathlib import Path
-          findings = json.loads(Path(os.environ["FINDINGS_FILE"]).read_text(encoding="utf-8"))
-          impact = json.loads(Path(os.environ["IMPACT_FILE"]).read_text(encoding="utf-8"))
+          inventory = json.loads(Path(os.environ["INVENTORY_FILE"]).read_text(encoding="utf-8"))
+          vulnerability_assessment = json.loads(Path(os.environ["VULNERABILITY_FILE"]).read_text(encoding="utf-8"))
+          findings = {"normalisation_method": "canonical-package-osv-matching",
+                      "summary": vulnerability_assessment["summary"],
+                      "findings": vulnerability_assessment["findings"]}
           evidence_dir = Path(os.environ["EVIDENCE_DIR"])
           sbom = json.loads((evidence_dir / "sbom.cdx.json").read_text(encoding="utf-8"))
           reconciliation = json.loads((evidence_dir / "package-reconciliation.json").read_text(encoding="utf-8"))
@@ -270,13 +283,14 @@ jobs:
               "source_commit": os.environ["SOURCE_COMMIT"],
               "product": os.environ["PRODUCT"],
               "findings_document": findings,
-              "impact_document": impact,
               "evidence_document": {
                   "sbom": sbom,
                   "reconciliation": reconciliation,
                   "normalisation": findings,
                   "scanner_summary": scanner_summary,
               },
+              "canonical_inventory_document": inventory,
+              "vulnerability_assessment_document": vulnerability_assessment,
           }
           Path(os.environ["RUNNER_TEMP"], "eosa-ingest-payload.json").write_text(
               json.dumps(payload, separators=(",", ":")), encoding="utf-8"
