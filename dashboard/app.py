@@ -560,6 +560,73 @@ async def ingest_from_github(request:Request):
 
 
 
+@app.post("/api/assessments/ingest/evidence/github")
+async def ingest_historical_evidence_from_github(request: Request):
+    """Attach evidence from a retained workflow artifact to an existing assessment."""
+    if not EOSA_INGEST_TOKEN:
+        raise HTTPException(503, "Machine ingestion is not configured")
+    scheme, _, credential = request.headers.get("authorization", "").partition(" ")
+    if scheme.lower() != "bearer" or not credential or not hmac.compare_digest(
+        credential.encode("utf-8"), EOSA_INGEST_TOKEN.encode("utf-8")
+    ):
+        raise HTTPException(401, "Invalid ingestion credentials")
+    limit = 25 * 1024 * 1024
+    chunks, total = [], 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > limit:
+            raise HTTPException(413, "Assessment evidence payload exceeds 25 MiB")
+        chunks.append(chunk)
+    try:
+        envelope = json.loads(b"".join(chunks).decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise HTTPException(400, "Request body must be valid UTF-8 JSON") from exc
+    if not isinstance(envelope, dict):
+        raise HTTPException(400, "Expected a JSON object")
+    assessment_id = str(envelope.get("assessment_id") or "").strip()
+    source_commit = str(envelope.get("source_commit") or "").strip()
+    product = str(envelope.get("product") or "").strip()
+    evidence_document = envelope.get("evidence_document")
+    if not assessment_id or len(assessment_id) > 120:
+        raise HTTPException(400, "assessment_id is required")
+    if len(source_commit) not in (40, 64) or any(c not in "0123456789abcdefABCDEF" for c in source_commit):
+        raise HTTPException(400, "source_commit must be a 40- or 64-character hexadecimal commit")
+    if not product or len(product) > 200 or not isinstance(evidence_document, dict):
+        raise HTTPException(400, "product and evidence_document are required")
+    for key in ("sbom", "reconciliation", "normalisation"):
+        if not isinstance(evidence_document.get(key), dict):
+            raise HTTPException(400, f"evidence_document.{key} must be an object")
+    components = evidence_document["sbom"].get("components", [])
+    if not isinstance(components, list) or len(components) > 250000:
+        raise HTTPException(400, "SBOM components must be an array of at most 250000 entries")
+    if any(not isinstance(item, dict) for item in components):
+        raise HTTPException(400, "SBOM components must contain JSON objects")
+    with database() as conn:
+        state = read_state(conn, lock=True)
+        existing = next((item for item in state["assessment_history"]
+                         if str(item.get("assessment_id")) == assessment_id), None)
+        if existing is None:
+            raise HTTPException(404, "Assessment ID does not exist; historical evidence cannot create an assessment")
+        if str(existing.get("source_commit") or "").lower() != source_commit.lower():
+            raise HTTPException(409, "Evidence source commit does not match the existing assessment")
+        prior = conn.execute(text(
+            "SELECT source_commit, evidence_document FROM assessment_evidence WHERE assessment_id=:id"
+        ), {"id": assessment_id}).first()
+        document = json.dumps(evidence_document, separators=(",", ":"), ensure_ascii=False)
+        if prior and prior[0] != source_commit:
+            raise HTTPException(409, "Stored evidence belongs to a different source commit")
+        conn.execute(text("""
+            INSERT INTO assessment_evidence(assessment_id,source_commit,product,evidence_document)
+            VALUES (:id,:commit,:product,:document)
+            ON CONFLICT (assessment_id) DO UPDATE SET
+                source_commit=EXCLUDED.source_commit, product=EXCLUDED.product,
+                evidence_document=EXCLUDED.evidence_document
+        """), {"id": assessment_id, "commit": source_commit, "product": product, "document": document})
+    return {"assessment_id": assessment_id, "source_commit": source_commit,
+            "component_count": len(components), "status": "evidence_attached",
+            "replaced_existing_evidence": bool(prior)}
+
+
 @app.get("/api/assessments/{assessment_id}/evidence")
 def assessment_evidence(assessment_id: str, q: str = "", offset: int = 0, limit: int = 100,
                         user: str = Depends(current_user)):
