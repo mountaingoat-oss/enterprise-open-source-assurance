@@ -576,12 +576,17 @@ def assessment_evidence(assessment_id: str, q: str = "", offset: int = 0, limit:
     query=q.strip().lower()
     selected=[item for item in components if isinstance(item,dict) and (not query or query in " ".join(str(item.get(k) or "") for k in ("name","version","purl","type","group")).lower())]
     selected.sort(key=lambda item:(str(item.get("name") or "").lower(),str(item.get("version") or "")))
+    reconciliation=document.get("reconciliation",{})
+    normalisation=document.get("normalisation",{})
+    normalised_findings=normalisation.get("findings",[]) if isinstance(normalisation,dict) else []
     return {"assessment_id":assessment_id,"source_commit":row[0],"product":row[1],"created_at":str(row[3]),
             "sbom_metadata":{k:sbom.get(k) for k in ("bomFormat","specVersion","serialNumber","version") if k in sbom},
             "component_total":len(components),"component_offset":offset,"component_limit":limit,
-            "components":selected[offset:offset+limit],"reconciliation":document.get("reconciliation",{}),
-            "normalisation":document.get("normalisation",{}),"scanner_summary":document.get("scanner_summary",{})}
-
+            "components":selected[offset:offset+limit],
+            "reconciliation":{"summary":reconciliation.get("summary",{}),"by_ecosystem":reconciliation.get("by_ecosystem",{})},
+            "normalisation":{"normalisation_method":normalisation.get("normalisation_method"),
+                "summary":normalisation.get("summary",{}),"findings":normalised_findings[:200]},
+            "scanner_summary":document.get("scanner_summary",{})}
 
 
 @app.post("/api/graphs/ingest/github")
