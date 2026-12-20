@@ -250,6 +250,27 @@ def _osv_observations(document: dict, scanner: str, assessment_id: str,
                             for event in version_range.get("events", [])
                             if event.get("fixed")
                         }),
+                        "affected_versions": sorted({
+                            str(version)
+                            for affected in vulnerability.get("affected", [])
+                            for version in affected.get("versions", [])
+                            if version
+                        }),
+                        "affected_ranges": [
+                            {
+                                "affected_package": affected.get("package") or {},
+                                "type": version_range.get("type"),
+                                "events": version_range.get("events", []),
+                                "database_specific": version_range.get("database_specific", {}),
+                            }
+                            for affected in vulnerability.get("affected", [])
+                            for version_range in affected.get("ranges", [])
+                        ],
+                        "references": sorted({
+                            str(reference.get("url"))
+                            for reference in vulnerability.get("references", [])
+                            if reference.get("url")
+                        }),
                         "result_index": result_index,
                         "package_index": package_index,
                         "group_index": group_index,
@@ -489,6 +510,8 @@ def build_inventory(sbom: dict, graph: dict, assessment_id: str,
             "source_artifacts": {
                 "syft_sbom": {"reference": sbom_reference, "sha256": None},
                 "maven_graph": {"reference": graph_reference, "sha256": None},
+                "osv_source": {"reference": osv_source_reference, "sha256": None},
+                "osv_sbom": {"reference": osv_sbom_reference, "sha256": None},
             },
             "maven_graph_schema_version": graph.get("schema_version"),
             "maven_graph_sha256": graph.get("graph_sha256"),
@@ -521,6 +544,8 @@ def main() -> int:
         )
         inventory["generation"]["source_artifacts"]["syft_sbom"]["sha256"] = _sha256(sbom_path)
         inventory["generation"]["source_artifacts"]["maven_graph"]["sha256"] = _sha256(graph_path)
+        inventory["generation"]["source_artifacts"]["osv_source"]["sha256"] = _sha256(Path(args.osv_source))
+        inventory["generation"]["source_artifacts"]["osv_sbom"]["sha256"] = _sha256(Path(args.osv_sbom))
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_text(json.dumps(inventory, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         print(json.dumps(inventory["summary"], indent=2))
