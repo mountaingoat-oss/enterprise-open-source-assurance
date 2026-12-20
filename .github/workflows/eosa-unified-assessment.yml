@@ -143,10 +143,14 @@ jobs:
           unresolved = (graph.get("resolution_completeness") or {}).get("unresolved_internal_reactor_dependency_count", 0)
           if unresolved:
               raise SystemExit(f"Dependency graph has {unresolved} unresolved internal reactor dependencies.")
-          findings = json.loads(Path("source-evidence/vulnerability-findings.json").read_text())
-          if not isinstance(findings.get("findings"), list):
-              raise SystemExit("Normalized findings array missing.")
-          print(f"Validated {graph['modules_resolved']} modules and {len(findings['findings'])} findings.")
+          sbom = json.loads(Path("source-evidence/sbom.cdx.json").read_text())
+          for scan_name in ("osv.json", "osv-sbom.json"):
+              scan = json.loads(Path("source-evidence", scan_name).read_text())
+              if not isinstance(scan.get("results", []), list):
+                  raise SystemExit(f"{scan_name} has no valid results array.")
+          if not isinstance(sbom.get("components"), list):
+              raise SystemExit("CycloneDX SBOM has no components array.")
+          print(f"Validated {graph['modules_resolved']} Maven modules and {len(sbom['components'])} SBOM components.")
           PY
       - name: Build evidence-first canonical package inventory
         shell: bash
