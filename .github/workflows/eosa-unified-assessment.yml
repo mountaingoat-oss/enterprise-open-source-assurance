@@ -162,7 +162,7 @@ jobs:
             --source-commit "$SOURCE_COMMIT" \
             --output canonical-inventory/canonical-inventory.json
           python - <<'PY'
-          import json
+          import json, os
           from pathlib import Path
           inventory = json.loads(Path("canonical-inventory/canonical-inventory.json").read_text())
           summary = inventory["summary"]
