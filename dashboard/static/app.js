@@ -1,5 +1,5 @@
 const $=id=>document.getElementById(id);let dashboard=null,activeFinding=null,activeGraph=null,activeModule=null,activeModuleData=null,selectedDependency=null,modulesCache=[],moduleRequestId=0,graphRiskIndex={};const esc=v=>String(v??"—").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));const latest=f=>(f.observation_history||[]).slice(-1)[0]||{};async function api(url,options={}){const r=await fetch(url,{...options,headers:{"Content-Type":"application/json",...(options.headers||{})}});if(!r.ok){let m=r.statusText;try{m=(await r.json()).detail||m}catch{}throw new Error(m)}return r.json()}
-function showView(name){document.querySelectorAll(".view").forEach(x=>x.classList.toggle("active",x.id===name));document.querySelectorAll(".nav").forEach(x=>x.classList.toggle("active",x.dataset.view===name));$("pageTitle").textContent=({overview:"Assurance overview",graph:"Dependency graph explorer",remediation:"Remediation workspace",findings:"Findings register",evidence:"Assessment evidence"})[name];if(name==="graph")loadGraphs();if(name==="evidence")loadEvidence();if(name==="remediation")loadRemediation();if(name==="findings")renderFindings()}document.querySelectorAll(".nav").forEach(b=>b.onclick=()=>showView(b.dataset.view));document.querySelectorAll("[data-go]").forEach(b=>b.onclick=()=>showView(b.dataset.go));
+function showView(name){document.querySelectorAll(".view").forEach(x=>x.classList.toggle("active",x.id===name));document.querySelectorAll(".nav").forEach(x=>x.classList.toggle("active",x.dataset.view===name));$("pageTitle").textContent=({overview:"Assurance overview",graph:"Dependency graph explorer",remediation:"Remediation workspace",findings:"Findings register",evidence:"Assessment evidence",inventory:"Canonical package inventory"})[name];if(name==="graph")loadGraphs();if(name==="inventory")loadInventory();if(name==="evidence")loadEvidence();if(name==="remediation")loadRemediation();if(name==="findings")renderFindings()}document.querySelectorAll(".nav").forEach(b=>b.onclick=()=>showView(b.dataset.view));document.querySelectorAll("[data-go]").forEach(b=>b.onclick=()=>showView(b.dataset.go));
 async function load(){try{const [d,me]=await Promise.all([api("/api/dashboard"),api("/api/me")]);dashboard=d;$("userLabel").textContent=me.email;$("health").textContent="Connected · "+dashboard.assessment_history.length+" assessments";renderOverview();if($("findings").classList.contains("active"))renderFindings(true)}catch(e){$("health").textContent="API unavailable";console.error(e)}}
 function renderOverview(){const d=dashboard;$("product").textContent=d.product;$("updated").textContent="Register updated "+new Date(d.updated_at).toLocaleString();$("mTotal").textContent=d.total;$("mPriority").textContent=d.critical_high||0;$("mMapped").textContent=d.mapped_count||0;$("mUnresolved").textContent=d.unresolved_count||0;$("assessments").innerHTML=d.assessment_history.slice().reverse().map(a=>'<div class="assessment-item"><div><b>'+esc(a.assessment_id)+'</b><small>'+esc(a.source_commit||"Commit unavailable")+' · '+esc(new Date(a.observed_at).toLocaleString())+'</small></div><span class="tag">'+esc(a.findings_observed)+' findings</span></div>').join("")||'<div class="empty">No assessments ingested.</div>';$("remediationStats").innerHTML=Object.entries(d.remediation||{}).map(([k,v])=>'<div class="stat-row"><span>'+esc(k.replaceAll("_"," "))+'</span><b>'+v+'</b></div>').join("")||'<div class="empty">No remediation events.</div>';$("priorityRows").innerHTML=table(d.priority_findings||[]);bindRows("priorityRows")}
 function table(items){if(!items.length)return'<div class="empty">No matching records.</div>';return'<table><thead><tr><th>Advisory / package</th><th>Version</th><th>Severity</th><th>Impact</th><th>Disposition</th><th>Remediation</th></tr></thead><tbody>'+items.map(f=>'<tr data-id="'+esc(f.finding_id)+'"><td><b>'+esc(f.advisory_id||f.finding_id)+'</b><br>'+esc(f.package_name)+'</td><td>'+esc(f.package_version)+'</td><td><span class="severity">'+esc(latest(f).severity)+'</span></td><td>'+esc(f.latest_module_impact?.status||"not assessed")+'</td><td>'+esc(f.disposition)+'</td><td>'+esc(f.remediation_status)+'</td></tr>').join("")+'</tbody></table>'}function bindRows(id){$(id).querySelectorAll("tbody tr[data-id]").forEach(tr=>tr.onclick=()=>openFinding(tr.dataset.id))}
@@ -61,6 +61,44 @@ function renderDependencyDetail(coordinate){
 }
 $("findPath").onclick=async()=>{try{const d=await api("/api/graphs/"+encodeURIComponent(activeGraph)+"/paths?"+new URLSearchParams({selector:activeModule,source:$("pathSource").value.trim(),target:$("pathTarget").value.trim()}));$("pathResult").textContent=d.paths.length?d.paths.map(p=>p.join("\n ↓\n")).join("\n\n"):"No selected path found. "+d.semantics}catch(e){$("pathResult").textContent=e.message}};
 
+let inventoryAssessment=null,inventoryOffset=0,inventoryTotal=0,inventoryDebounce;
+async function loadInventory(){
+ try{
+  const d=await api("/api/dashboard"),select=$("inventorySelect"),old=select.value;
+  select.innerHTML='<option value="">Select assessment</option>'+d.assessment_history.slice().reverse().map(a=>'<option value="'+esc(a.assessment_id)+'">'+esc(a.assessment_id)+' · '+esc((a.source_commit||"").slice(0,10))+'</option>').join("");
+  if(old&&[...select.options].some(o=>o.value===old))select.value=old;else if(select.options.length>1)select.selectedIndex=1;
+  if(select.value)await loadInventorySnapshot(true);
+ }catch(e){$("inventoryMessage").textContent=e.message}
+}
+$("inventorySelect").onchange=()=>loadInventorySnapshot(true);
+$("inventorySearch").oninput=()=>{clearTimeout(inventoryDebounce);inventoryDebounce=setTimeout(()=>loadInventorySnapshot(true),250)};
+async function loadInventorySnapshot(reset=true){
+ const id=$("inventorySelect").value;if(!id)return;
+ if(reset){inventoryOffset=0;$("inventoryRows").innerHTML="";$("inventoryCount").textContent="Loading canonical packages…"}
+ try{
+  const params=new URLSearchParams({q:$("inventorySearch").value.trim(),offset:String(inventoryOffset),limit:"100"});
+  const d=await api("/api/assessments/"+encodeURIComponent(id)+"/inventory?"+params);
+  inventoryAssessment=d;inventoryTotal=d.filtered_total;
+  $("inventoryMessage").textContent="Assessment "+d.assessment_id+" · source commit "+d.source_commit+" · generated "+(d.generation?.engine||"canonical inventory");
+  $("invPackages").textContent=d.summary?.canonical_packages??d.package_total;
+  $("invMatches").textContent=d.vulnerability_summary?.matched_package_advisory_pairs??"—";
+  $("invModules").textContent=d.summary?.module_associations??"—";
+  $("invUnmatched").textContent=d.vulnerability_summary?.unmatched_osv_observations??d.unmatched_observations.length;
+  $("inventoryCount").textContent=d.filtered_total+" matching packages · showing "+Math.min(inventoryOffset+d.packages.length,d.filtered_total)+" of "+d.package_total+" total";
+  const rows=d.packages.map(p=>{
+   const sources=[...new Set((p.observations||[]).map(x=>x.source))].join(", ");
+   const modules=[...new Set((p.module_associations||[]).map(x=>x.module_selector).filter(Boolean))];
+   const advisories=(p.vulnerabilities||[]).map(v=>v.advisory_id+" ("+(v.severity||"severity unknown")+")").join("; ");
+   return '<tr><td><b>'+esc(p.name||"Unknown")+'</b><br><small>'+esc(p.namespace||"")+'</small></td><td>'+esc(p.version||"Unknown")+'</td><td>'+esc(p.ecosystem||"—")+'</td><td>'+esc(sources||"—")+'</td><td>'+p.module_count+'</td><td>'+p.vulnerability_count+'</td><td><small>'+esc(advisories||"No OSV match")+'</small></td><td><small>'+esc(p.purl||"No validated PURL")+'</small></td></tr>';
+  }).join("");
+  $("inventoryRows").insertAdjacentHTML("beforeend",rows?'<table><thead><tr><th>Package</th><th>Version</th><th>Ecosystem</th><th>Evidence</th><th>Modules</th><th>OSV matches</th><th>Advisories</th><th>PURL</th></tr></thead><tbody>'+rows+'</tbody></table>':'<div class="empty">No packages match this search.</div>');
+  inventoryOffset+=d.packages.length;
+  const old=$("loadMoreInventory");if(old)old.remove();
+  if(inventoryOffset<inventoryTotal){const more=document.createElement("button");more.id="loadMoreInventory";more.className="btn ghost";more.textContent="Load 100 more";more.onclick=()=>loadInventorySnapshot(false);$("inventoryRows").appendChild(more)}
+  const unmatched=(d.unmatched_observations||[]).slice(0,100);
+  $("unmatchedRows").innerHTML=unmatched.length?'<table><thead><tr><th>Scanner</th><th>Identity</th><th>Version</th><th>Advisories</th><th>Reason</th></tr></thead><tbody>'+unmatched.map(x=>'<tr><td>'+esc(x.source)+'</td><td>'+esc(x.raw_purl||x.raw_identity||"Unknown")+'</td><td>'+esc(x.raw_version||"Unknown")+'</td><td>'+esc((x.advisory_ids||[]).join(", "))+'</td><td>'+esc(x.identity_reason||x.reconciliation_status||x.reason||"Unmatched")+'</td></tr>').join("")+'</tbody></table>':'<div class="empty">No unmatched OSV observations.</div>';
+ }catch(e){$("inventoryMessage").textContent=e.message;if(reset)$("inventoryRows").innerHTML='<div class="empty">'+esc(e.message)+'</div>'}
+}
 let evidenceData=null,evidenceOffset=0,evidenceDebounce;
 async function loadEvidence(){
  try{
