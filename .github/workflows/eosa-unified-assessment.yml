@@ -300,13 +300,16 @@ jobs:
               json.dumps(payload, separators=(",", ":")), encoding="utf-8"
           )
           PY
+          gzip -n -c "$RUNNER_TEMP/eosa-ingest-payload.json" > "$RUNNER_TEMP/eosa-ingest-payload.json.gz"
+          echo "Compressed dashboard payload: $(du -h "$RUNNER_TEMP/eosa-ingest-payload.json.gz" | cut -f1)"
           curl --fail --silent --show-error \
             --connect-timeout 15 --max-time 180 \
             --retry 5 --retry-all-errors --retry-delay 5 \
             -X POST "$EOSA_INGEST_URL" \
             -H "Authorization: Bearer $EOSA_INGEST_TOKEN" \
             -H "Content-Type: application/json" \
-            --data-binary "@$RUNNER_TEMP/eosa-ingest-payload.json"
+            -H "Content-Encoding: gzip" \
+            --data-binary "@$RUNNER_TEMP/eosa-ingest-payload.json.gz"
       - name: Persist complete dependency graph in EOSA
         shell: bash
         env:
