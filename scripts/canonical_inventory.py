@@ -306,10 +306,15 @@ def build_inventory(sbom: dict, graph: dict, assessment_id: str,
     # Canonical identity is the validated PURL string. No fuzzy matching and no
     # name/version-only merge: ambiguous identities remain unlinked observations.
     by_identity: dict[str, list[dict]] = {}
+    osv_observations = []
     for observation in observations:
         key = observation.pop("_identity_key", None)
-        if key:
-            by_identity.setdefault(key, []).append(observation)
+        if observation["source"] in {"syft", "maven"}:
+            if key:
+                by_identity.setdefault(key, []).append(observation)
+        else:
+            observation["_identity_key"] = key
+            osv_observations.append(observation)
 
     packages = []
     identity_to_package = {}
@@ -347,10 +352,16 @@ def build_inventory(sbom: dict, graph: dict, assessment_id: str,
             observation["package_id"] = package_id
             observation["reconciliation_status"] = "matched"
 
-    # OSV observations without a PURL may link only on an exact, unique
-    # ecosystem/name/version match. Ambiguous matches remain unlinked.
-    for observation in observations:
-        if observation["source"] not in {"osv-source", "osv-sbom"} or observation["package_id"]:
+    # OSV observations enrich existing inventory identities; they never create
+    # canonical packages. Match validated PURLs first, then an exact unique
+    # ecosystem/name/version tuple when OSV did not supply a PURL.
+    package_by_purl = {package["purl"]: package for package in packages}
+    for observation in osv_observations:
+        purl = observation.pop("_identity_key", None)
+        if purl and purl in package_by_purl:
+            observation["package_id"] = package_by_purl[purl]["package_id"]
+            observation["reconciliation_status"] = "matched"
+            observation["identity_match_method"] = "exact_purl"
             continue
         fallback = observation.pop("_osv_fallback", {})
         candidates = [
@@ -367,10 +378,12 @@ def build_inventory(sbom: dict, graph: dict, assessment_id: str,
         elif len(candidates) > 1:
             observation["reconciliation_status"] = "ambiguous"
             observation["identity_reason"] = "multiple_exact_package_candidates"
+        observations.append(observation)
 
     # Source observations that could not be identified are retained, never guessed.
     for observation in observations:
         observation.pop("_osv_fallback", None)
+        observation.pop("_identity_key", None)
         if observation["package_id"] is None:
             observation["reconciliation_status"] = (
                 "ambiguous" if observation.get("identity_reason") == "ambiguous"
