@@ -362,6 +362,7 @@ def build_inventory(sbom: dict, graph: dict, assessment_id: str,
             observation["package_id"] = package_by_purl[purl]["package_id"]
             observation["reconciliation_status"] = "matched"
             observation["identity_match_method"] = "exact_purl"
+            observations.append(observation)
             continue
         fallback = observation.pop("_osv_fallback", {})
         candidates = [
