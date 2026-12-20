@@ -392,10 +392,15 @@ def build_inventory(sbom: dict, graph: dict, assessment_id: str,
             observations.append(observation)
             continue
         fallback = observation.pop("_osv_fallback", {})
+        fallback_name = str(fallback.get("name") or "")
         candidates = [
             package for package in packages
             if (package.get("version") or "") == (fallback.get("version") or "")
-            and (package.get("name") or "") == (fallback.get("name") or "")
+            and fallback_name in {
+                str(package.get("name") or ""),
+                f"{package.get('namespace') or ''}:{package.get('name') or ''}",
+                f"{package.get('namespace') or ''}/{package.get('name') or ''}",
+            }
             and (package.get("ecosystem") or "").lower() ==
                 str(fallback.get("ecosystem") or "").lower()
         ]
