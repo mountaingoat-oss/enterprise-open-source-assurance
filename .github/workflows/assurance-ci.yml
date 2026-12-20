@@ -35,16 +35,26 @@ jobs:
       - name: Validate framework and dashboard tests
         run: python -m unittest discover -s tests -v
 
-      - name: Validate unified assessment shell syntax
+      - name: Validate all unified assessment shell scripts
         shell: bash
         run: |
           ruby -ryaml -e '
             workflow = YAML.load_file(".github/workflows/eosa-unified-assessment.yml")
-            step = workflow.fetch("jobs").fetch("impact-and-report").fetch("steps").find { |item| item["name"] == "Assemble unified assessment package" }
-            abort "Unified assessment assembly step not found" unless step && step["run"]
-            File.write(File.join(ENV.fetch("RUNNER_TEMP"), "unified-assessment-assembly.sh"), step.fetch("run"))
+            jobs = workflow.fetch("jobs")
+            directory = ENV.fetch("RUNNER_TEMP")
+            count = 0
+            jobs.each do |job_name, job|
+              (job["steps"] || []).each_with_index do |step, index|
+                next unless step["run"]
+                path = File.join(directory, "unified-#{job_name}-#{index}.sh")
+                File.write(path, step.fetch("run"))
+                system("bash", "-n", path) || abort("Shell syntax failed: #{job_name} step #{index + 1}")
+                count += 1
+              end
+            end
+            abort "No inline shell scripts were validated" if count.zero?
+            puts "Validated #{count} inline shell scripts."
           '
-          bash -n "$RUNNER_TEMP/unified-assessment-assembly.sh"
 
       - name: Validate JSON schema syntax
         run: |
