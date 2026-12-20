@@ -360,7 +360,15 @@ def build_inventory(sbom: dict, graph: dict, assessment_id: str,
             "name": parsed.get("name"),
             "version": parsed.get("version"),
             "qualifiers": {},
-            "package_type": "library",
+            # The current evidence sources do not provide one reliable common
+            # package-kind taxonomy. Preserve type evidence rather than labeling
+            # every Maven reactor node or POM as a library.
+            "package_type": "unknown",
+            "package_type_evidence": sorted({
+                str((record.get("source_metadata") or {}).get("type"))
+                for record in records
+                if (record.get("source_metadata") or {}).get("type")
+            }),
             "identity_status": "validated",
         }
         # PURL version is part of the path before query/fragment.
@@ -373,7 +381,6 @@ def build_inventory(sbom: dict, graph: dict, assessment_id: str,
                 if "=" in pair:
                     key, value = pair.split("=", 1)
                     package["qualifiers"][unquote(key)] = unquote(value)
-        package["package_type"] = "library"
         packages.append(package)
         identity_to_package[purl] = package_id
         for observation in records:
