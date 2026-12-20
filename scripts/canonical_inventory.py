@@ -202,9 +202,83 @@ def _maven_observations(graph: dict, assessment_id: str,
     return observations, coordinate_to_observation
 
 
+def _osv_observations(document: dict, scanner: str, assessment_id: str,
+                      source_reference: str) -> list[dict]:
+    """Retain each OSV package/advisory observation without treating it as inventory."""
+    if not isinstance(document, dict) or not isinstance(document.get("results"), list):
+        return []
+    found = []
+    ordinal = 0
+    for result_index, result in enumerate(document.get("results", [])):
+        source = result.get("source") or {}
+        for package_index, entry in enumerate(result.get("packages", [])):
+            package = entry.get("package") or {}
+            groups = entry.get("groups") or []
+            vulnerabilities = entry.get("vulnerabilities") or []
+            for group_index, group in enumerate(groups):
+                ids = sorted(set(
+                    [str(x) for field in ("ids", "aliases") for x in group.get(field, []) if x]
+                ))
+                matched = [v for v in vulnerabilities if set(ids).intersection(
+                    set(str(x) for field in ("ids", "aliases") for x in v.get(field, []) if x)
+                )]
+                if not matched:
+                    matched = [{}]
+                for vulnerability in matched:
+                    advisory_ids = sorted(set(ids + [
+                        str(x) for field in ("ids", "aliases")
+                        for x in vulnerability.get(field, []) if x
+                    ]))
+                    raw_purl = package.get("purl")
+                    canonical, identity = validate_purl(raw_purl)
+                    metadata = {
+                        "scanner": scanner,
+                        "source_path": source.get("path"),
+                        "source_type": source.get("type"),
+                        "package_ecosystem": package.get("ecosystem"),
+                        "package_name": package.get("name"),
+                        "package_version": package.get("version"),
+                        "advisory_ids": advisory_ids,
+                        "severity": group.get("max_severity") or
+                            (vulnerability.get("database_specific") or {}).get("severity"),
+                        "summary": vulnerability.get("summary"),
+                        "fixed_versions": sorted({
+                            str(event["fixed"])
+                            for affected in vulnerability.get("affected", [])
+                            for version_range in affected.get("ranges", [])
+                            for event in version_range.get("events", [])
+                            if event.get("fixed")
+                        }),
+                        "result_index": result_index,
+                        "package_index": package_index,
+                        "group_index": group_index,
+                    }
+                    observation = _observation(
+                        assessment_id, scanner, source_reference,
+                        raw_purl or package.get("name"),
+                        package.get("version"), metadata, ordinal,
+                        canonical, identity if canonical else {
+                            "status": "unresolved", "reason": "osv_purl_missing_or_invalid"
+                        },
+                    )
+                    observation["source_metadata"] = metadata
+                    observation["_identity_key"] = canonical
+                    observation["_osv_fallback"] = {
+                        "ecosystem": package.get("ecosystem"),
+                        "name": package.get("name"),
+                        "version": package.get("version"),
+                    }
+                    found.append(observation)
+                    ordinal += 1
+    return found
+
+
 def build_inventory(sbom: dict, graph: dict, assessment_id: str,
                     source_commit: str, sbom_reference: str = "sbom.cdx.json",
-                    graph_reference: str = "transitive-dependency-graph.json") -> dict:
+                    graph_reference: str = "transitive-dependency-graph.json",
+                    osv_source: dict | None = None, osv_sbom: dict | None = None,
+                    osv_source_reference: str = "osv.json",
+                    osv_sbom_reference: str = "osv-sbom.json") -> dict:
     if graph.get("source_commit") and graph["source_commit"] != source_commit:
         raise ValueError("Maven graph source_commit does not match the requested assessment commit")
     if graph.get("collection_status") != "complete":
@@ -222,6 +296,12 @@ def build_inventory(sbom: dict, graph: dict, assessment_id: str,
         graph, assessment_id, graph_reference
     )
     observations.extend(maven_observations)
+    observations.extend(_osv_observations(
+        osv_source or {}, "osv-source", assessment_id, osv_source_reference
+    ))
+    observations.extend(_osv_observations(
+        osv_sbom or {}, "osv-sbom", assessment_id, osv_sbom_reference
+    ))
 
     # Canonical identity is the validated PURL string. No fuzzy matching and no
     # name/version-only merge: ambiguous identities remain unlinked observations.
@@ -267,8 +347,30 @@ def build_inventory(sbom: dict, graph: dict, assessment_id: str,
             observation["package_id"] = package_id
             observation["reconciliation_status"] = "matched"
 
+    # OSV observations without a PURL may link only on an exact, unique
+    # ecosystem/name/version match. Ambiguous matches remain unlinked.
+    for observation in observations:
+        if observation["source"] not in {"osv-source", "osv-sbom"} or observation["package_id"]:
+            continue
+        fallback = observation.pop("_osv_fallback", {})
+        candidates = [
+            package for package in packages
+            if (package.get("version") or "") == (fallback.get("version") or "")
+            and (package.get("name") or "") == (fallback.get("name") or "")
+            and (package.get("ecosystem") or "").lower() ==
+                str(fallback.get("ecosystem") or "").lower()
+        ]
+        if len(candidates) == 1:
+            observation["package_id"] = candidates[0]["package_id"]
+            observation["reconciliation_status"] = "matched"
+            observation["identity_match_method"] = "exact_unique_ecosystem_name_version"
+        elif len(candidates) > 1:
+            observation["reconciliation_status"] = "ambiguous"
+            observation["identity_reason"] = "multiple_exact_package_candidates"
+
     # Source observations that could not be identified are retained, never guessed.
     for observation in observations:
+        observation.pop("_osv_fallback", None)
         if observation["package_id"] is None:
             observation["reconciliation_status"] = (
                 "ambiguous" if observation.get("identity_reason") == "ambiguous"
@@ -347,6 +449,8 @@ def build_inventory(sbom: dict, graph: dict, assessment_id: str,
         "observations": len(observations),
         "syft_observations": sum(item["source"] == "syft" for item in observations),
         "maven_observations": sum(item["source"] == "maven" for item in observations),
+        "osv_source_observations": sum(item["source"] == "osv-source" for item in observations),
+        "osv_sbom_observations": sum(item["source"] == "osv-sbom" for item in observations),
         "canonical_packages": len(packages),
         "matched_observations": sum(item["reconciliation_status"] == "matched" for item in observations),
         "unmatched_observations": sum(item["reconciliation_status"] == "unmatched" for item in observations),
@@ -383,13 +487,18 @@ def main() -> int:
     parser.add_argument("--graph", required=True)
     parser.add_argument("--assessment-id", required=True)
     parser.add_argument("--source-commit", required=True)
+    parser.add_argument("--osv-source", required=True)
+    parser.add_argument("--osv-sbom", required=True)
     parser.add_argument("--output", required=True)
     args = parser.parse_args()
     try:
         sbom_path, graph_path, output = Path(args.sbom), Path(args.graph), Path(args.output)
-        inventory = build_inventory(_load(sbom_path), _load(graph_path),
-                                    args.assessment_id, args.source_commit,
-                                    sbom_path.name, graph_path.name)
+        inventory = build_inventory(
+            _load(sbom_path), _load(graph_path), args.assessment_id, args.source_commit,
+            sbom_path.name, graph_path.name,
+            _load(Path(args.osv_source)), _load(Path(args.osv_sbom)),
+            Path(args.osv_source).name, Path(args.osv_sbom).name,
+        )
         inventory["generation"]["source_artifacts"]["syft_sbom"]["sha256"] = _sha256(sbom_path)
         inventory["generation"]["source_artifacts"]["maven_graph"]["sha256"] = _sha256(graph_path)
         output.parent.mkdir(parents=True, exist_ok=True)
