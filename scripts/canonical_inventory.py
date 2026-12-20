@@ -240,6 +240,7 @@ def _osv_observations(document: dict, scanner: str, assessment_id: str,
                         "package_name": package.get("name"),
                         "package_version": package.get("version"),
                         "advisory_ids": advisory_ids,
+                        "vulnerability_id": vulnerability.get("id"),
                         "severity": group.get("max_severity") or
                             (vulnerability.get("database_specific") or {}).get("severity"),
                         "summary": vulnerability.get("summary"),
