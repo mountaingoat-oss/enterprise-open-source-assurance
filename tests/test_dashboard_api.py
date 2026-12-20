@@ -182,6 +182,70 @@ class DashboardApiTests(unittest.TestCase):
         self.assertEqual(body["semantics"]["applicability_status"], "not_assessed")
 
 
+    def test_chunked_inventory_upload_is_idempotent_atomic_and_paginated(self):
+        dashboard_module.EOSA_INGEST_TOKEN = "test-machine-token"
+        headers = {"Authorization": "Bearer test-machine-token", "Content-Type": "application/json"}
+        assessment_id = "chunked-inventory-1"
+        commit = "d" * 40
+        registration = {
+            "assessment_id": assessment_id, "source_commit": commit, "product": "Apache NiFi",
+            "findings_document": {"findings": []}
+        }
+        registered = self.client.post("/api/assessments/ingest/github", json=registration, headers=headers)
+        self.assertEqual(registered.status_code, 200, registered.text)
+        metadata = {
+            "schema_version": "1.0", "assessment_id": assessment_id, "source_commit": commit,
+            "summary": {"canonical_packages": 1}, "generation": {"engine": "test"},
+            "vulnerability_summary": {"matched_package_advisory_pairs": 1},
+            "semantics": {"applicability_status": "not_assessed"}
+        }
+        package = {"package_id": "pkg-chunk-1", "name": "chunk-lib", "version": "1.0",
+                   "purl": "pkg:maven/org.example/chunk-lib@1.0", "ecosystem": "maven"}
+        arrays = {
+            "canonical_packages": [package],
+            "package_observations": [{"package_id": "pkg-chunk-1", "observation_id": "obs-1"}],
+            "package_module_associations": [{"package_id": "pkg-chunk-1", "module_selector": "nifi-api"}],
+            "findings": [{"package_id": "pkg-chunk-1", "advisory_id": "GHSA-CHUNK-1"}],
+            "unmatched_observations": []
+        }
+        counts = {key: len(value) for key, value in arrays.items()}
+        chunk = {
+            "assessment_id": assessment_id, "source_commit": commit, "product": "Apache NiFi",
+            "chunk_index": 0, "total_chunks": 2, "expected_counts": counts,
+            "metadata": metadata, "records": arrays
+        }
+        first = self.client.post("/api/assessments/ingest/github/chunk", json=chunk, headers=headers)
+        self.assertEqual(first.status_code, 200, first.text)
+        duplicate = self.client.post("/api/assessments/ingest/github/chunk", json=chunk, headers=headers)
+        self.assertEqual(duplicate.status_code, 200, duplicate.text)
+        self.assertTrue(duplicate.json()["duplicate"])
+        incomplete = self.client.post("/api/assessments/ingest/github/finalize",
+                                      json={"assessment_id": assessment_id}, headers=headers)
+        self.assertEqual(incomplete.status_code, 409, incomplete.text)
+        conflicting = json.loads(json.dumps(chunk))
+        conflicting["records"]["canonical_packages"][0]["version"] = "2.0"
+        conflict = self.client.post("/api/assessments/ingest/github/chunk", json=conflicting, headers=headers)
+        self.assertEqual(conflict.status_code, 409, conflict.text)
+        second = json.loads(json.dumps(chunk))
+        second["chunk_index"] = 1
+        second["records"] = {key: [] for key in arrays}
+        uploaded = self.client.post("/api/assessments/ingest/github/chunk", json=second, headers=headers)
+        self.assertEqual(uploaded.status_code, 200, uploaded.text)
+        finalized = self.client.post("/api/assessments/ingest/github/finalize",
+                                     json={"assessment_id": assessment_id}, headers=headers)
+        self.assertEqual(finalized.status_code, 200, finalized.text)
+        self.assertEqual(finalized.json()["status"], "finalized")
+        page = self.client.get(f"/api/assessments/{assessment_id}/inventory?limit=10")
+        self.assertEqual(page.status_code, 200, page.text)
+        body = page.json()
+        self.assertEqual(body["package_total"], 1)
+        self.assertEqual(body["packages"][0]["vulnerability_count"], 1)
+        self.assertEqual(body["packages"][0]["module_associations"][0]["module_selector"], "nifi-api")
+        retry = self.client.post("/api/assessments/ingest/github/finalize",
+                                 json={"assessment_id": assessment_id}, headers=headers)
+        self.assertEqual(retry.status_code, 200, retry.text)
+        self.assertTrue(retry.json()["duplicate"])
+
     def test_import_decide_remediate_and_history(self):
         finding = {
             "primary_advisory_id": "GHSA-TEST-0001",
