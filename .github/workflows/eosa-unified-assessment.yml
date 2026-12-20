@@ -220,12 +220,30 @@ jobs:
           from pathlib import Path
           findings = json.loads(Path(os.environ["FINDINGS_FILE"]).read_text(encoding="utf-8"))
           impact = json.loads(Path(os.environ["IMPACT_FILE"]).read_text(encoding="utf-8"))
+          evidence_dir = Path(os.environ["EVIDENCE_DIR"])
+          sbom = json.loads((evidence_dir / "sbom.cdx.json").read_text(encoding="utf-8"))
+          reconciliation = json.loads((evidence_dir / "package-reconciliation.json").read_text(encoding="utf-8"))
+          source_scan = json.loads((evidence_dir / "osv.json").read_text(encoding="utf-8"))
+          sbom_scan = json.loads((evidence_dir / "osv-sbom.json").read_text(encoding="utf-8"))
+          scanner_summary = {
+              "osv_source_status": (evidence_dir / "osv-status.txt").read_text(encoding="utf-8").strip(),
+              "osv_sbom_status": (evidence_dir / "osv-sbom-status.txt").read_text(encoding="utf-8").strip(),
+              "tool_versions": (evidence_dir / "tool-versions.txt").read_text(encoding="utf-8").splitlines(),
+              "osv_source_package_records": sum(len(x.get("packages", [])) for x in source_scan.get("results", [])),
+              "osv_sbom_package_records": sum(len(x.get("packages", [])) for x in sbom_scan.get("results", [])),
+          }
           payload = {
               "assessment_id": os.environ["ASSESSMENT_ID"],
               "source_commit": os.environ["SOURCE_COMMIT"],
               "product": os.environ["PRODUCT"],
               "findings_document": findings,
               "impact_document": impact,
+              "evidence_document": {
+                  "sbom": sbom,
+                  "reconciliation": reconciliation,
+                  "normalisation": findings,
+                  "scanner_summary": scanner_summary,
+              },
           }
           Path(os.environ["RUNNER_TEMP"], "eosa-ingest-payload.json").write_text(
               json.dumps(payload, separators=(",", ":")), encoding="utf-8"
