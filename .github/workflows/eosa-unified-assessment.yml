@@ -204,6 +204,14 @@ jobs:
           cp -a graph-evidence unified-assessment/dependency-graph
           cp -a vulnerability-assessment unified-assessment/vulnerability-assessment
           cp -a canonical-inventory unified-assessment/canonical-inventory
+          python - <<'PY' > vulnerability-assessment/stage3-summary.txt
+          import json
+          from pathlib import Path
+          result = json.loads(Path("vulnerability-assessment/vulnerability-assessment.json").read_text())
+          print(json.dumps(result["summary"], indent=2, sort_keys=True))
+          print()
+          print("Applicability: not assessed. Package/advisory matching does not establish code reachability or exploitability.")
+          PY
           {
             echo "# EOSA Unified NiFi Assessment"
             echo
@@ -221,14 +229,8 @@ jobs:
             echo "Inventory JSON is included in the canonical-inventory directory of the unified artifact."
             echo
             echo "## Stage 3: OSV matches against canonical packages"
-            python - <<'PY'
-            import json
-            from pathlib import Path
-            result = json.loads(Path("vulnerability-assessment/vulnerability-assessment.json").read_text())
-            print(json.dumps(result["summary"], indent=2, sort_keys=True))
-            print()
-            print("Applicability: not assessed. Package/advisory matching does not establish code reachability or exploitability.")
-            PY
+            cat vulnerability-assessment/stage3-summary.txt
+            echo
             echo "## Interpretation"
             echo "Canonical package matches establish package/advisory identity only. Maven module associations establish dependency presence, not vulnerable-code reachability or exploitability. Unmatched observations remain visible; applicability is not assessed in this workflow."
           } > unified-assessment/unified-assessment.md
