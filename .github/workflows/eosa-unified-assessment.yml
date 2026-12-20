@@ -158,6 +158,8 @@ jobs:
           python scripts/canonical_inventory.py \
             --sbom source-evidence/sbom.cdx.json \
             --graph graph-evidence/transitive-dependency-graph.json \
+            --osv-source source-evidence/osv.json \
+            --osv-sbom source-evidence/osv-sbom.json \
             --assessment-id "$ASSESSMENT_ID" \
             --source-commit "$SOURCE_COMMIT" \
             --output canonical-inventory/canonical-inventory.json
