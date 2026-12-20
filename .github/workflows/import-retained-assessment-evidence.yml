@@ -1,0 +1,127 @@
+name: Import Retained Assessment Evidence
+
+on:
+  workflow_dispatch:
+    inputs:
+      workflow_run_id:
+        description: "Completed EOSA unified assessment run ID whose artifact should be imported"
+        required: true
+        default: "50497872409"
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  import-evidence:
+    name: Import evidence from retained artifact
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      EOSA_INGEST_URL: ${{ secrets.EOSA_INGEST_URL }}
+      EOSA_INGEST_TOKEN: ${{ secrets.EOSA_INGEST_TOKEN }}
+      ASSESSMENT_ID: ${{ inputs.workflow_run_id }}
+    steps:
+      - name: Validate import request and dashboard configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$ASSESSMENT_ID" =~ ^[0-9]+$ ]] || { echo "::error::Workflow run ID must be numeric."; exit 1; }
+          test -n "$EOSA_INGEST_URL" || { echo "::error::EOSA_INGEST_URL is missing."; exit 1; }
+          test -n "$EOSA_INGEST_TOKEN" || { echo "::error::EOSA_INGEST_TOKEN is missing."; exit 1; }
+          case "$EOSA_INGEST_URL" in
+            https://*/api/assessments/ingest/github) ;;
+            *) echo "::error::EOSA_INGEST_URL must be the HTTPS GitHub ingestion endpoint."; exit 1 ;;
+          esac
+
+      - name: Download retained unified assessment artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: eosa-unified-nifi-assessment-${{ inputs.workflow_run_id }}
+          run-id: ${{ inputs.workflow_run_id }}
+          github-token: ${{ github.token }}
+          path: retained-assessment
+
+      - name: Validate and prepare historical evidence payload
+        shell: bash
+        env:
+          EVIDENCE_DIR: ${{ github.workspace }}/retained-assessment/source-evidence
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+
+          root = Path(os.environ["EVIDENCE_DIR"])
+          required = (
+              "manifest.json", "source-commit.txt", "sbom.cdx.json",
+              "package-reconciliation.json", "vulnerability-findings.json",
+              "osv.json", "osv-sbom.json", "osv-status.txt",
+              "osv-sbom-status.txt", "tool-versions.txt",
+          )
+          missing = [name for name in required if not (root / name).is_file()]
+          if missing:
+              raise SystemExit("Artifact is missing required evidence: " + ", ".join(missing))
+
+          def read_json(name):
+              return json.loads((root / name).read_text(encoding="utf-8"))
+
+          manifest = read_json("manifest.json")
+          sbom = read_json("sbom.cdx.json")
+          reconciliation = read_json("package-reconciliation.json")
+          normalisation = read_json("vulnerability-findings.json")
+          source_scan = read_json("osv.json")
+          sbom_scan = read_json("osv-sbom.json")
+          source_commit = (root / "source-commit.txt").read_text(encoding="utf-8").strip()
+          manifest_commit = str((manifest.get("target") or {}).get("resolved_commit") or "")
+          if not source_commit or source_commit.lower() != manifest_commit.lower():
+              raise SystemExit("Manifest and source-commit evidence do not agree.")
+          if not isinstance(sbom.get("components"), list):
+              raise SystemExit("CycloneDX SBOM has no components array.")
+          if not isinstance(normalisation.get("findings"), list):
+              raise SystemExit("Normalised vulnerability findings array is missing.")
+          product = str((manifest.get("product") or {}).get("name") or "Apache NiFi")
+          scanner_summary = {
+              "osv_source_status": (root / "osv-status.txt").read_text(encoding="utf-8").strip(),
+              "osv_sbom_status": (root / "osv-sbom-status.txt").read_text(encoding="utf-8").strip(),
+              "tool_versions": (root / "tool-versions.txt").read_text(encoding="utf-8").splitlines(),
+              "osv_source_package_records": sum(len(x.get("packages", [])) for x in source_scan.get("results", [])),
+              "osv_sbom_package_records": sum(len(x.get("packages", [])) for x in sbom_scan.get("results", [])),
+              "evidence_origin": "retained GitHub Actions unified assessment artifact",
+              "artifact_run_id": os.environ["ASSESSMENT_ID"],
+          }
+          payload = {
+              "assessment_id": os.environ["ASSESSMENT_ID"],
+              "source_commit": source_commit,
+              "product": product,
+              "evidence_document": {
+                  "sbom": sbom,
+                  "reconciliation": reconciliation,
+                  "normalisation": normalisation,
+                  "scanner_summary": scanner_summary,
+              },
+          }
+          out = Path(os.environ["RUNNER_TEMP"]) / "eosa-historical-evidence.json"
+          out.write_text(json.dumps(payload, separators=(",", ":"), ensure_ascii=False), encoding="utf-8")
+          size = out.stat().st_size
+          if size > 24 * 1024 * 1024:
+              raise SystemExit(f"Evidence payload is {size} bytes; exceeds the 24 MiB safety threshold.")
+          print(f"Prepared evidence for assessment {payload['assessment_id']}: "
+                f"{len(sbom['components'])} SBOM components, "
+                f"{len(normalisation['findings'])} normalised findings, "
+                f"{size / (1024 * 1024):.2f} MiB.")
+          PY
+
+      - name: Attach evidence to existing EOSA assessment
+        shell: bash
+        run: |
+          set -euo pipefail
+          EVIDENCE_INGEST_URL="${EOSA_INGEST_URL%/api/assessments/ingest/github}/api/assessments/ingest/evidence/github"
+          curl --fail-with-body --silent --show-error \
+            --connect-timeout 15 --max-time 180 \
+            --retry 3 --retry-all-errors --retry-delay 5 \
+            -X POST "$EVIDENCE_INGEST_URL" \
+            -H "Authorization: Bearer $EOSA_INGEST_TOKEN" \
+            -H "Content-Type: application/json" \
+            --data-binary "@$RUNNER_TEMP/eosa-historical-evidence.json"
