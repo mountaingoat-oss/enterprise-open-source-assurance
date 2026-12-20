@@ -377,56 +377,8 @@ jobs:
             https://*/api/assessments/ingest/github) ;;
             *) echo "::error::EOSA_INGEST_URL must be the HTTPS GitHub ingestion endpoint."; exit 1 ;;
           esac
-      - name: Submit canonical inventory and OSV assessment to EOSA dashboard
-        shell: bash
-        run: |
-          set -euo pipefail
-          python - <<'PY'
-          import json, os
-          from pathlib import Path
-          inventory = json.loads(Path("canonical-inventory/canonical-inventory.json").read_text(encoding="utf-8"))
-          vulnerability_assessment = json.loads(Path("vulnerability-assessment/vulnerability-assessment.json").read_text(encoding="utf-8"))
-          sbom = json.loads(Path("sbom-evidence/sbom.cdx.json").read_text(encoding="utf-8"))
-          findings = {
-              "normalisation_method": "canonical-inventory-osv-scan",
-              "summary": vulnerability_assessment["summary"],
-              "findings": vulnerability_assessment["findings"],
-          }
-          payload = {
-              "assessment_id": os.environ["ASSESSMENT_ID"],
-              "source_commit": os.environ["SOURCE_COMMIT"],
-              "product": os.environ["PRODUCT_NAME"],
-              "findings_document": findings,
-              "evidence_document": {
-                  "sbom": sbom,
-                  "reconciliation": {
-                      "method": "syft-maven-canonical-purl-reconciliation",
-                      "summary": inventory["summary"],
-                  },
-                  "normalisation": findings,
-                  "scanner_summary": {
-                      "osv_scanner_version": Path("osv-evidence/osv-scanner-version.txt").read_text().strip(),
-                      "canonical_sbom_components": len(json.loads(Path("canonical-inventory/canonical-inventory.cdx.json").read_text()).get("components", [])),
-                  },
-              },
-              "canonical_inventory_document": inventory,
-              "vulnerability_assessment_document": vulnerability_assessment,
-          }
-          Path(os.environ["RUNNER_TEMP"], "eosa-ingest-payload.json").write_text(
-              json.dumps(payload, separators=(",", ":")), encoding="utf-8"
-          )
-          PY
-          gzip -n -c "$RUNNER_TEMP/eosa-ingest-payload.json" > "$RUNNER_TEMP/eosa-ingest-payload.json.gz"
-          echo "Compressed dashboard payload: $(du -h "$RUNNER_TEMP/eosa-ingest-payload.json.gz" | cut -f1)"
-          curl --fail --silent --show-error \
-            --connect-timeout 15 --max-time 180 \
-            --retry 5 --retry-all-errors --retry-delay 5 \
-            -X POST "$EOSA_INGEST_URL" \
-            -H "Authorization: Bearer $EOSA_INGEST_TOKEN" \
-            -H "Content-Type: application/json" \
-            -H "Content-Encoding: gzip" \
-            --data-binary "@$RUNNER_TEMP/eosa-ingest-payload.json.gz"
       - name: Persist complete dependency graph in EOSA
+        if: always()
         shell: bash
         env:
           GRAPH_FILE: ${{ github.workspace }}/graph-evidence/transitive-dependency-graph.json
@@ -510,3 +462,66 @@ jobs:
             -H "Content-Type: application/json" \
             --data-binary "@$CHUNK_DIR/finalize.json"
           echo
+
+      - name: Submit canonical inventory and OSV assessment to EOSA dashboard
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          inventory = json.loads(Path("canonical-inventory/canonical-inventory.json").read_text(encoding="utf-8"))
+          vulnerability_assessment = json.loads(Path("vulnerability-assessment/vulnerability-assessment.json").read_text(encoding="utf-8"))
+          sbom = json.loads(Path("sbom-evidence/sbom.cdx.json").read_text(encoding="utf-8"))
+          findings = {
+              "normalisation_method": "canonical-inventory-osv-scan",
+              "summary": vulnerability_assessment["summary"],
+              "findings": vulnerability_assessment["findings"],
+          }
+          payload = {
+              "assessment_id": os.environ["ASSESSMENT_ID"],
+              "source_commit": os.environ["SOURCE_COMMIT"],
+              "product": os.environ["PRODUCT_NAME"],
+              "findings_document": findings,
+              "evidence_document": {
+                  "sbom": sbom,
+                  "reconciliation": {
+                      "method": "syft-maven-canonical-purl-reconciliation",
+                      "summary": inventory["summary"],
+                  },
+                  "normalisation": findings,
+                  "scanner_summary": {
+                      "osv_scanner_version": Path("osv-evidence/osv-scanner-version.txt").read_text().strip(),
+                      "canonical_sbom_components": len(json.loads(Path("canonical-inventory/canonical-inventory.cdx.json").read_text()).get("components", [])),
+                  },
+              },
+              "canonical_inventory_document": inventory,
+              "vulnerability_assessment_document": vulnerability_assessment,
+          }
+          Path(os.environ["RUNNER_TEMP"], "eosa-ingest-payload.json").write_text(
+              json.dumps(payload, separators=(",", ":")), encoding="utf-8"
+          )
+          PY
+          gzip -n -c "$RUNNER_TEMP/eosa-ingest-payload.json" > "$RUNNER_TEMP/eosa-ingest-payload.json.gz"
+          echo "Compressed dashboard payload: $(du -h "$RUNNER_TEMP/eosa-ingest-payload.json.gz" | cut -f1)"
+          response_file="$RUNNER_TEMP/eosa-ingest-response.txt"
+          if ! curl --fail-with-body --silent --show-error \
+            --connect-timeout 15 --max-time 180 \
+            --retry 5 --retry-delay 5 \
+            --output "$response_file" \
+            --write-out "HTTP %{http_code}\n" \
+            -X POST "$EOSA_INGEST_URL" \
+            -H "Authorization: Bearer $EOSA_INGEST_TOKEN" \
+            -H "Content-Type: application/json" \
+            -H "Content-Encoding: gzip" \
+            --data-binary "@$RUNNER_TEMP/eosa-ingest-payload.json.gz"; then
+            echo "::error::EOSA dashboard ingestion rejected the assessment payload. Response body follows:"
+            if [[ -s "$response_file" ]]; then
+              cat "$response_file"
+            else
+              echo "No response body was returned."
+            fi
+            exit 1
+          fi
+          cat "$response_file"
