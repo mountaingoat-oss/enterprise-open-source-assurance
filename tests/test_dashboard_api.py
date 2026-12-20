@@ -165,7 +165,11 @@ class DashboardApiTests(unittest.TestCase):
             "canonical_inventory_document": inventory,
             "vulnerability_assessment_document": vulnerability_assessment,
         }
-        response = self.client.post("/api/assessments/ingest/github", json=payload, headers=headers)
+        import gzip
+        compressed = gzip.compress(json.dumps(payload).encode("utf-8"), mtime=0)
+        compressed_headers = {**headers, "Content-Type": "application/json", "Content-Encoding": "gzip"}
+        response = self.client.post("/api/assessments/ingest/github", data=compressed,
+                                    headers=compressed_headers)
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["canonical_packages"], 1)
         self.assertEqual(response.json()["vulnerability_matches"], 1)
