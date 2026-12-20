@@ -1,6 +1,6 @@
 """EOSA private dashboard: OIDC login, PostgreSQL persistence, and finding workflows."""
 from __future__ import annotations
-import json, os, hashlib, hmac, time
+import json, os, hashlib, hmac, time, zlib
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -494,7 +494,25 @@ async def ingest_from_github(request:Request):
             raise HTTPException(400, "Invalid Content-Length")
     raw_body = await request.body()
     if len(raw_body) > 25 * 1024 * 1024:
-        raise HTTPException(413, "Assessment payload exceeds 25 MiB")
+        raise HTTPException(413, "Compressed assessment payload exceeds 25 MiB")
+    if request.headers.get("content-encoding", "").lower() == "gzip":
+        decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        try:
+            decoded = decompressor.decompress(raw_body, 64 * 1024 * 1024 + 1)
+            if len(decoded) > 64 * 1024 * 1024 or decompressor.unconsumed_tail:
+                raise HTTPException(413, "Decompressed assessment payload exceeds 64 MiB")
+            decoded += decompressor.flush()
+            if len(decoded) > 64 * 1024 * 1024:
+                raise HTTPException(413, "Decompressed assessment payload exceeds 64 MiB")
+            if not decompressor.eof:
+                raise HTTPException(400, "Compressed assessment payload is incomplete")
+            raw_body = decoded
+        except zlib.error as exc:
+            raise HTTPException(400, "Assessment payload is not valid gzip data") from exc
+    elif request.headers.get("content-encoding"):
+        raise HTTPException(415, "Unsupported Content-Encoding")
+    if len(raw_body) > 64 * 1024 * 1024:
+        raise HTTPException(413, "Assessment payload exceeds 64 MiB")
     fingerprint = hashlib.sha256(raw_body).hexdigest()
     try:
         envelope = json.loads(raw_body)
