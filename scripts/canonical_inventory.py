@@ -221,6 +221,7 @@ def _osv_observations(document: dict, scanner: str, assessment_id: str,
                 ))
                 matched = [v for v in vulnerabilities if set(ids).intersection(
                     set(str(x) for field in ("ids", "aliases") for x in v.get(field, []) if x)
+                    | ({str(v["id"])} if v.get("id") else set())
                 )]
                 if not matched:
                     matched = [{}]
@@ -307,14 +308,19 @@ def build_inventory(sbom: dict, graph: dict, assessment_id: str,
     # name/version-only merge: ambiguous identities remain unlinked observations.
     by_identity: dict[str, list[dict]] = {}
     osv_observations = []
+    inventory_observations = []
     for observation in observations:
         key = observation.pop("_identity_key", None)
         if observation["source"] in {"syft", "maven"}:
+            inventory_observations.append(observation)
             if key:
                 by_identity.setdefault(key, []).append(observation)
         else:
             observation["_identity_key"] = key
             osv_observations.append(observation)
+    # Keep each observation exactly once in the final collection. OSV records
+    # are appended only after they have been reconciled to canonical packages.
+    observations = inventory_observations
 
     packages = []
     identity_to_package = {}
