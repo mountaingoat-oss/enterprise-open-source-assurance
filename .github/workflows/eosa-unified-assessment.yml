@@ -148,6 +148,34 @@ jobs:
               raise SystemExit("Normalized findings array missing.")
           print(f"Validated {graph['modules_resolved']} modules and {len(findings['findings'])} findings.")
           PY
+      - name: Build evidence-first canonical package inventory
+        shell: bash
+        env:
+          ASSESSMENT_ID: ${{ github.run_id }}
+          SOURCE_COMMIT: ${{ needs.resolve-source.outputs.source_commit }}
+        run: |
+          set -euo pipefail
+          python scripts/canonical_inventory.py \
+            --sbom source-evidence/sbom.cdx.json \
+            --graph graph-evidence/transitive-dependency-graph.json \
+            --osv-source source-evidence/osv.json \
+            --osv-sbom source-evidence/osv-sbom.json \
+            --assessment-id "$ASSESSMENT_ID" \
+            --source-commit "$SOURCE_COMMIT" \
+            --output canonical-inventory/canonical-inventory.json
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          inventory = json.loads(Path("canonical-inventory/canonical-inventory.json").read_text())
+          summary = inventory["summary"]
+          print("Canonical inventory:", json.dumps(summary, sort_keys=True))
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as stream:
+              stream.write("## Canonical package inventory\\n\\n")
+              stream.write(f"- Source observations: {summary['observations']}\\n")
+              stream.write(f"- Canonical packages: {summary['canonical_packages']}\\n")
+              stream.write(f"- Module associations: {summary['module_associations']}\\n")
+              stream.write(f"- Unmatched observations: {summary['unmatched_observations']}\\n")
+          PY
       - name: Run vulnerability-to-module impact analysis
         run: |
           set -euo pipefail
@@ -167,6 +195,7 @@ jobs:
           cp -a source-evidence unified-assessment/source-evidence
           cp -a graph-evidence unified-assessment/dependency-graph
           cp -a vulnerability-impact unified-assessment/vulnerability-impact
+          cp -a canonical-inventory unified-assessment/canonical-inventory
           {
             echo "# EOSA Unified NiFi Assessment"
             echo
@@ -179,6 +208,9 @@ jobs:
             echo
             echo "## Source assurance and scanner evidence"
             cat source-evidence/assessment-report.md
+            echo
+            echo "## Canonical package inventory"
+            echo "Inventory JSON is included in the canonical-inventory directory of the unified artifact."
             echo
             echo "## Vulnerability-to-module impact analysis"
             cat vulnerability-impact/vulnerability-impact.md
