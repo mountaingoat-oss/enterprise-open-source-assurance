@@ -55,6 +55,16 @@ def validate_purl(value: object) -> tuple[str | None, dict]:
         return None, {"status": "unresolved", "reason": "missing_package_name"}
     try:
         decoded = [unquote(segment, errors="strict") for segment in segments]
+        # PURL version is encoded after the final path segment's '@' delimiter.
+        # It is not part of the package name.
+        final_segment = decoded[-1]
+        if "@" in final_segment:
+            package_name, package_version = final_segment.rsplit("@", 1)
+            if not package_name or not package_version:
+                raise ValueError("invalid package name/version segment")
+            decoded[-1] = package_name
+        else:
+            package_version = None
         if any(not part for part in decoded):
             raise ValueError("empty path segment")
         if query:
@@ -75,7 +85,7 @@ def validate_purl(value: object) -> tuple[str | None, dict]:
         "type": purl_type.lower(),
         "namespace": "/".join(decoded[:-1]) or None,
         "name": decoded[-1],
-        "version": None,
+        "version": package_version,
     }
 
 
@@ -235,7 +245,7 @@ def build_inventory(sbom: dict, graph: dict, assessment_id: str,
             "ecosystem": parsed.get("type"),
             "namespace": parsed.get("namespace"),
             "name": parsed.get("name"),
-            "version": None,
+            "version": parsed.get("version"),
             "qualifiers": {},
             "package_type": "library",
             "identity_status": "validated",
