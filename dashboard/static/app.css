@@ -45,3 +45,6 @@
 .applicability-summary.no-finding{background:#f7f9fc}
 
 #priorityRows,#findingRows,#remRows,#moduleList{content-visibility:auto;contain-intrinsic-size:600px}
+
+/* Assessment evidence explorer */
+#evidence .stat-list{padding:4px 18px}#evidence .stat-row{gap:14px}#evidence .stat-row span{color:#6e7b90;text-transform:capitalize}#evidence .stat-row b{max-width:65%;text-align:right;overflow-wrap:anywhere;font-size:10px}#evidence table{min-width:760px}#evidence td small{font-size:9px;overflow-wrap:anywhere;word-break:break-all}#evidence .content-grid{align-items:start}
