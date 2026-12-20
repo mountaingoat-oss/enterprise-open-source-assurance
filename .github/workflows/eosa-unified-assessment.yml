@@ -28,7 +28,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: eosa-unified-nifi-\${{ github.ref }}-\${{ github.run_id }}
+  group: eosa-unified-nifi-${{ github.ref }}-${{ github.run_id }}
   cancel-in-progress: false
 
 jobs:
@@ -36,13 +36,13 @@ jobs:
     name: Pin NiFi source revision
     runs-on: ubuntu-latest
     outputs:
-      source_commit: \${{ steps.source.outputs.commit }}
+      source_commit: ${{ steps.source.outputs.commit }}
     steps:
       - name: Checkout requested NiFi revision
         uses: actions/checkout@v4
         with:
           repository: mountaingoat-oss/nifi
-          ref: \${{ inputs.source_ref }}
+          ref: ${{ inputs.source_ref }}
           path: nifi
           persist-credentials: false
       - name: Record immutable source commit
@@ -64,13 +64,13 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: mountaingoat-oss/nifi
-          ref: \${{ needs.resolve-source.outputs.source_commit }}
+          ref: ${{ needs.resolve-source.outputs.source_commit }}
           path: nifi
           persist-credentials: false
       - name: Verify source revision
         shell: bash
         env:
-          EXPECTED_COMMIT: \${{ needs.resolve-source.outputs.source_commit }}
+          EXPECTED_COMMIT: ${{ needs.resolve-source.outputs.source_commit }}
         run: |
           set -euo pipefail
           actual="$(git -C nifi rev-parse HEAD)"
@@ -115,7 +115,7 @@ jobs:
       - name: Upload Syft SBOM evidence
         uses: actions/upload-artifact@v4
         with:
-          name: nifi-syft-sbom-\${{ needs.resolve-source.outputs.source_commit }}
+          name: nifi-syft-sbom-${{ needs.resolve-source.outputs.source_commit }}
           path: sbom-evidence/
           if-no-files-found: error
           retention-days: 30
@@ -125,25 +125,25 @@ jobs:
     needs: resolve-source
     uses: ./.github/workflows/maven-reactor-transitive-resolver.yml
     with:
-      source_ref: \${{ needs.resolve-source.outputs.source_commit }}
+      source_ref: ${{ needs.resolve-source.outputs.source_commit }}
       modules: ""
       max_modules: "0"
-      batch_count: \${{ inputs.batch_count }}
-      max_parallel: \${{ inputs.max_parallel }}
+      batch_count: ${{ inputs.batch_count }}
+      max_parallel: ${{ inputs.max_parallel }}
     secrets: inherit
 
   reconcile-and-assess:
     name: Stage 2 - Reconcile inventory; Stage 3 - OSV assessment
     needs: [resolve-source, stage-1a-sbom, stage-1b-dependency-graph]
-    if: \${{ needs.resolve-source.result == 'success' && needs.stage-1a-sbom.result == 'success' && needs.stage-1b-dependency-graph.result == 'success' }}
+    if: ${{ needs.resolve-source.result == 'success' && needs.stage-1a-sbom.result == 'success' && needs.stage-1b-dependency-graph.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
-      EOSA_INGEST_URL: \${{ secrets.EOSA_INGEST_URL }}
-      EOSA_INGEST_TOKEN: \${{ secrets.EOSA_INGEST_TOKEN }}
-      ASSESSMENT_ID: \${{ github.run_id }}
-      SOURCE_COMMIT: \${{ needs.resolve-source.outputs.source_commit }}
-      PRODUCT_NAME: \${{ inputs.product_name }}
+      EOSA_INGEST_URL: ${{ secrets.EOSA_INGEST_URL }}
+      EOSA_INGEST_TOKEN: ${{ secrets.EOSA_INGEST_TOKEN }}
+      ASSESSMENT_ID: ${{ github.run_id }}
+      SOURCE_COMMIT: ${{ needs.resolve-source.outputs.source_commit }}
+      PRODUCT_NAME: ${{ inputs.product_name }}
     steps:
       - name: Checkout EOSA
         uses: actions/checkout@v4
@@ -152,12 +152,12 @@ jobs:
       - name: Download Syft SBOM
         uses: actions/download-artifact@v4
         with:
-          name: nifi-syft-sbom-\${{ needs.resolve-source.outputs.source_commit }}
+          name: nifi-syft-sbom-${{ needs.resolve-source.outputs.source_commit }}
           path: sbom-evidence
       - name: Download complete Maven dependency graph
         uses: actions/download-artifact@v4
         with:
-          name: nifi-transitive-dependency-graph-\${{ needs.resolve-source.outputs.source_commit }}
+          name: nifi-transitive-dependency-graph-${{ needs.resolve-source.outputs.source_commit }}
           path: graph-evidence
       - name: Verify Stage 1 evidence identity and completeness
         shell: bash
@@ -361,7 +361,7 @@ jobs:
       - name: Upload unified assessment artifact
         uses: actions/upload-artifact@v4
         with:
-          name: eosa-unified-nifi-assessment-\${{ github.run_id }}
+          name: eosa-unified-nifi-assessment-${{ github.run_id }}
           path: unified-assessment/
           if-no-files-found: error
           retention-days: 90
@@ -429,8 +429,8 @@ jobs:
       - name: Persist complete dependency graph in EOSA
         shell: bash
         env:
-          GRAPH_FILE: \${{ github.workspace }}/graph-evidence/transitive-dependency-graph.json
-          CHUNK_DIR: \${{ runner.temp }}/eosa-graph-chunks
+          GRAPH_FILE: ${{ github.workspace }}/graph-evidence/transitive-dependency-graph.json
+          CHUNK_DIR: ${{ runner.temp }}/eosa-graph-chunks
         run: |
           set -euo pipefail
           GRAPH_INGEST_URL="\${EOSA_INGEST_URL%/api/assessments/ingest/github}/api/graphs/ingest/github"
