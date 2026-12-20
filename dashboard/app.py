@@ -66,6 +66,7 @@ class SameOriginWrites(BaseHTTPMiddleware):
     async def dispatch(self,request,call_next):
         machine_ingest_paths = {
             "/api/assessments/ingest/github",
+            "/api/assessments/ingest/evidence/github",
             "/api/graphs/ingest/github",
             "/api/graphs/ingest/github/chunk",
             "/api/graphs/ingest/github/finalize",
