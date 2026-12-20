@@ -418,18 +418,19 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          curl --fail-with-body --silent --show-error --connect-timeout 20 --max-time 300 --retry 5 --retry-all-errors --retry-delay 5 -X POST "$EOSA_INGEST_URL" -H "Authorization: Bearer $EOSA_INGEST_TOKEN" -H "Content-Type: application/json" --data-binary "@$RUNNER_TEMP/eosa-inventory-chunks/registration.json"
+          curl --fail-with-body --silent --show-error --connect-timeout 20 --max-time 300 --retry 5 --retry-delay 5 -X POST "$EOSA_INGEST_URL" -H "Authorization: Bearer $EOSA_INGEST_TOKEN" -H "Content-Type: application/json" --data-binary "@$RUNNER_TEMP/eosa-inventory-chunks/registration.json"
       - name: Upload canonical inventory chunks
         shell: bash
         run: |
           set -euo pipefail
           for chunk in "$RUNNER_TEMP"/eosa-inventory-chunks/chunk-*.json; do
-            curl --fail-with-body --silent --show-error --connect-timeout 20 --max-time 180 --retry 5 --retry-all-errors --retry-delay 3 -X POST "${EOSA_INGEST_URL}/chunk" -H "Authorization: Bearer $EOSA_INGEST_TOKEN" -H "Content-Type: application/json" --data-binary "@$chunk"
+            curl --fail-with-body --silent --show-error --connect-timeout 20 --max-time 180 --retry 5 --retry-delay 3 -X POST "${EOSA_INGEST_URL}/chunk" -H "Authorization: Bearer $EOSA_INGEST_TOKEN" -H "Content-Type: application/json" --data-binary "@$chunk"
             echo
           done
-          curl --fail-with-body --silent --show-error --connect-timeout 20 --max-time 600 --retry 5 --retry-all-errors --retry-delay 5 -X POST "${EOSA_INGEST_URL}/finalize" -H "Authorization: Bearer $EOSA_INGEST_TOKEN" -H "Content-Type: application/json" --data-binary "@$RUNNER_TEMP/eosa-inventory-chunks/finalize.json"
+          curl --fail-with-body --silent --show-error --connect-timeout 20 --max-time 600 --retry 5 --retry-delay 5 -X POST "${EOSA_INGEST_URL}/finalize" -H "Authorization: Bearer $EOSA_INGEST_TOKEN" -H "Content-Type: application/json" --data-binary "@$RUNNER_TEMP/eosa-inventory-chunks/finalize.json"
           echo
       - name: Persist complete dependency graph in EOSA
+        if: always()
         shell: bash
         env:
           GRAPH_FILE: ${{ github.workspace }}/graph-evidence/transitive-dependency-graph.json
