@@ -156,6 +156,11 @@ with database() as conn:
     if conn.execute(text("SELECT 1 FROM register_state WHERE id=1")).fetchone() is None:
         conn.execute(text("INSERT INTO register_state(id,document) VALUES(1,:document)"),{"document":json.dumps(new_register("Apache NiFi"))})
     conn.execute(text("""CREATE TABLE IF NOT EXISTS graph_snapshots (assessment_id VARCHAR(120) PRIMARY KEY, source_commit VARCHAR(64) NOT NULL, product VARCHAR(200) NOT NULL, schema_version VARCHAR(100) NOT NULL, graph_document TEXT NOT NULL, node_count INTEGER NOT NULL, edge_count INTEGER NOT NULL, module_count INTEGER NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)"""))
+    conn.execute(text("""CREATE TABLE IF NOT EXISTS assessment_evidence (
+        assessment_id VARCHAR(120) PRIMARY KEY, source_commit VARCHAR(64) NOT NULL,
+        product VARCHAR(200) NOT NULL, evidence_document TEXT NOT NULL,
+        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )"""))
     conn.execute(text("""CREATE TABLE IF NOT EXISTS graph_upload_chunks (assessment_id VARCHAR(120) NOT NULL, chunk_index INTEGER NOT NULL, total_chunks INTEGER NOT NULL, metadata TEXT NOT NULL, modules TEXT NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (assessment_id, chunk_index))"""))
     conn.execute(text("""CREATE TABLE IF NOT EXISTS graph_module_snapshots (
         assessment_id VARCHAR(120) NOT NULL, module_selector VARCHAR(500) NOT NULL,
@@ -496,10 +501,20 @@ async def ingest_from_github(request:Request):
     product=str(envelope.get("product") or "").strip()
     findings_document=envelope.get("findings_document")
     impact_document=envelope.get("impact_document")
+    evidence_document=envelope.get("evidence_document")
     if not assessment_id or len(assessment_id)>120: raise HTTPException(400,"assessment_id is required and must be at most 120 characters")
     if len(source_commit) not in (40,64) or any(c not in "0123456789abcdefABCDEF" for c in source_commit): raise HTTPException(400,"source_commit must be a 40- or 64-character hexadecimal commit")
     if not product or len(product)>200: raise HTTPException(400,"product is required and must be at most 200 characters")
     if not isinstance(findings_document,dict) or not isinstance(findings_document.get("findings"),list): raise HTTPException(400,"findings_document must contain a findings array")
+    if evidence_document is not None:
+        if not isinstance(evidence_document,dict):
+            raise HTTPException(400,"evidence_document must be a JSON object")
+        for key in ("sbom","reconciliation","normalisation"):
+            if not isinstance(evidence_document.get(key),dict):
+                raise HTTPException(400,f"evidence_document.{key} must be an object")
+        components=evidence_document["sbom"].get("components",[])
+        if not isinstance(components,list) or len(components)>250000:
+            raise HTTPException(400,"SBOM components must be an array of at most 250000 entries")
     findings=findings_document["findings"]
     if len(findings)>100000 or any(not isinstance(item,dict) for item in findings): raise HTTPException(400,"findings must be an array of at most 100000 objects")
     if impact_document is not None:
@@ -532,8 +547,113 @@ async def ingest_from_github(request:Request):
         state["assessment_history"][-1]["product"]=product
         state["assessment_history"][-1]["module_impact_records_attached"]=impact_stats["impact_records_attached"]
         write_state(conn,state)
+        if evidence_document is not None:
+            conn.execute(text("""
+                INSERT INTO assessment_evidence(assessment_id,source_commit,product,evidence_document)
+                VALUES (:id,:commit,:product,:document)
+                ON CONFLICT (assessment_id) DO UPDATE SET
+                    source_commit=EXCLUDED.source_commit, product=EXCLUDED.product,
+                    evidence_document=EXCLUDED.evidence_document
+            """),{"id":assessment_id,"commit":source_commit,"product":product,
+                  "document":json.dumps(evidence_document,separators=(",",":"),ensure_ascii=False)})
     return {"assessment_id":assessment_id,"findings_ingested":len(findings),**impact_stats,"duplicate":False,"status":"ingested"}
 
+
+
+@app.post("/api/assessments/ingest/evidence/github")
+async def ingest_historical_evidence_from_github(request: Request):
+    """Attach evidence from a retained workflow artifact to an existing assessment."""
+    if not EOSA_INGEST_TOKEN:
+        raise HTTPException(503, "Machine ingestion is not configured")
+    scheme, _, credential = request.headers.get("authorization", "").partition(" ")
+    if scheme.lower() != "bearer" or not credential or not hmac.compare_digest(
+        credential.encode("utf-8"), EOSA_INGEST_TOKEN.encode("utf-8")
+    ):
+        raise HTTPException(401, "Invalid ingestion credentials")
+    limit = 25 * 1024 * 1024
+    chunks, total = [], 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > limit:
+            raise HTTPException(413, "Assessment evidence payload exceeds 25 MiB")
+        chunks.append(chunk)
+    try:
+        envelope = json.loads(b"".join(chunks).decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise HTTPException(400, "Request body must be valid UTF-8 JSON") from exc
+    if not isinstance(envelope, dict):
+        raise HTTPException(400, "Expected a JSON object")
+    assessment_id = str(envelope.get("assessment_id") or "").strip()
+    source_commit = str(envelope.get("source_commit") or "").strip()
+    product = str(envelope.get("product") or "").strip()
+    evidence_document = envelope.get("evidence_document")
+    if not assessment_id or len(assessment_id) > 120:
+        raise HTTPException(400, "assessment_id is required")
+    if len(source_commit) not in (40, 64) or any(c not in "0123456789abcdefABCDEF" for c in source_commit):
+        raise HTTPException(400, "source_commit must be a 40- or 64-character hexadecimal commit")
+    if not product or len(product) > 200 or not isinstance(evidence_document, dict):
+        raise HTTPException(400, "product and evidence_document are required")
+    for key in ("sbom", "reconciliation", "normalisation"):
+        if not isinstance(evidence_document.get(key), dict):
+            raise HTTPException(400, f"evidence_document.{key} must be an object")
+    components = evidence_document["sbom"].get("components", [])
+    if not isinstance(components, list) or len(components) > 250000:
+        raise HTTPException(400, "SBOM components must be an array of at most 250000 entries")
+    if any(not isinstance(item, dict) for item in components):
+        raise HTTPException(400, "SBOM components must contain JSON objects")
+    with database() as conn:
+        state = read_state(conn, lock=True)
+        existing = next((item for item in state["assessment_history"]
+                         if str(item.get("assessment_id")) == assessment_id), None)
+        if existing is None:
+            raise HTTPException(404, "Assessment ID does not exist; historical evidence cannot create an assessment")
+        if str(existing.get("source_commit") or "").lower() != source_commit.lower():
+            raise HTTPException(409, "Evidence source commit does not match the existing assessment")
+        prior = conn.execute(text(
+            "SELECT source_commit, evidence_document FROM assessment_evidence WHERE assessment_id=:id"
+        ), {"id": assessment_id}).first()
+        document = json.dumps(evidence_document, separators=(",", ":"), ensure_ascii=False)
+        if prior and prior[0] != source_commit:
+            raise HTTPException(409, "Stored evidence belongs to a different source commit")
+        conn.execute(text("""
+            INSERT INTO assessment_evidence(assessment_id,source_commit,product,evidence_document)
+            VALUES (:id,:commit,:product,:document)
+            ON CONFLICT (assessment_id) DO UPDATE SET
+                source_commit=EXCLUDED.source_commit, product=EXCLUDED.product,
+                evidence_document=EXCLUDED.evidence_document
+        """), {"id": assessment_id, "commit": source_commit, "product": product, "document": document})
+    return {"assessment_id": assessment_id, "source_commit": source_commit,
+            "component_count": len(components), "status": "evidence_attached",
+            "replaced_existing_evidence": bool(prior)}
+
+
+@app.get("/api/assessments/{assessment_id}/evidence")
+def assessment_evidence(assessment_id: str, q: str = "", offset: int = 0, limit: int = 100,
+                        user: str = Depends(current_user)):
+    """Return assessment evidence summary and a paginated Syft component inventory."""
+    if offset < 0 or limit < 1 or limit > 250:
+        raise HTTPException(400,"Use offset >= 0 and limit between 1 and 250")
+    with database() as conn:
+        row=conn.execute(text("SELECT source_commit,product,evidence_document,created_at FROM assessment_evidence WHERE assessment_id=:id"),{"id":assessment_id}).first()
+    if row is None:
+        raise HTTPException(404,"Assessment evidence is unavailable for this assessment. Run a new assessment after deploying evidence ingestion.")
+    document=json.loads(row[2])
+    sbom=document.get("sbom",{})
+    components=sbom.get("components",[]) if isinstance(sbom,dict) else []
+    query=q.strip().lower()
+    selected=[item for item in components if isinstance(item,dict) and (not query or query in " ".join(str(item.get(k) or "") for k in ("name","version","purl","type","group")).lower())]
+    selected.sort(key=lambda item:(str(item.get("name") or "").lower(),str(item.get("version") or "")))
+    reconciliation=document.get("reconciliation",{})
+    normalisation=document.get("normalisation",{})
+    normalised_findings=normalisation.get("findings",[]) if isinstance(normalisation,dict) else []
+    return {"assessment_id":assessment_id,"source_commit":row[0],"product":row[1],"created_at":str(row[3]),
+            "sbom_metadata":{k:sbom.get(k) for k in ("bomFormat","specVersion","serialNumber","version") if k in sbom},
+            "component_total":len(components),"component_offset":offset,"component_limit":limit,
+            "components":selected[offset:offset+limit],
+            "reconciliation":{"summary":reconciliation.get("summary",{}),"by_ecosystem":reconciliation.get("by_ecosystem",{})},
+            "normalisation":{"normalisation_method":normalisation.get("normalisation_method"),
+                "summary":normalisation.get("summary",{}),"findings":normalised_findings[:200]},
+            "scanner_summary":document.get("scanner_summary",{})}
 
 
 @app.post("/api/graphs/ingest/github")
