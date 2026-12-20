@@ -35,6 +35,17 @@ jobs:
       - name: Validate framework and dashboard tests
         run: python -m unittest discover -s tests -v
 
+      - name: Validate unified assessment shell syntax
+        shell: bash
+        run: |
+          ruby -ryaml -e '
+            workflow = YAML.load_file(".github/workflows/eosa-unified-assessment.yml")
+            step = workflow.fetch("jobs").fetch("impact-and-report").fetch("steps").find { |item| item["name"] == "Assemble unified assessment package" }
+            abort "Unified assessment assembly step not found" unless step && step["run"]
+            File.write(File.join(ENV.fetch("RUNNER_TEMP"), "unified-assessment-assembly.sh"), step.fetch("run"))
+          '
+          bash -n "$RUNNER_TEMP/unified-assessment-assembly.sh"
+
       - name: Validate JSON schema syntax
         run: |
           python -m json.tool evidence/schemas/manifest.schema.json > /dev/null
