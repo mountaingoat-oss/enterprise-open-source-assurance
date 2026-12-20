@@ -100,7 +100,7 @@ def maven_coordinate_to_purl(node: dict) -> tuple[str | None, dict]:
             f"{quote(k, safe='')}={quote(v, safe='')}"
             for k, v in sorted(qualifiers.items())
         )
-    namespace = "/".join(quote(part, safe="") for part in group.split("."))
+    namespace = quote(group, safe=".")
     name = quote(artifact, safe="")
     purl = f"pkg:maven/{namespace}/{name}@{quote(version, safe='')}{suffix}"
     return purl, {"status": "derived", "coordinate": node.get("raw")}
