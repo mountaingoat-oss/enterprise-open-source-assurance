@@ -84,6 +84,42 @@ class CanonicalInventoryTests(unittest.TestCase):
         self.assertEqual(associations[0]["module_selector"], "nifi-api")
         self.assertEqual(associations[0]["resolution_status"], "selected")
 
+    def test_all_four_sources_land_as_independent_observations(self):
+        osv_source = {"results": [{
+            "source": {"path": "pom.xml", "type": "lockfile"},
+            "packages": [{
+                "package": {"ecosystem": "Maven", "name": "commons-text",
+                            "version": "1.10.0"},
+                "groups": [{"ids": ["CVE-2024-0001"], "max_severity": "7.5"}],
+                "vulnerabilities": [{"id": "GHSA-test", "aliases": ["CVE-2024-0001"],
+                                     "summary": "Example advisory"}]
+            }]
+        }]}
+        osv_sbom = {"results": [{
+            "source": {"path": "sbom.cdx.json", "type": "sbom"},
+            "packages": [{
+                "package": {"ecosystem": "Maven", "name": "commons-text",
+                            "version": "1.10.0",
+                            "purl": "pkg:maven/org.apache.commons/commons-text@1.10.0"},
+                "groups": [{"ids": ["CVE-2024-0001"], "max_severity": "7.5"}],
+                "vulnerabilities": [{"id": "CVE-2024-0001", "summary": "Example advisory"}]
+            }]
+        }]}
+        result = build_inventory(
+            self.sbom, self.graph, "assessment-1", self.commit,
+            osv_source=osv_source, osv_sbom=osv_sbom,
+        )
+        sources = {item["source"] for item in result["package_observations"]}
+        self.assertEqual(sources, {"syft", "maven", "osv-source", "osv-sbom"})
+        osv_items = [item for item in result["package_observations"]
+                     if item["source"] in {"osv-source", "osv-sbom"}]
+        self.assertEqual(len(osv_items), 2)
+        self.assertTrue(all(item["package_id"] for item in osv_items))
+        self.assertEqual(
+            {item["source"] for item in osv_items if item["reconciliation_status"] == "matched"},
+            {"osv-source", "osv-sbom"},
+        )
+
     def test_incomplete_graph_is_rejected(self):
         graph = dict(self.graph)
         graph["collection_status"] = "incomplete"
