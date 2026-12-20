@@ -82,11 +82,11 @@ jobs:
           SYFT_VERSION: "1.57.2"
         run: |
           set -euo pipefail
-          asset="syft_\${SYFT_VERSION}_linux_amd64.tar.gz"
-          base="https://github.com/anchore/syft/releases/download/v\${SYFT_VERSION}"
+          asset="syft_${SYFT_VERSION}_linux_amd64.tar.gz"
+          base="https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}"
           mkdir -p "$RUNNER_TEMP/syft"
           curl --fail --location --silent --show-error "$base/$asset" -o "$RUNNER_TEMP/$asset"
-          curl --fail --location --silent --show-error "$base/syft_\${SYFT_VERSION}_checksums.txt" -o "$RUNNER_TEMP/syft-checksums.txt"
+          curl --fail --location --silent --show-error "$base/syft_${SYFT_VERSION}_checksums.txt" -o "$RUNNER_TEMP/syft-checksums.txt"
           awk -v name="$asset" '$2 == name || $2 == "*" name { print; found=1 } END { if (!found) exit 1 }' \
             "$RUNNER_TEMP/syft-checksums.txt" > "$RUNNER_TEMP/syft.sha256"
           (cd "$RUNNER_TEMP" && sha256sum --check --strict syft.sha256)
@@ -261,7 +261,7 @@ jobs:
         run: |
           set -euo pipefail
           asset="osv-scanner_linux_amd64"
-          base="https://github.com/google/osv-scanner/releases/download/v\${OSV_SCANNER_VERSION}"
+          base="https://github.com/google/osv-scanner/releases/download/v${OSV_SCANNER_VERSION}"
           curl --fail --location --silent --show-error "$base/$asset" -o "$RUNNER_TEMP/$asset"
           curl --fail --location --silent --show-error "$base/osv-scanner_SHA256SUMS" -o "$RUNNER_TEMP/osv-scanner_SHA256SUMS"
           awk -v name="$asset" '$2 == name || $2 == "*" name { print; found=1 } END { if (!found) exit 1 }' \
@@ -433,7 +433,7 @@ jobs:
           CHUNK_DIR: ${{ runner.temp }}/eosa-graph-chunks
         run: |
           set -euo pipefail
-          GRAPH_INGEST_URL="\${EOSA_INGEST_URL%/api/assessments/ingest/github}/api/graphs/ingest/github"
+          GRAPH_INGEST_URL="${EOSA_INGEST_URL%/api/assessments/ingest/github}/api/graphs/ingest/github"
           mkdir -p "$CHUNK_DIR"
           python - <<'PY'
           import json, os, time
