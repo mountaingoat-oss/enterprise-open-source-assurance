@@ -215,99 +215,29 @@ jobs:
               stream.write(f"- Maven observations: {summary['maven_observations']}\n")
               stream.write(f"- Module associations: {summary['module_associations']}\n")
           PY
-      - name: Create CycloneDX SBOM from canonical inventory
+      - name: Stage 3 - Query OSV directly and assess exact installed versions
         shell: bash
         run: |
           set -euo pipefail
+          python scripts/direct_osv_assessment.py \
+            --inventory canonical-inventory/stage2-inventory.json \
+            --query-output osv-evidence/osv-direct-query.json \
+            --assessment-output vulnerability-assessment/vulnerability-assessment.json
           python - <<'PY'
           import json
           from pathlib import Path
           inventory = json.loads(Path("canonical-inventory/stage2-inventory.json").read_text())
-          components = []
-          for package in inventory["canonical_packages"]:
-              purl = package.get("purl")
-              version = package.get("version")
-              name = package.get("name")
-              if not purl or not version or not name:
-                  continue
-              display_name = f"{package['namespace']}:{name}" if package.get("namespace") else name
-              components.append({
-                  "type": "library",
-                  "bom-ref": purl,
-                  "name": display_name,
-                  "version": version,
-                  "purl": purl,
-                  "properties": [{"name": "eosa:package_id", "value": package["package_id"]}],
-              })
-          document = {
-              "bomFormat": "CycloneDX",
-              "specVersion": "1.5",
-              "serialNumber": "urn:uuid:00000000-0000-4000-8000-000000000001",
-              "version": 1,
-              "metadata": {"component": {"type": "application", "name": "EOSA canonical inventory"}},
-              "components": components,
-          }
-          Path("canonical-inventory/canonical-inventory.cdx.json").write_text(
-              json.dumps(document, indent=2) + "\n", encoding="utf-8"
-          )
-          print(f"Created canonical CycloneDX SBOM with {len(components)} components.")
-          if not components:
-              raise SystemExit("Canonical inventory produced no scannable PURL/version components.")
-          PY
-      - name: Install pinned OSV-Scanner
-        shell: bash
-        env:
-          OSV_SCANNER_VERSION: "2.7.1"
-        run: |
-          set -euo pipefail
-          asset="osv-scanner_linux_amd64"
-          base="https://github.com/google/osv-scanner/releases/download/v${OSV_SCANNER_VERSION}"
-          curl --fail --location --silent --show-error "$base/$asset" -o "$RUNNER_TEMP/$asset"
-          curl --fail --location --silent --show-error "$base/osv-scanner_SHA256SUMS" -o "$RUNNER_TEMP/osv-scanner_SHA256SUMS"
-          awk -v name="$asset" '$2 == name || $2 == "*" name { print; found=1 } END { if (!found) exit 1 }' \
-            "$RUNNER_TEMP/osv-scanner_SHA256SUMS" > "$RUNNER_TEMP/osv-scanner.sha256"
-          (cd "$RUNNER_TEMP" && sha256sum --check --strict osv-scanner.sha256)
-          install -m 0755 "$RUNNER_TEMP/$asset" "$RUNNER_TEMP/osv-scanner"
-          "$RUNNER_TEMP/osv-scanner" --version
-      - name: Stage 3 - Scan canonical inventory SBOM against OSV
-        shell: bash
-        run: |
-          set +e
-          "$RUNNER_TEMP/osv-scanner" scan source --all-packages --format json \
-            --output-file osv-evidence/osv-canonical.json \
-            -L canonical-inventory/canonical-inventory.cdx.json
-          rc=$?
-          set -e
-          case "$rc" in
-            0) echo "completed-no-findings" > osv-evidence/osv-status.txt ;;
-            1) echo "completed-with-findings" > osv-evidence/osv-status.txt ;;
-            128) echo "completed-no-supported-packages-detected" > osv-evidence/osv-status.txt ;;
-            *) echo "scanner-error-exit-$rc" > osv-evidence/osv-status.txt; exit "$rc" ;;
-          esac
-          test -s osv-evidence/osv-canonical.json
-          "$RUNNER_TEMP/osv-scanner" --version > osv-evidence/osv-scanner-version.txt
-      - name: Finalize canonical inventory with Stage 3 OSV observations
-        shell: bash
-        run: |
-          set -euo pipefail
-          python scripts/canonical_inventory.py \
-            --sbom sbom-evidence/sbom.cdx.json \
-            --graph graph-evidence/transitive-dependency-graph.json \
-            --osv-source osv-evidence/osv-source-empty.json \
-            --osv-sbom osv-evidence/osv-canonical.json \
-            --assessment-id "$ASSESSMENT_ID" \
-            --source-commit "$SOURCE_COMMIT" \
-            --output canonical-inventory/canonical-inventory.json
-          python scripts/vulnerability_matching.py \
-            --inventory canonical-inventory/canonical-inventory.json \
-            --output vulnerability-assessment/vulnerability-assessment.json
-          python - <<'PY'
-          import json
-          from pathlib import Path
-          inventory = json.loads(Path("canonical-inventory/canonical-inventory.json").read_text())
+          query = json.loads(Path("osv-evidence/osv-direct-query.json").read_text())
           assessment = json.loads(Path("vulnerability-assessment/vulnerability-assessment.json").read_text())
-          print("Final canonical inventory:", json.dumps(inventory["summary"], sort_keys=True))
-          print("Stage 3 OSV assessment:", json.dumps(assessment["summary"], sort_keys=True))
+          expected = len(inventory["canonical_packages"])
+          if query["summary"]["packages_with_outcomes"] != expected:
+              raise SystemExit("Direct OSV query did not produce one outcome per canonical package.")
+          if assessment["summary"]["packages_with_query_outcomes"] != expected:
+              raise SystemExit("Stage 3 assessment package coverage is incomplete.")
+          if assessment["assessment_id"] != inventory["assessment_id"] or assessment["source_commit"] != inventory["source_commit"]:
+              raise SystemExit("Stage 3 assessment identity does not match Stage 2 inventory.")
+          print("Direct OSV query:", json.dumps(query["summary"], sort_keys=True))
+          print("Version assessment:", json.dumps(assessment["summary"], sort_keys=True))
           PY
       - name: Assemble unified assessment package
         shell: bash
@@ -325,7 +255,7 @@ jobs:
           result = json.loads(Path("vulnerability-assessment/vulnerability-assessment.json").read_text())
           print(json.dumps(result["summary"], indent=2, sort_keys=True))
           print()
-          print("Applicability: not assessed. Package/advisory matching does not establish code reachability or exploitability.")
+          print("Version applicability is evaluated against OSV advisory evidence. Code/runtime reachability remains not_assessed.")
           PY
           {
             echo "# EOSA Unified NiFi Assessment"
@@ -347,7 +277,7 @@ jobs:
             cat vulnerability-assessment/stage3-summary.txt
             echo
             echo "## Interpretation"
-            echo "The OSV scan input is generated from the reconciled canonical inventory, not independently discovered source manifests or the original Syft SBOM. Package/advisory matches do not prove vulnerable-code reachability or exploitability. Applicability is not assessed."
+            echo "Every canonical package receives a direct OSV query outcome. Returned advisories are evaluated against the exact installed version using the evidence-backed evaluator. Code/runtime reachability remains not_assessed; version applicability does not prove reachability or exploitability."
           } > unified-assessment/unified-assessment.md
           {
             echo "## EOSA Unified NiFi Assessment"
@@ -388,7 +318,7 @@ jobs:
           vulnerability_assessment = json.loads(Path("vulnerability-assessment/vulnerability-assessment.json").read_text(encoding="utf-8"))
           sbom = json.loads(Path("sbom-evidence/sbom.cdx.json").read_text(encoding="utf-8"))
           findings = {
-              "normalisation_method": "canonical-inventory-osv-scan",
+              "normalisation_method": "canonical-inventory-direct-osv-query",
               "summary": vulnerability_assessment["summary"],
               "findings": vulnerability_assessment["findings"],
           }
@@ -405,8 +335,8 @@ jobs:
                   },
                   "normalisation": findings,
                   "scanner_summary": {
-                      "osv_scanner_version": Path("osv-evidence/osv-scanner-version.txt").read_text().strip(),
-                      "canonical_sbom_components": len(json.loads(Path("canonical-inventory/canonical-inventory.cdx.json").read_text()).get("components", [])),
+                      "osv_direct_query_summary": json.loads(Path("osv-evidence/osv-direct-query.json").read_text())["summary"],
+                      "version_assessment_summary": vulnerability_assessment["summary"],
                   },
               },
               "canonical_inventory_document": inventory,
