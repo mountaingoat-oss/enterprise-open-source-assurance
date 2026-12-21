@@ -22,6 +22,33 @@ on:
         required: false
         type: string
         default: "20"
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: "NiFi branch, tag, or exact commit SHA"
+        required: true
+        type: string
+        default: "main"
+      modules:
+        description: "Comma-separated NiFi modules; leave blank to resolve all modules"
+        required: false
+        type: string
+        default: ""
+      max_modules:
+        description: "Maximum modules to include; 0 means unlimited"
+        required: false
+        type: string
+        default: "0"
+      batch_count:
+        description: "Number of dependency-resolution batches"
+        required: false
+        type: string
+        default: "20"
+      max_parallel:
+        description: "Maximum batches to resolve concurrently"
+        required: false
+        type: string
+        default: "20"
   pull_request:
     paths:
       - "scripts/maven_transitive_resolver.py"
