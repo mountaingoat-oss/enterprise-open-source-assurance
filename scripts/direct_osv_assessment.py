@@ -158,6 +158,7 @@ def assess_inventory(inventory: dict, query_result: dict) -> dict:
         },
         "package_query_outcomes": package_outcomes,
         "findings": findings,
+        "unmatched_observations": [],
         "semantics": {
             "match_basis": "direct OSV query by exact canonical PURL and installed version",
             "version_status": "evidence-backed advisory version-range/list evaluation",
