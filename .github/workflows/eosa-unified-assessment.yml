@@ -339,6 +339,8 @@ jobs:
                       "osv_direct_query_summary": json.loads(Path("osv-evidence/osv-direct-query.json").read_text())["summary"],
                       "version_assessment_summary": vulnerability_assessment["summary"],
                   },
+                  "osv_advisory_evidence": json.loads(Path("osv-evidence/osv-direct-query.json").read_text()),
+                  "maven_transitive_graph_summary": json.loads(Path("graph-evidence/resolver-summary.json").read_text()),
               },
               "canonical_inventory_document": inventory,
               "vulnerability_assessment_document": vulnerability_assessment,
