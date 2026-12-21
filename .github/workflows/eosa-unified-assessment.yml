@@ -132,10 +132,16 @@ jobs:
       max_parallel: ${{ inputs.max_parallel }}
     secrets: inherit
 
+  stage-1c-module-aware-graph:
+    name: Stage 1C - Module-aware Maven graph
+    needs: resolve-source
+    uses: ./.github/workflows/maven-module-aware-graph.yml
+    with:
+      source_ref: ${{ needs.resolve-source.outputs.source_commit }}
   reconcile-and-assess:
     name: Stage 2 - Reconcile inventory; Stage 3 - OSV assessment
-    needs: [resolve-source, stage-1a-sbom, stage-1b-dependency-graph]
-    if: ${{ needs.resolve-source.result == 'success' && needs.stage-1a-sbom.result == 'success' && needs.stage-1b-dependency-graph.result == 'success' }}
+    needs: [resolve-source, stage-1a-sbom, stage-1b-dependency-graph, stage-1c-module-aware-graph]
+    if: ${{ needs.resolve-source.result == 'success' && needs.stage-1a-sbom.result == 'success' && needs.stage-1b-dependency-graph.result == 'success' && needs.stage-1c-module-aware-graph.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -159,6 +165,11 @@ jobs:
         with:
           name: nifi-transitive-dependency-graph-${{ needs.resolve-source.outputs.source_commit }}
           path: graph-evidence
+      - name: Download module-aware Maven dependency graph
+        uses: actions/download-artifact@v4
+        with:
+          name: nifi-module-aware-dependency-graph-${{ needs.resolve-source.outputs.source_commit }}
+          path: module-graph-evidence
       - name: Verify Stage 1 evidence identity and completeness
         shell: bash
         run: |
@@ -169,9 +180,18 @@ jobs:
           from pathlib import Path
           expected = os.environ["SOURCE_COMMIT"]
           graph = json.loads(Path("graph-evidence/transitive-dependency-graph.json").read_text())
+          module_graph = json.loads(Path("module-graph-evidence/dependency-graph.json").read_text())
           sbom = json.loads(Path("sbom-evidence/sbom.cdx.json").read_text())
           if graph.get("source_commit") != expected:
               raise SystemExit("Maven graph source commit mismatch.")
+          if module_graph.get("source_commit") != expected:
+              raise SystemExit("Module-aware graph source commit mismatch.")
+          if module_graph.get("collection_status") != "complete" or module_graph.get("modules_failed") != 0:
+              raise SystemExit("Module-aware graph is incomplete.")
+          if module_graph.get("modules_collected") != module_graph.get("modules_discovered"):
+              raise SystemExit("Module-aware graph module coverage is incomplete.")
+          if module_graph.get("modules_discovered") != graph.get("modules_resolved"):
+              raise SystemExit("Maven graph collectors disagree on reactor module count.")
           if graph.get("schema_version") != "1.4-reactor-transitive-batched-occurrences":
               raise SystemExit("Expected Maven graph schema 1.4.")
           if graph.get("collection_status") != "complete":
@@ -247,6 +267,7 @@ jobs:
           mkdir -p unified-assessment
           cp -a sbom-evidence unified-assessment/sbom-evidence
           cp -a graph-evidence unified-assessment/dependency-graph
+          cp -a module-graph-evidence unified-assessment/module-aware-dependency-graph
           cp -a canonical-inventory unified-assessment/canonical-inventory
           cp -a osv-evidence unified-assessment/osv-evidence
           cp -a vulnerability-assessment unified-assessment/vulnerability-assessment
