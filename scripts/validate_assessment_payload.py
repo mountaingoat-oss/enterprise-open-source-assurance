@@ -36,8 +36,10 @@ def validate(path: Path) -> dict:
     packages = inventory.get("canonical_packages")
     if not isinstance(results, list) or not isinstance(packages, list):
         raise ValueError("Raw OSV package results and canonical package inventory are required.")
-    if len(results) != len(packages):
-        raise ValueError("Raw OSV query results do not cover every canonical package.")
+    expected_ids = [item.get("package_id") for item in packages]
+    actual_ids = [item.get("package_id") for item in results]
+    if len(results) != len(packages) or len(set(actual_ids)) != len(actual_ids) or set(expected_ids) != set(actual_ids):
+        raise ValueError("Raw OSV query results do not cover every canonical package exactly once.")
     module_graph = evidence["maven_module_aware_graph"]
     if module_graph.get("collection_status") != "complete":
         raise ValueError("Module-aware Maven graph is not complete.")
