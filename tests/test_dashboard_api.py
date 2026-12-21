@@ -354,5 +354,78 @@ class DashboardApiTests(unittest.TestCase):
                 {"id": assessment_id}).scalar_one()
         self.assertEqual(remaining, 0)
 
+
+
+    def test_assessment_chunk_finalizer_streams_chunks_and_preserves_retryability(self):
+        dashboard_module.EOSA_INGEST_TOKEN = "test-machine-token"
+        headers = {"Authorization": "Bearer test-machine-token"}
+        assessment_id = "assessment-finalizer-stream-test"
+        source_commit = "d" * 40
+        metadata = {
+            "inventory_metadata": {"schema_version": "1.0", "summary": {"canonical_packages": 1}},
+            "assessment_metadata": {"schema_version": "1.0", "summary": {"matched_package_advisory_pairs": 1}},
+        }
+        package = {"package_id": "pkg-1", "name": "demo", "version": "1.0.0",
+                   "purl": "pkg:maven/org.example/demo@1.0.0", "ecosystem": "maven"}
+        finding = {
+            "package_id": "pkg-1", "primary_advisory_id": "GHSA-STREAM-0001",
+            "advisory_id": "GHSA-STREAM-0001", "advisory_ids": ["GHSA-STREAM-0001"],
+            "ecosystem": "maven", "package_name": "org.example:demo",
+            "package_version": "1.0.0", "severity": "HIGH",
+            "scanner_sources": ["osv"], "source_files": ["pom.xml"],
+            "purl": package["purl"], "fixed_versions": [],
+        }
+        records = [
+            {"canonical_packages": [package], "package_observations": [
+                {"observation_id": "obs-1", "package_id": "pkg-1", "source": "syft"}],
+             "package_module_associations": [], "findings": [],
+             "package_query_outcomes": [], "unmatched_observations": []},
+            {"canonical_packages": [], "package_observations": [],
+             "package_module_associations": [{"package_id": "pkg-1", "module_selector": "demo"}],
+             "findings": [finding],
+             "package_query_outcomes": [{"package_id": "pkg-1", "query_status": "queried"}],
+             "unmatched_observations": [{"observation_id": "unmatched-1", "reason": "no_match"}]},
+        ]
+        for index, part in enumerate(records):
+            response = self.client.post("/api/assessments/ingest/github/chunk", headers=headers, json={
+                "assessment_id": assessment_id, "source_commit": source_commit,
+                "product": "Apache NiFi", "chunk_index": index, "total_chunks": 2,
+                "metadata": metadata, "records": part,
+            })
+            self.assertEqual(response.status_code, 200, response.text)
+
+        incomplete = self.client.post("/api/assessments/ingest/github/finalize", headers=headers,
+                                      json={"assessment_id": assessment_id, "expected_chunks": 3,
+                                            "expected_packages": 1, "expected_outcomes": 1})
+        self.assertEqual(incomplete.status_code, 409, incomplete.text)
+        with dashboard_module.database() as conn:
+            retained = conn.execute(dashboard_module.text(
+                "SELECT COUNT(*) FROM assessment_upload_chunks WHERE assessment_id=:id"),
+                {"id": assessment_id}).scalar_one()
+        self.assertEqual(retained, 2)
+
+        finalized = self.client.post("/api/assessments/ingest/github/finalize", headers=headers,
+                                     json={"assessment_id": assessment_id, "expected_chunks": 2,
+                                           "expected_packages": 1, "expected_outcomes": 1})
+        self.assertEqual(finalized.status_code, 200, finalized.text)
+        self.assertEqual(finalized.json()["status"], "ingested")
+        self.assertEqual(finalized.json()["canonical_packages"], 1)
+        self.assertEqual(finalized.json()["query_outcomes"], 1)
+        page = self.client.get(f"/api/assessments/{assessment_id}/inventory?limit=10")
+        self.assertEqual(page.status_code, 200, page.text)
+        self.assertEqual(page.json()["package_total"], 1)
+        self.assertEqual(page.json()["packages"][0]["module_associations"][0]["module_selector"], "demo")
+        duplicate = self.client.post("/api/assessments/ingest/github/finalize", headers=headers,
+                                     json={"assessment_id": assessment_id, "expected_chunks": 2,
+                                           "expected_packages": 1, "expected_outcomes": 1})
+        self.assertEqual(duplicate.status_code, 200, duplicate.text)
+        self.assertEqual(duplicate.json()["status"], "already_ingested")
+        self.assertTrue(duplicate.json()["duplicate"])
+        with dashboard_module.database() as conn:
+            remaining = conn.execute(dashboard_module.text(
+                "SELECT COUNT(*) FROM assessment_upload_chunks WHERE assessment_id=:id"),
+                {"id": assessment_id}).scalar_one()
+        self.assertEqual(remaining, 0)
+
 if __name__ == "__main__":
     unittest.main()
