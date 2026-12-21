@@ -260,6 +260,62 @@ def without_maven_plugin_dependencies(poms: list[Path]):
             pom.write_bytes(original)
 
 
+
+GRADLE_TELEMETRY_EXTENSIONS = {
+    ("com.gradle", "develocity-maven-extension"),
+    ("com.gradle", "common-custom-user-data-maven-extension"),
+}
+
+
+@contextmanager
+def without_maven_telemetry_extensions(root_pom: Path):
+    """Temporarily remove NiFi's Gradle telemetry core extensions.
+
+    Maven core extensions are loaded from .mvn/extensions.xml before project
+    POM processing. Removing build-plugin dependencies from POMs cannot stop
+    these extensions from being resolved. Disable only the known Gradle
+    telemetry extensions while collecting the dependency graph; retain any
+    unrelated core extensions. Restore the original file byte-for-byte even
+    when Maven resolution raises or is interrupted by Python-level errors.
+    """
+    extensions_file = root_pom.parent / ".mvn" / "extensions.xml"
+    if not extensions_file.is_file():
+        yield 0
+        return
+
+    original = extensions_file.read_bytes()
+    try:
+        root = ET.fromstring(original)
+    except ET.ParseError as exc:
+        raise RuntimeError(
+            f"Cannot safely inspect Maven core extensions file: {extensions_file}: {exc}"
+        ) from exc
+
+    removed = 0
+    for extension in list(root):
+        if extension.tag.rsplit("}", 1)[-1] != "extension":
+            continue
+        group_id = next((child.text or "").strip() for child in list(extension)
+                        if child.tag.rsplit("}", 1)[-1] == "groupId")
+        artifact_id = next((child.text or "").strip() for child in list(extension)
+                           if child.tag.rsplit("}", 1)[-1] == "artifactId")
+        if (group_id, artifact_id) in GRADLE_TELEMETRY_EXTENSIONS:
+            root.remove(extension)
+            removed += 1
+
+    if not removed:
+        yield 0
+        return
+
+    namespace = root.tag[1:].split("}", 1)[0] if root.tag.startswith("{") else ""
+    if namespace:
+        ET.register_namespace("", namespace)
+    ET.ElementTree(root).write(extensions_file, encoding="utf-8", xml_declaration=True)
+    try:
+        yield removed
+    finally:
+        extensions_file.write_bytes(original)
+
 def resolve_module(root_pom: Path, module_pom: Path, output_dir: Path,
                    mvn: str, timeout: int, reactor_coordinates: dict[str, str]) -> dict:
     module = module_coordinates(module_pom)
@@ -366,7 +422,12 @@ def collect(root_pom: Path, output_dir: Path, mvn: str = "mvn",
     results, failures = [], []
     # Plugin dependencies are unrelated to the application dependency graph.
     # Sanitize the reactor once for the whole collection, not once per module.
-    with without_maven_plugin_dependencies(poms) as stripped:
+    with without_maven_telemetry_extensions(root_pom) as telemetry_extensions, \\
+            without_maven_plugin_dependencies(poms) as stripped:
+        if telemetry_extensions:
+            print(f"[RESOLVER] Temporarily disabled {telemetry_extensions} "
+                  "Gradle Maven core telemetry extension(s); these are not "
+                  "project dependencies", flush=True)
         if stripped:
             print(f"[RESOLVER] Temporarily excluded {stripped} build-plugin "
                   "dependency block(s); these are not project dependencies",
