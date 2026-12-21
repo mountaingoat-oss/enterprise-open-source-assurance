@@ -39,8 +39,6 @@ class AssessmentChunkBuilderTests(unittest.TestCase):
 
     def test_chunks_by_actual_bytes_not_package_count(self):
         inventory, assessment = self.fixture(count=2)
-        # Many sizeable findings for one package used to make the whole package
-        # group overflow even when the package count was small.
         assessment["findings"] = [
             {"package_id": "p0", "advisory_id": f"ADV-{i}", "evidence": "x" * 900}
             for i in range(12)
@@ -56,6 +54,25 @@ class AssessmentChunkBuilderTests(unittest.TestCase):
             self.assertLessEqual(len(encode(envelope)), 2500)
         combined_findings = [item for chunk in chunks for item in chunk["findings"]]
         self.assertEqual(combined_findings, assessment["findings"])
+
+    def test_incremental_accounting_handles_utf8_and_array_commas(self):
+        inventory, assessment = self.fixture(count=3)
+        inventory["generation"] = {"source": "测试", "description": "é" * 40}
+        assessment["findings"] = [
+            {"package_id": "p0", "details": "漏洞-" + str(i) + ("λ" * 80)}
+            for i in range(8)
+        ]
+        metadata, chunks = build_chunks(inventory, assessment, max_bytes=1800)
+        self.assertGreater(len(chunks), 1)
+        for index, records in enumerate(chunks):
+            envelope = {
+                "assessment_id": "run-1", "source_commit": "a" * 40,
+                "product": "X" * 200, "chunk_index": index,
+                "total_chunks": len(chunks), "metadata": metadata, "records": records,
+            }
+            self.assertLessEqual(len(encode(envelope)), 1800)
+        combined = [item for chunk in chunks for item in chunk["findings"]]
+        self.assertEqual(combined, assessment["findings"])
 
     def test_rejects_missing_or_duplicate_package_outcomes(self):
         inventory, assessment = self.fixture(count=1)
