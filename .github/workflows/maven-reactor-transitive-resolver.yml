@@ -158,10 +158,43 @@ jobs:
           java-version: "21"
           cache: maven
 
-      - name: Install Maven 3.10.2 required by the NiFi reactor
-        uses: stCarolas/setup-maven@v5
-        with:
-          maven-version: 3.10.2
+      - name: Install Maven 3.10.2 with bounded retries
+        shell: bash
+        run: |
+          set -euo pipefail
+          MAVEN_VERSION="3.10.2"
+          MAVEN_HOME="$RUNNER_TEMP/apache-maven-$MAVEN_VERSION"
+          MAVEN_ARCHIVE="$RUNNER_TEMP/apache-maven-$MAVEN_VERSION-bin.tar.gz"
+          MAVEN_URL="https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/$MAVEN_VERSION/apache-maven-$MAVEN_VERSION-bin.tar.gz"
+          delays=(10 20 40)
+          installed=false
+          for attempt in 1 2 3 4; do
+            echo "Maven download attempt $attempt/4"
+            rm -f "$MAVEN_ARCHIVE"
+            http_code="$(curl --location --silent --show-error \
+              --connect-timeout 20 --max-time 180 \
+              --retry 0 --output "$MAVEN_ARCHIVE" \
+              --write-out '%{http_code}' "$MAVEN_URL" || true)"
+            if [[ "$http_code" == "200" ]] && tar -tzf "$MAVEN_ARCHIVE" >/dev/null 2>&1; then
+              installed=true
+              break
+            fi
+            echo "Maven archive download failed (HTTP ${http_code:-transport-error})"
+            rm -f "$MAVEN_ARCHIVE"
+            if (( attempt < 4 )); then
+              delay="${delays[$((attempt-1))]}"
+              echo "Retrying Maven installation after ${delay}s"
+              sleep "$delay"
+            fi
+          done
+          if [[ "$installed" != "true" ]]; then
+            echo "::error::Unable to download Maven $MAVEN_VERSION after 4 attempts"
+            exit 1
+          fi
+          tar -xzf "$MAVEN_ARCHIVE" -C "$RUNNER_TEMP"
+          echo "$MAVEN_HOME/bin" >> "$GITHUB_PATH"
+          "$MAVEN_HOME/bin/mvn" -version
+          "$MAVEN_HOME/bin/mvn" -version | grep -F "Apache Maven $MAVEN_VERSION"
 
       - name: Verify toolchain
         run: |
