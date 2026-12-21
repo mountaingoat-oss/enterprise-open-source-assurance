@@ -30,6 +30,25 @@ MISSING_POM_RE = re.compile(
 )
 POM_NS = {"m": "http://maven.apache.org/POM/4.0.0"}
 
+# Retry only failures that are plausibly transient repository/network faults.
+# The delays are deliberately bounded so a persistently unhealthy repository
+# does not stall a resolver batch indefinitely.
+MAVEN_MAX_ATTEMPTS = 4
+MAVEN_RETRY_DELAYS_SECONDS = (10, 20, 40)
+TRANSIENT_MAVEN_FAILURE_RE = re.compile(
+    r"(?:status code:\\s*(?:429|5\\d\\d)|"
+    r"HTTP response code:\\s*(?:429|5\\d\\d)|"
+    r"too many requests|service unavailable|bad gateway|gateway timeout|"
+    r"connection reset|connection refused|connection timed out|read timed out|"
+    r"connect timed out|unknownhostexception|temporarily unavailable)",
+    re.IGNORECASE,
+)
+
+
+def is_transient_maven_failure(output: str) -> bool:
+    """Return True only for recognizable transient repository/network errors."""
+    return bool(TRANSIENT_MAVEN_FAILURE_RE.search(output or ""))
+
 
 def module_selector(root_pom: Path, module_pom: Path) -> str:
     relative = module_pom.parent.relative_to(root_pom.parent)
@@ -327,17 +346,51 @@ def resolve_module(root_pom: Path, module_pom: Path, output_dir: Path,
     print(f"[RESOLVER] Reactor selector: {selector}", flush=True)
     print(f"[RESOLVER] Command: {' '.join(command)}", flush=True)
     started = time.monotonic()
-    try:
-        completed = subprocess.run(command, cwd=root_pom.parent, timeout=timeout,
-                                   check=False, text=True, stdout=subprocess.PIPE,
-                                   stderr=subprocess.STDOUT)
-    except subprocess.TimeoutExpired as exc:
-        raise RuntimeError(f"Maven timed out for {module} after {timeout}s") from exc
+    completed = None
+    for attempt in range(1, MAVEN_MAX_ATTEMPTS + 1):
+        attempt_command = list(command)
+        if attempt > 1:
+            # Maven may cache a failed artifact lookup in *.lastUpdated files.
+            # -U forces it to re-check releases/snapshots on each retry.
+            attempt_command.insert(2, "-U")
+            delay = MAVEN_RETRY_DELAYS_SECONDS[attempt - 2]
+            print(
+                f"[RESOLVER] Transient Maven failure for {module}; "
+                f"retrying attempt {attempt}/{MAVEN_MAX_ATTEMPTS} "
+                f"after {delay}s with -U",
+                flush=True,
+            )
+            time.sleep(delay)
+        try:
+            completed = subprocess.run(
+                attempt_command, cwd=root_pom.parent, timeout=timeout,
+                check=False, text=True, stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(f"Maven timed out for {module} after {timeout}s") from exc
+
+        # Preserve every attempt's complete output in the Actions log.
+        print(
+            f"[RESOLVER] Maven attempt {attempt}/{MAVEN_MAX_ATTEMPTS} "
+            f"for {module}; exit={completed.returncode}",
+            flush=True,
+        )
+        print(completed.stdout or "", end="", flush=True)
+        if completed.returncode == 0:
+            break
+        if attempt == MAVEN_MAX_ATTEMPTS or not is_transient_maven_failure(
+            completed.stdout or ""
+        ):
+            break
+
     elapsed = round(time.monotonic() - started, 2)
-    # Preserve complete Maven output in the Actions log after each module.
-    print(completed.stdout or "", end="", flush=True)
-    if completed.returncode:
-        raise RuntimeError(f"dependency:tree failed for {module}; exit={completed.returncode}")
+    if completed is None or completed.returncode:
+        exit_code = "unknown" if completed is None else completed.returncode
+        raise RuntimeError(
+            f"dependency:tree failed for {module}; exit={exit_code}; "
+            f"attempts={attempt}"
+        )
     # Maven runs the goal for the selected module and its upstream reactor
     # prerequisites. Read only the selected module's project-local DOT file.
     module_dot = module_pom.parent / "target" / "eosa-dependency-tree.dot"
