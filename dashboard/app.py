@@ -66,6 +66,8 @@ class SameOriginWrites(BaseHTTPMiddleware):
     async def dispatch(self,request,call_next):
         machine_ingest_paths = {
             "/api/assessments/ingest/github",
+            "/api/assessments/ingest/github/chunk",
+            "/api/assessments/ingest/github/finalize",
             "/api/assessments/ingest/evidence/github",
             "/api/graphs/ingest/github",
             "/api/graphs/ingest/github/chunk",
@@ -167,6 +169,13 @@ with database() as conn:
         product VARCHAR(200) NOT NULL, inventory_document TEXT NOT NULL,
         vulnerability_document TEXT NOT NULL,
         created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )"""))
+    conn.execute(text("""CREATE TABLE IF NOT EXISTS assessment_upload_chunks (
+        assessment_id VARCHAR(120) NOT NULL, chunk_index INTEGER NOT NULL,
+        total_chunks INTEGER NOT NULL, source_commit VARCHAR(64) NOT NULL,
+        product VARCHAR(200) NOT NULL, metadata TEXT NOT NULL, records TEXT NOT NULL,
+        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (assessment_id, chunk_index)
     )"""))
     conn.execute(text("""CREATE TABLE IF NOT EXISTS graph_upload_chunks (assessment_id VARCHAR(120) NOT NULL, chunk_index INTEGER NOT NULL, total_chunks INTEGER NOT NULL, metadata TEXT NOT NULL, modules TEXT NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (assessment_id, chunk_index))"""))
     conn.execute(text("""CREATE TABLE IF NOT EXISTS graph_module_snapshots (
@@ -625,6 +634,130 @@ async def ingest_from_github(request:Request):
             "vulnerability_matches": len(vulnerability_document["findings"]) if vulnerability_document else 0,
             **impact_stats,"duplicate":False,"status":"ingested"}
 
+
+
+@app.post("/api/assessments/ingest/github/chunk")
+async def ingest_assessment_chunk(request: Request):
+    """Stage a bounded package/finding slice for a unified assessment."""
+    _verify_graph_ingest_token(request)
+    envelope = await _read_bounded_json(request, 8 * 1024 * 1024)
+    assessment_id = str(envelope.get("assessment_id") or "").strip()
+    source_commit = str(envelope.get("source_commit") or "").strip()
+    product = str(envelope.get("product") or "").strip()
+    index, total = envelope.get("chunk_index"), envelope.get("total_chunks")
+    metadata, records = envelope.get("metadata"), envelope.get("records")
+    if not assessment_id or len(assessment_id) > 120:
+        raise HTTPException(400, "assessment_id is required")
+    if len(source_commit) not in (40, 64) or any(x not in "0123456789abcdefABCDEF" for x in source_commit):
+        raise HTTPException(400, "source_commit must be a hexadecimal commit")
+    if not product or not isinstance(metadata, dict) or not isinstance(records, dict):
+        raise HTTPException(400, "product, metadata and records are required")
+    if not isinstance(index, int) or not isinstance(total, int) or total < 1 or total > 2000 or index < 0 or index >= total:
+        raise HTTPException(400, "Invalid chunk_index or total_chunks")
+    for key in ("canonical_packages", "package_observations", "package_module_associations",
+                "findings", "package_query_outcomes", "unmatched_observations"):
+        if not isinstance(records.get(key, []), list):
+            raise HTTPException(400, f"records.{key} must be an array")
+    if index == 0:
+        for key in ("inventory_metadata", "assessment_metadata"):
+            if not isinstance(metadata.get(key), dict):
+                raise HTTPException(400, f"metadata.{key} is required in chunk zero")
+    packed_metadata = json.dumps(metadata, separators=(",", ":"), sort_keys=True)
+    packed_records = json.dumps(records, separators=(",", ":"), ensure_ascii=False)
+    with database() as conn:
+        prior = conn.execute(text("""SELECT total_chunks,source_commit,product,metadata,records
+            FROM assessment_upload_chunks WHERE assessment_id=:id AND chunk_index=:idx"""),
+            {"id": assessment_id, "idx": index}).fetchone()
+        if prior:
+            if prior[0] == total and prior[1] == source_commit and prior[2] == product and prior[3] == packed_metadata and prior[4] == packed_records:
+                return {"assessment_id": assessment_id, "chunk_index": index, "duplicate": True, "status": "staged"}
+            raise HTTPException(409, "Chunk index already exists with different content")
+        existing = conn.execute(text("""SELECT total_chunks,source_commit,product,metadata
+            FROM assessment_upload_chunks WHERE assessment_id=:id LIMIT 1"""), {"id": assessment_id}).fetchone()
+        if existing and (existing[0] != total or existing[1] != source_commit or existing[2] != product):
+            raise HTTPException(409, "Chunk metadata does not match this assessment upload")
+        conn.execute(text("""INSERT INTO assessment_upload_chunks
+            (assessment_id,chunk_index,total_chunks,source_commit,product,metadata,records)
+            VALUES (:id,:idx,:total,:commit,:product,:metadata,:records)"""),
+            {"id": assessment_id, "idx": index, "total": total, "commit": source_commit,
+             "product": product, "metadata": packed_metadata, "records": packed_records})
+        received = conn.execute(text("SELECT COUNT(*) FROM assessment_upload_chunks WHERE assessment_id=:id"),
+                                {"id": assessment_id}).scalar_one()
+    return {"assessment_id": assessment_id, "chunk_index": index, "received_chunks": received,
+            "total_chunks": total, "status": "staged"}
+
+
+@app.post("/api/assessments/ingest/github/finalize")
+async def finalize_assessment_upload(request: Request):
+    """Validate staged records and atomically publish inventory and vulnerability assessment."""
+    _verify_graph_ingest_token(request)
+    envelope = await _read_bounded_json(request, 1024 * 1024)
+    assessment_id = str(envelope.get("assessment_id") or "").strip()
+    expected_chunks = envelope.get("expected_chunks")
+    expected_packages = envelope.get("expected_packages")
+    expected_outcomes = envelope.get("expected_outcomes")
+    if not assessment_id or not isinstance(expected_chunks, int) or expected_chunks < 1:
+        raise HTTPException(400, "assessment_id and positive expected_chunks are required")
+    if not isinstance(expected_packages, int) or not isinstance(expected_outcomes, int) or expected_packages != expected_outcomes:
+        raise HTTPException(400, "expected package and outcome counts must match")
+
+    with database() as conn:
+        rows = conn.execute(text("""SELECT chunk_index,total_chunks,source_commit,product,metadata,records
+            FROM assessment_upload_chunks WHERE assessment_id=:id ORDER BY chunk_index"""),
+            {"id": assessment_id}).fetchall()
+        if len(rows) != expected_chunks:
+            raise HTTPException(409, f"Assessment upload incomplete: received {len(rows)} of {expected_chunks} chunks")
+        source_commit, product = rows[0][2], rows[0][3]
+        metadata_json = rows[0][4]
+        packages, observations, associations, findings, outcomes, unmatched = [], [], [], [], [], []
+        for expected_index, row in enumerate(rows):
+            if row[0] != expected_index or row[1] != expected_chunks or row[2] != source_commit or row[3] != product or row[4] != metadata_json:
+                raise HTTPException(409, "Assessment chunks have inconsistent indexes or metadata")
+            part = json.loads(row[5])
+            packages.extend(part.get("canonical_packages", []))
+            observations.extend(part.get("package_observations", []))
+            associations.extend(part.get("package_module_associations", []))
+            findings.extend(part.get("findings", []))
+            outcomes.extend(part.get("package_query_outcomes", []))
+            unmatched.extend(part.get("unmatched_observations", []))
+        package_ids = [item.get("package_id") for item in packages]
+        outcome_ids = [item.get("package_id") for item in outcomes]
+        if len(package_ids) != expected_packages or len(outcome_ids) != expected_outcomes:
+            raise HTTPException(409, "Staged package/outcome counts do not match expected totals")
+        if len(set(package_ids)) != len(package_ids) or len(set(outcome_ids)) != len(outcome_ids) or set(package_ids) != set(outcome_ids):
+            raise HTTPException(422, "Canonical packages and OSV outcomes must have identical unique package IDs")
+        if any(item.get("package_id") not in set(package_ids) for item in observations + associations + findings):
+            raise HTTPException(422, "An observation, association or finding references an unknown package")
+        metadata = json.loads(metadata_json)
+        inv_meta = metadata["inventory_metadata"]
+        assess_meta = metadata["assessment_metadata"]
+        inventory = {**inv_meta, "assessment_id": assessment_id, "source_commit": source_commit,
+                     "canonical_packages": packages, "package_observations": observations,
+                     "package_module_associations": associations}
+        assessment = {**assess_meta, "assessment_id": assessment_id, "source_commit": source_commit,
+                      "findings": findings, "package_query_outcomes": outcomes,
+                      "unmatched_observations": unmatched}
+        findings_document = {"normalisation_method": "canonical-inventory-direct-osv-version-assessment",
+                             "summary": assessment.get("summary", {}), "findings": findings}
+        state = read_state(conn, lock=True)
+        if any(item.get("assessment_id") == assessment_id for item in state["assessment_history"]):
+            raise HTTPException(409, "Assessment ID has already been finalized")
+        try:
+            ingest_observations(state, findings_document, assessment_id, source_commit)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        state["assessment_history"][-1]["product"] = product
+        write_state(conn, state)
+        conn.execute(text("""INSERT INTO assessment_inventory
+            (assessment_id,source_commit,product,inventory_document,vulnerability_document)
+            VALUES (:id,:commit,:product,:inventory,:vulnerabilities)"""),
+            {"id": assessment_id, "commit": source_commit, "product": product,
+             "inventory": json.dumps(inventory, separators=(",", ":"), ensure_ascii=False),
+             "vulnerabilities": json.dumps(assessment, separators=(",", ":"), ensure_ascii=False)})
+        conn.execute(text("DELETE FROM assessment_upload_chunks WHERE assessment_id=:id"), {"id": assessment_id})
+    return {"assessment_id": assessment_id, "status": "ingested", "canonical_packages": len(packages),
+            "query_outcomes": len(outcomes), "findings": len(findings),
+            "observations": len(observations), "module_associations": len(associations)}
 
 
 @app.get("/api/assessments/{assessment_id}/inventory")
