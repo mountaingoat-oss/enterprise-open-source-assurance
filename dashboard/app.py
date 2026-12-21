@@ -728,11 +728,14 @@ async def finalize_assessment_upload(request: Request):
                     "duplicate": True, "source_commit": published[0], "product": published[1]}
         # Stream rows from the database instead of fetchall(), which retained all
         # 22+ JSON payload strings while the decoded Python collections grew.
-        rows = conn.execution_options(stream_results=True, yield_per=1).execute(
-            text("""SELECT chunk_index,total_chunks,source_commit,product,metadata,records
-                FROM assessment_upload_chunks WHERE assessment_id=:id ORDER BY chunk_index"""),
-            {"id": assessment_id},
-        )
+        chunk_query = text("""SELECT chunk_index,total_chunks,source_commit,product,metadata,records
+            FROM assessment_upload_chunks WHERE assessment_id=:id ORDER BY chunk_index""").execution_options(
+                stream_results=True, yield_per=1
+            )
+        # Keep streaming options on this SELECT only. Applying them to the
+        # Connection also affects later UPDATE/INSERT statements and makes
+        # psycopg try to declare a server-side cursor for those writes.
+        rows = conn.execute(chunk_query, {"id": assessment_id})
         received = 0
         for row in rows:
             if received == 0:
@@ -771,6 +774,10 @@ async def finalize_assessment_upload(request: Request):
                     elif key in {"package_observations", "package_module_associations", "findings"}:
                         referenced_package_ids.add(package_id)
             received += 1
+
+        # Release the server-side cursor before issuing any writes on this
+        # connection (register_state update, assessment publication, cleanup).
+        rows.close()
 
         if received != expected_chunks:
             raise HTTPException(409, f"Assessment upload incomplete: received {received} of {expected_chunks} chunks")
