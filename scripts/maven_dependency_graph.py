@@ -225,9 +225,27 @@ def build_graph(root_pom: Path, output_dir: Path, mvn: str = "mvn",
             for source, target in sorted(all_edges)
         ],
         "module_results": [
-            {"module": item["module"], "pom": item["pom"],
-             "node_count": len(item["nodes"]), "edge_count": len(item["edges"]),
-             "elapsed_seconds": item["elapsed_seconds"], "dot_file": item["dot_file"]}
+            {
+                "module": item["module"],
+                "pom": item["pom"],
+                "dot_file": item["dot_file"],
+                "node_count": len(item["nodes"]),
+                "edge_count": len(item["edges"]),
+                "elapsed_seconds": item["elapsed_seconds"],
+                "nodes": [
+                    {"coordinate": raw, **parse_coordinate(raw)}
+                    for raw in sorted(item["nodes"])
+                ],
+                "edges": [
+                    {
+                        "from": source,
+                        "to": target,
+                        "occurrence_index": index,
+                        "resolution_status": "selected"
+                    }
+                    for index, (source, target) in enumerate(sorted(item["edges"]))
+                ],
+            }
             for item in modules
         ],
         "failures": failures,
