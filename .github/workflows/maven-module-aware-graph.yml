@@ -1,0 +1,75 @@
+name: Maven Module-Aware Dependency Graph
+on:
+  workflow_call:
+    inputs:
+      source_ref:
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Checkout EOSA
+        uses: actions/checkout@v4
+        with:
+          path: eosa
+          persist-credentials: false
+      - name: Checkout exact NiFi revision
+        uses: actions/checkout@v4
+        with:
+          repository: mountaingoat-oss/nifi
+          ref: ${{ inputs.source_ref }}
+          path: nifi
+          persist-credentials: false
+      - name: Verify immutable source
+        working-directory: nifi
+        env:
+          EXPECTED_COMMIT: ${{ inputs.source_ref }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - name: Verify Maven
+        run: |
+          set -euo pipefail
+          mvn -version | tee /tmp/maven-version.txt
+          grep -F "Apache Maven 3.9.15" /tmp/maven-version.txt
+      - name: Populate isolated local reactor repository
+        working-directory: nifi
+        env:
+          MAVEN_OPTS: "-Xms128m -Xmx3g -XX:MaxMetaspaceSize=768m"
+        run: |
+          set -euo pipefail
+          mvn -B -ntp -DskipTests -Dmaven.test.skip=true -DskipITs install
+      - name: Collect module-aware dependency graph
+        working-directory: nifi
+        run: |
+          set -euo pipefail
+          python3 ../eosa/scripts/maven_dependency_graph.py --pom pom.xml --output-dir ../module-graph-evidence
+          python3 - <<'PY'
+          import json, subprocess
+          from pathlib import Path
+          graph_path = Path("../module-graph-evidence/dependency-graph.json")
+          graph = json.loads(graph_path.read_text())
+          graph["source_commit"] = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+          graph_path.write_text(json.dumps(graph, indent=2, sort_keys=True) + "\n")
+          if graph.get("collection_status") != "complete":
+              raise SystemExit("Module-aware graph collection is incomplete.")
+          if graph.get("modules_failed") != 0 or graph.get("modules_collected") != graph.get("modules_discovered"):
+              raise SystemExit("Module-aware graph has missing or failed modules.")
+          PY
+      - name: Upload module-aware graph evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: nifi-module-aware-dependency-graph-${{ inputs.source_ref }}
+          path: module-graph-evidence/
+          if-no-files-found: error
+          retention-days: 90
