@@ -9,6 +9,13 @@ import sys
 from pathlib import Path
 from typing import Any
 
+# When invoked as `python scripts/direct_osv_assessment.py`, Python puts the
+# scripts directory (not the repository root) on sys.path. Add the repository
+# root so the package-qualified imports below work in both script and module
+# invocation modes.
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 from scripts.osv_direct_query import query_inventory
 from scripts.vulnerability_applicability import ENGINE_VERSION, evaluate_applicability
 
