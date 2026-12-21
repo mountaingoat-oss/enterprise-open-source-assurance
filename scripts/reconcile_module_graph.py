@@ -3,7 +3,20 @@
 from __future__ import annotations
 import argparse, hashlib, json, sys
 from pathlib import Path
-from canonical_inventory import maven_coordinate_to_purl, parse_coordinate
+from canonical_inventory import maven_coordinate_to_purl
+
+
+def parse_coordinate(raw: str) -> dict:
+    parts = raw.strip().split(\":\")
+    result = {\"raw\": raw.strip(), \"group_id\": None, \"artifact_id\": None,\n              \"type\": None, \"classifier\": None, \"version\": None, \"scope\": None}
+    if len(parts) >= 4:
+        result[\"group_id\"], result[\"artifact_id\"], result[\"type\"] = parts[:3]
+        if len(parts) == 5:
+            result[\"version\"], result[\"scope\"] = parts[3:]
+        elif len(parts) >= 6:
+            result[\"classifier\"] = parts[3]
+            result[\"version\"], result[\"scope\"] = parts[4:6]
+    return result
 
 
 def stable_id(prefix: str, value: object) -> str:
