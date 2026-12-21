@@ -47,6 +47,7 @@ class ResolverBatchingTests(unittest.TestCase):
                 encoding="utf-8",
             )
             output_dir = root / "output"
+            output_dir.mkdir()
             dot = module_dir / "target" / "eosa-dependency-tree.dot"
             dot.parent.mkdir()
             dot.write_text(
