@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import random
 import sys
 import time
@@ -64,6 +63,26 @@ def _request_json(url: str, payload: dict | None = None, *, attempts: int = 5,
     raise OsvClientError(f"OSV request failed: {last_error}")
 
 
+def _purl_has_version(purl: str) -> bool:
+    """Return whether a PURL contains a version in its package name component."""
+    without_subpath = purl.split("#", 1)[0]
+    without_qualifiers = without_subpath.split("?", 1)[0]
+    package_component = without_qualifiers.rsplit("/", 1)[-1]
+    return "@" in package_component
+
+
+def _osv_query_for_package(purl: str, version: str) -> dict[str, Any]:
+    """Build a query using exactly one of versioned-PURL or top-level version.
+
+    OSV rejects a request that supplies both a versioned PURL and a separate
+    top-level version (HTTP 400). Preserve the canonical PURL as-is.
+    """
+    query: dict[str, Any] = {"package": {"purl": purl}}
+    if not _purl_has_version(purl):
+        query["version"] = version
+    return query
+
+
 def query_inventory(inventory: dict, *, batch_size: int = 100,
                     attempts: int = 5, timeout: int = 30) -> dict:
     packages = inventory.get("canonical_packages")
@@ -100,49 +119,62 @@ def query_inventory(inventory: dict, *, batch_size: int = 100,
                 "advisory_retrieval_status": "not_attempted",
             }
             continue
-        queries.append({"package": {"purl": purl}, "version": version})
+        queries.append(_osv_query_for_package(purl, version))
         indexes.append(index)
 
     for offset in range(0, len(queries), batch_size):
         chunk_queries = queries[offset:offset + batch_size]
         chunk_indexes = indexes[offset:offset + batch_size]
-        try:
-            response = _request_json(
-                f"{OSV_API}/querybatch", {"queries": chunk_queries},
-                attempts=attempts, timeout=timeout,
-            )
-            results = response.get("results")
-            if not isinstance(results, list) or len(results) != len(chunk_queries):
-                raise OsvClientError("OSV querybatch response count does not match request count")
-        except Exception as exc:
-            for package_index in chunk_indexes:
-                package = packages[package_index]
-                outcomes[package_index] = {
-                    "package_id": package.get("package_id"),
-                    "query_status": "query_failed",
-                    "reason": str(exc),
-                    "advisory_ids": [],
-                    "advisories": [],
-                    "advisory_fetch_failures": [],
-                    "advisory_retrieval_status": "not_attempted",
-                }
-            continue
+        pending = list(zip(chunk_indexes, chunk_queries))
+        advisory_ids_by_index: dict[int, set[str]] = {index: set() for index in chunk_indexes}
+        query_failures: dict[int, str] = {}
+        seen_page_tokens: dict[int, set[str]] = {index: set() for index in chunk_indexes}
 
-        for package_index, result in zip(chunk_indexes, results):
+        # OSV querybatch pagination is per result. Follow-up requests contain
+        # only the original queries whose results supplied next_page_token.
+        while pending:
+            try:
+                response = _request_json(
+                    f"{OSV_API}/querybatch",
+                    {"queries": [query for _, query in pending]},
+                    attempts=attempts, timeout=timeout,
+                )
+                results = response.get("results")
+                if not isinstance(results, list) or len(results) != len(pending):
+                    raise OsvClientError("OSV querybatch response count does not match request count")
+            except Exception as exc:
+                for package_index, _ in pending:
+                    query_failures[package_index] = str(exc)
+                break
+
+            next_pending = []
+            for (package_index, query), result in zip(pending, results):
+                if not isinstance(result, dict):
+                    query_failures[package_index] = "Malformed OSV querybatch result."
+                    continue
+                vulns = result.get("vulns", [])
+                if not isinstance(vulns, list):
+                    query_failures[package_index] = "Malformed OSV querybatch vulnerabilities list."
+                    continue
+                advisory_ids_by_index[package_index].update(
+                    str(item["id"]) for item in vulns
+                    if isinstance(item, dict) and item.get("id")
+                )
+                page_token = result.get("next_page_token")
+                if page_token:
+                    token = str(page_token)
+                    if token in seen_page_tokens[package_index]:
+                        query_failures[package_index] = "OSV repeated a querybatch pagination token."
+                        continue
+                    seen_page_tokens[package_index].add(token)
+                    next_query = dict(query)
+                    next_query["page_token"] = token
+                    next_pending.append((package_index, next_query))
+            pending = next_pending
+
+        for package_index in chunk_indexes:
             package = packages[package_index]
-            if not isinstance(result, dict):
-                outcomes[package_index] = {
-                    "package_id": package.get("package_id"),
-                    "query_status": "query_failed",
-                    "reason": "Malformed OSV querybatch result.",
-                    "advisory_ids": [],
-                    "advisories": [],
-                    "advisory_fetch_failures": [],
-                    "advisory_retrieval_status": "not_attempted",
-                }
-                continue
-            ids = sorted({str(item.get("id")) for item in result.get("vulns", [])
-                          if isinstance(item, dict) and item.get("id")})
+            ids = sorted(advisory_ids_by_index[package_index])
             advisories, failures = [], []
             for advisory_id in ids:
                 if advisory_id not in advisory_cache:
@@ -155,10 +187,13 @@ def query_inventory(inventory: dict, *, batch_size: int = 100,
                         failures.append({"advisory_id": advisory_id, "reason": str(exc)})
                         continue
                 advisories.append(advisory_cache[advisory_id])
+            query_failed = package_index in query_failures
             outcomes[package_index] = {
                 "package_id": package.get("package_id"),
-                "query_status": "query_failed" if failures else "queried",
-                "reason": "One or more advisory documents could not be retrieved." if failures else None,
+                "query_status": "query_failed" if query_failed or failures else "queried",
+                "reason": query_failures.get(package_index) or (
+                    "One or more advisory documents could not be retrieved." if failures else None
+                ),
                 "advisory_ids": ids,
                 "advisories": advisories,
                 "advisory_fetch_failures": failures,
