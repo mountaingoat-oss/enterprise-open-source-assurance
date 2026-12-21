@@ -121,7 +121,6 @@ def assess_inventory(inventory: dict, query_result: dict) -> dict:
                 "version_status_reason": evaluated["assessment_reason"],
                 "version_assessment_evidence": evaluated["assessment_evidence"],
                 "applicability_status": "not_assessed",
-                "advisory_document": advisory,
             })
 
     findings.sort(key=lambda item: (
