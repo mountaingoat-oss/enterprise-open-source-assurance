@@ -30,6 +30,25 @@ MISSING_POM_RE = re.compile(
 )
 POM_NS = {"m": "http://maven.apache.org/POM/4.0.0"}
 
+# Retry only failures that are plausibly transient repository/network faults.
+# The delays are deliberately bounded so a persistently unhealthy repository
+# does not stall a resolver batch indefinitely.
+MAVEN_MAX_ATTEMPTS = 4
+MAVEN_RETRY_DELAYS_SECONDS = (10, 20, 40)
+TRANSIENT_MAVEN_FAILURE_RE = re.compile(
+    r"(?:status code:\s*(?:429|5\d\d)|"
+    r"HTTP response code:\s*(?:429|5\d\d)|"
+    r"too many requests|service unavailable|bad gateway|gateway timeout|"
+    r"connection reset|connection refused|connection timed out|read timed out|"
+    r"connect timed out|unknownhostexception|temporarily unavailable)",
+    re.IGNORECASE,
+)
+
+
+def is_transient_maven_failure(output: str) -> bool:
+    """Return True only for recognizable transient repository/network errors."""
+    return bool(TRANSIENT_MAVEN_FAILURE_RE.search(output or ""))
+
 
 def module_selector(root_pom: Path, module_pom: Path) -> str:
     relative = module_pom.parent.relative_to(root_pom.parent)
@@ -260,6 +279,62 @@ def without_maven_plugin_dependencies(poms: list[Path]):
             pom.write_bytes(original)
 
 
+
+GRADLE_TELEMETRY_EXTENSIONS = {
+    ("com.gradle", "develocity-maven-extension"),
+    ("com.gradle", "common-custom-user-data-maven-extension"),
+}
+
+
+@contextmanager
+def without_maven_telemetry_extensions(root_pom: Path):
+    """Temporarily remove NiFi's Gradle telemetry core extensions.
+
+    Maven core extensions are loaded from .mvn/extensions.xml before project
+    POM processing. Removing build-plugin dependencies from POMs cannot stop
+    these extensions from being resolved. Disable only the known Gradle
+    telemetry extensions while collecting the dependency graph; retain any
+    unrelated core extensions. Restore the original file byte-for-byte even
+    when Maven resolution raises or is interrupted by Python-level errors.
+    """
+    extensions_file = root_pom.parent / ".mvn" / "extensions.xml"
+    if not extensions_file.is_file():
+        yield 0
+        return
+
+    original = extensions_file.read_bytes()
+    try:
+        root = ET.fromstring(original)
+    except ET.ParseError as exc:
+        raise RuntimeError(
+            f"Cannot safely inspect Maven core extensions file: {extensions_file}: {exc}"
+        ) from exc
+
+    removed = 0
+    for extension in list(root):
+        if extension.tag.rsplit("}", 1)[-1] != "extension":
+            continue
+        group_id = next((child.text or "").strip() for child in list(extension)
+                        if child.tag.rsplit("}", 1)[-1] == "groupId")
+        artifact_id = next((child.text or "").strip() for child in list(extension)
+                           if child.tag.rsplit("}", 1)[-1] == "artifactId")
+        if (group_id, artifact_id) in GRADLE_TELEMETRY_EXTENSIONS:
+            root.remove(extension)
+            removed += 1
+
+    if not removed:
+        yield 0
+        return
+
+    namespace = root.tag[1:].split("}", 1)[0] if root.tag.startswith("{") else ""
+    if namespace:
+        ET.register_namespace("", namespace)
+    try:
+        ET.ElementTree(root).write(extensions_file, encoding="utf-8", xml_declaration=True)
+        yield removed
+    finally:
+        extensions_file.write_bytes(original)
+
 def resolve_module(root_pom: Path, module_pom: Path, output_dir: Path,
                    mvn: str, timeout: int, reactor_coordinates: dict[str, str]) -> dict:
     module = module_coordinates(module_pom)
@@ -271,17 +346,51 @@ def resolve_module(root_pom: Path, module_pom: Path, output_dir: Path,
     print(f"[RESOLVER] Reactor selector: {selector}", flush=True)
     print(f"[RESOLVER] Command: {' '.join(command)}", flush=True)
     started = time.monotonic()
-    try:
-        completed = subprocess.run(command, cwd=root_pom.parent, timeout=timeout,
-                                   check=False, text=True, stdout=subprocess.PIPE,
-                                   stderr=subprocess.STDOUT)
-    except subprocess.TimeoutExpired as exc:
-        raise RuntimeError(f"Maven timed out for {module} after {timeout}s") from exc
+    completed = None
+    for attempt in range(1, MAVEN_MAX_ATTEMPTS + 1):
+        attempt_command = list(command)
+        if attempt > 1:
+            # Maven may cache a failed artifact lookup in *.lastUpdated files.
+            # -U forces it to re-check releases/snapshots on each retry.
+            attempt_command.insert(2, "-U")
+            delay = MAVEN_RETRY_DELAYS_SECONDS[attempt - 2]
+            print(
+                f"[RESOLVER] Transient Maven failure for {module}; "
+                f"retrying attempt {attempt}/{MAVEN_MAX_ATTEMPTS} "
+                f"after {delay}s with -U",
+                flush=True,
+            )
+            time.sleep(delay)
+        try:
+            completed = subprocess.run(
+                attempt_command, cwd=root_pom.parent, timeout=timeout,
+                check=False, text=True, stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(f"Maven timed out for {module} after {timeout}s") from exc
+
+        # Preserve every attempt's complete output in the Actions log.
+        print(
+            f"[RESOLVER] Maven attempt {attempt}/{MAVEN_MAX_ATTEMPTS} "
+            f"for {module}; exit={completed.returncode}",
+            flush=True,
+        )
+        print(completed.stdout or "", end="", flush=True)
+        if completed.returncode == 0:
+            break
+        if attempt == MAVEN_MAX_ATTEMPTS or not is_transient_maven_failure(
+            completed.stdout or ""
+        ):
+            break
+
     elapsed = round(time.monotonic() - started, 2)
-    # Preserve complete Maven output in the Actions log after each module.
-    print(completed.stdout or "", end="", flush=True)
-    if completed.returncode:
-        raise RuntimeError(f"dependency:tree failed for {module}; exit={completed.returncode}")
+    if completed is None or completed.returncode:
+        exit_code = "unknown" if completed is None else completed.returncode
+        raise RuntimeError(
+            f"dependency:tree failed for {module}; exit={exit_code}; "
+            f"attempts={attempt}"
+        )
     # Maven runs the goal for the selected module and its upstream reactor
     # prerequisites. Read only the selected module's project-local DOT file.
     module_dot = module_pom.parent / "target" / "eosa-dependency-tree.dot"
@@ -366,7 +475,11 @@ def collect(root_pom: Path, output_dir: Path, mvn: str = "mvn",
     results, failures = [], []
     # Plugin dependencies are unrelated to the application dependency graph.
     # Sanitize the reactor once for the whole collection, not once per module.
-    with without_maven_plugin_dependencies(poms) as stripped:
+    with without_maven_telemetry_extensions(root_pom) as telemetry_extensions, without_maven_plugin_dependencies(poms) as stripped:
+        if telemetry_extensions:
+            print(f"[RESOLVER] Temporarily disabled {telemetry_extensions} "
+                  "Gradle Maven core telemetry extension(s); these are not "
+                  "project dependencies", flush=True)
         if stripped:
             print(f"[RESOLVER] Temporarily excluded {stripped} build-plugin "
                   "dependency block(s); these are not project dependencies",
