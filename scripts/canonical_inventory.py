@@ -257,6 +257,14 @@ def _osv_observations(document: dict, scanner: str, assessment_id: str,
                             for version in affected.get("versions", [])
                             if version
                         }),
+                        "affected_records": [
+                            {
+                                "package": affected.get("package") or {},
+                                "versions": affected.get("versions", []),
+                                "ranges": affected.get("ranges", []),
+                            }
+                            for affected in vulnerability.get("affected", [])
+                        ],
                         "affected_ranges": [
                             {
                                 "affected_package": affected.get("package") or {},
