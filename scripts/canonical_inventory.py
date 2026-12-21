@@ -543,8 +543,8 @@ def main() -> int:
     parser.add_argument("--graph", required=True)
     parser.add_argument("--assessment-id", required=True)
     parser.add_argument("--source-commit", required=True)
-    parser.add_argument("--osv-source", required=True)
-    parser.add_argument("--osv-sbom", required=True)
+    parser.add_argument("--osv-source")
+    parser.add_argument("--osv-sbom")
     parser.add_argument("--output", required=True)
     args = parser.parse_args()
     try:
@@ -552,13 +552,17 @@ def main() -> int:
         inventory = build_inventory(
             _load(sbom_path), _load(graph_path), args.assessment_id, args.source_commit,
             sbom_path.name, graph_path.name,
-            _load(Path(args.osv_source)), _load(Path(args.osv_sbom)),
-            Path(args.osv_source).name, Path(args.osv_sbom).name,
+            _load(Path(args.osv_source)) if args.osv_source else None,
+            _load(Path(args.osv_sbom)) if args.osv_sbom else None,
+            Path(args.osv_source).name if args.osv_source else "not-collected",
+            Path(args.osv_sbom).name if args.osv_sbom else "not-collected",
         )
         inventory["generation"]["source_artifacts"]["syft_sbom"]["sha256"] = _sha256(sbom_path)
         inventory["generation"]["source_artifacts"]["maven_graph"]["sha256"] = _sha256(graph_path)
-        inventory["generation"]["source_artifacts"]["osv_source"]["sha256"] = _sha256(Path(args.osv_source))
-        inventory["generation"]["source_artifacts"]["osv_sbom"]["sha256"] = _sha256(Path(args.osv_sbom))
+        if args.osv_source:
+            inventory["generation"]["source_artifacts"]["osv_source"]["sha256"] = _sha256(Path(args.osv_source))
+        if args.osv_sbom:
+            inventory["generation"]["source_artifacts"]["osv_sbom"]["sha256"] = _sha256(Path(args.osv_sbom))
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_text(json.dumps(inventory, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         print(json.dumps(inventory["summary"], indent=2))
