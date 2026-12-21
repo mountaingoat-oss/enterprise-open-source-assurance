@@ -192,6 +192,14 @@ jobs:
               raise SystemExit("Module-aware graph module coverage is incomplete.")
           if module_graph.get("modules_discovered") != graph.get("modules_resolved"):
               raise SystemExit("Maven graph collectors disagree on reactor module count.")
+          module_results = module_graph.get("module_results")
+          if not isinstance(module_results, list) or len(module_results) != module_graph.get("modules_discovered"):
+              raise SystemExit("Module-aware graph is missing per-module records.")
+          for item in module_results:
+              if not isinstance(item.get("nodes"), list) or not isinstance(item.get("edges"), list):
+                  raise SystemExit(f"Module-aware graph lacks parsed nodes/edges for {item.get('module')}.")
+              if not item.get("dot_file"):
+                  raise SystemExit(f"Module-aware graph lacks raw DOT evidence for {item.get('module')}.")
           if graph.get("schema_version") != "1.4-reactor-transitive-batched-occurrences":
               raise SystemExit("Expected Maven graph schema 1.4.")
           if graph.get("collection_status") != "complete":
@@ -222,6 +230,22 @@ jobs:
             --assessment-id "$ASSESSMENT_ID" \
             --source-commit "$SOURCE_COMMIT" \
             --output canonical-inventory/stage2-inventory.json
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          inventory_path = Path("canonical-inventory/stage2-inventory.json")
+          inventory = json.loads(inventory_path.read_text())
+          module_graph = json.loads(Path("module-graph-evidence/dependency-graph.json").read_text())
+          inventory["generation"]["source_artifacts"]["module_aware_graph"] = {
+              "reference": "module-graph-evidence/dependency-graph.json",
+              "sha256": None,
+              "modules_discovered": module_graph["modules_discovered"],
+              "modules_collected": module_graph["modules_collected"],
+              "nodes": len(module_graph.get("nodes", [])),
+              "edges": len(module_graph.get("edges", [])),
+          }
+          inventory_path.write_text(json.dumps(inventory, indent=2, sort_keys=True) + "\\n")
+          PY
           python - <<'PY'
           import json, os
           from pathlib import Path
