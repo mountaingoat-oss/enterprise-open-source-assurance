@@ -289,8 +289,22 @@ jobs:
             echo "## Stage 1A - Syft SBOM"
             echo "CycloneDX SBOM generated from the pinned NiFi source revision."
             echo
-            echo "## Stage 1B - Maven dependency graph"
+            echo "## Stage 1B - Complete Maven transitive dependency graph"
             cat graph-evidence/resolver-summary.json
+            echo
+            echo "## Stage 1C - Module-aware Maven dependency graph"
+            python - <<'PY'
+            import json
+            from pathlib import Path
+            graph = json.loads(Path("module-graph-evidence/dependency-graph.json").read_text())
+            print(json.dumps({
+                "collection_status": graph["collection_status"],
+                "modules_discovered": graph["modules_discovered"],
+                "modules_collected": graph["modules_collected"],
+                "nodes": len(graph["nodes"]),
+                "edges": len(graph["edges"]),
+            }, indent=2, sort_keys=True))
+            PY
             echo
             echo "## Stage 2 - Canonical package inventory"
             python -c 'import json; print(json.dumps(json.load(open("canonical-inventory/canonical-inventory.json"))["summary"], indent=2, sort_keys=True))'
