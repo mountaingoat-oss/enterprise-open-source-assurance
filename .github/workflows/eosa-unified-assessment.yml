@@ -372,6 +372,7 @@ jobs:
           )
           PY
           gzip -n -c "$RUNNER_TEMP/eosa-ingest-payload.json" > "$RUNNER_TEMP/eosa-ingest-payload.json.gz"
+          python scripts/validate_assessment_payload.py --payload-gzip "$RUNNER_TEMP/eosa-ingest-payload.json.gz"
           echo "Compressed dashboard payload: $(du -h "$RUNNER_TEMP/eosa-ingest-payload.json.gz" | cut -f1)"
           curl --fail --silent --show-error \
             --connect-timeout 15 --max-time 180 \
