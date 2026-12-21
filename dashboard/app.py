@@ -756,8 +756,12 @@ async def finalize_assessment_upload(request: Request):
                     fragments.append(json.dumps(item, separators=(",", ":"), ensure_ascii=False))
                     counts[key] += 1
                     package_id = item.get("package_id")
+                    if key in {"canonical_packages", "package_query_outcomes",
+                               "package_observations", "package_module_associations", "findings"}:
+                        if not isinstance(package_id, str) or not package_id:
+                            raise HTTPException(422, f"Staged records.{key} entries require a string package_id")
                     if key == "canonical_packages":
-                        if not package_id or package_id in package_ids:
+                        if package_id in package_ids:
                             raise HTTPException(422, "Canonical package IDs must be present and unique")
                         package_ids.add(package_id)
                     elif key == "package_query_outcomes":
