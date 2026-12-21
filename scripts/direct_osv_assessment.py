@@ -52,6 +52,7 @@ def assess_inventory(inventory: dict, query_result: dict) -> dict:
             "query_reason": outcome.get("reason"),
             "advisory_ids": outcome.get("advisory_ids", []),
             "advisory_fetch_failures": outcome.get("advisory_fetch_failures", []),
+            "advisory_retrieval_status": outcome.get("advisory_retrieval_status", "unknown"),
         })
         status = outcome.get("query_status")
         if status not in {"queried", "query_failed", "identity_unresolved", "not_supported"}:
@@ -117,6 +118,7 @@ def assess_inventory(inventory: dict, query_result: dict) -> dict:
                     if isinstance(ref, dict) and ref.get("url")
                 }),
                 "query_status": outcome.get("query_status"),
+                "advisory_retrieval_status": outcome.get("advisory_retrieval_status", "unknown"),
                 "version_status": evaluated["version_status"],
                 "version_status_reason": evaluated["assessment_reason"],
                 "version_assessment_evidence": evaluated["assessment_evidence"],
@@ -147,6 +149,9 @@ def assess_inventory(inventory: dict, query_result: dict) -> dict:
             "canonical_packages": len(packages),
             "packages_with_query_outcomes": len(package_outcomes),
             "query_status_counts": query_counts,
+            "packages_with_partial_advisory_retrieval": sum(item["advisory_retrieval_status"] == "partial" for item in package_outcomes),
+            "packages_with_failed_advisory_retrieval": sum(item["advisory_retrieval_status"] == "failed" for item in package_outcomes),
+            "advisory_fetch_failures": sum(len(item["advisory_fetch_failures"]) for item in package_outcomes),
             "matched_package_advisory_pairs": len(findings),
             "unique_advisories": len({f["advisory_id"] for f in findings}),
             "packages_with_matches": len({f["package_id"] for f in findings}),
