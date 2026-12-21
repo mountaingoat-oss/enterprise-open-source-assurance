@@ -158,29 +158,45 @@ jobs:
           java-version: "21"
           cache: maven
 
-      - name: Install Maven 3.10.2 with bounded retries
+      - name: Install Maven 3.10.2 with mirror fallback and bounded retries
         shell: bash
         run: |
           set -euo pipefail
           MAVEN_VERSION="3.10.2"
           MAVEN_HOME="$RUNNER_TEMP/apache-maven-$MAVEN_VERSION"
           MAVEN_ARCHIVE="$RUNNER_TEMP/apache-maven-$MAVEN_VERSION-bin.tar.gz"
-          MAVEN_URL="https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/$MAVEN_VERSION/apache-maven-$MAVEN_VERSION-bin.tar.gz"
+          MAVEN_CHECKSUM="$RUNNER_TEMP/apache-maven-$MAVEN_VERSION-bin.tar.gz.sha512"
+          FILENAME="apache-maven-$MAVEN_VERSION-bin.tar.gz"
+          URLS=(
+            "https://dlcdn.apache.org/maven/maven-3/$MAVEN_VERSION/binaries/$FILENAME"
+            "https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/$MAVEN_VERSION/$FILENAME"
+          )
           delays=(10 20 40)
           installed=false
           for attempt in 1 2 3 4; do
-            echo "Maven download attempt $attempt/4"
-            rm -f "$MAVEN_ARCHIVE"
-            http_code="$(curl --location --silent --show-error \
-              --connect-timeout 20 --max-time 180 \
-              --retry 0 --output "$MAVEN_ARCHIVE" \
-              --write-out '%{http_code}' "$MAVEN_URL" || true)"
-            if [[ "$http_code" == "200" ]] && tar -tzf "$MAVEN_ARCHIVE" >/dev/null 2>&1; then
-              installed=true
-              break
-            fi
-            echo "Maven archive download failed (HTTP ${http_code:-transport-error})"
-            rm -f "$MAVEN_ARCHIVE"
+            for base_url in "${URLS[@]}"; do
+              echo "Maven download attempt $attempt/4 from $base_url"
+              rm -f "$MAVEN_ARCHIVE" "$MAVEN_CHECKSUM"
+              if curl --fail --location --silent --show-error \
+                  --connect-timeout 20 --max-time 180 --retry 0 \
+                  --output "$MAVEN_ARCHIVE" "$base_url" &&
+                 curl --fail --location --silent --show-error \
+                  --connect-timeout 20 --max-time 60 --retry 0 \
+                  --output "$MAVEN_CHECKSUM" "$base_url.sha512"; then
+                expected="$(awk 'NR==1 {print $1}' "$MAVEN_CHECKSUM")"
+                actual="$(sha512sum "$MAVEN_ARCHIVE" | awk '{print $1}')"
+                if [[ -n "$expected" && "$actual" == "$expected" ]] &&
+                   tar -tzf "$MAVEN_ARCHIVE" >/dev/null 2>&1; then
+                  installed=true
+                  echo "Verified Maven archive SHA-512 from $base_url"
+                  break 2
+                fi
+                echo "Maven archive checksum or tar validation failed for $base_url"
+              else
+                echo "Maven download failed from $base_url"
+              fi
+              rm -f "$MAVEN_ARCHIVE" "$MAVEN_CHECKSUM"
+            done
             if (( attempt < 4 )); then
               delay="${delays[$((attempt-1))]}"
               echo "Retrying Maven installation after ${delay}s"
@@ -188,7 +204,7 @@ jobs:
             fi
           done
           if [[ "$installed" != "true" ]]; then
-            echo "::error::Unable to download Maven $MAVEN_VERSION after 4 attempts"
+            echo "::error::Unable to download and verify Maven $MAVEN_VERSION from Apache CDN or Maven Central after 4 rounds"
             exit 1
           fi
           tar -xzf "$MAVEN_ARCHIVE" -C "$RUNNER_TEMP"
