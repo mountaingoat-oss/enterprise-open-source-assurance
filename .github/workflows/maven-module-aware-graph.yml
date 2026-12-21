@@ -37,11 +37,15 @@ jobs:
           distribution: temurin
           java-version: "21"
           cache: maven
+      - name: Install Maven 3.10.2
+        uses: stCarolas/setup-maven@v5
+        with:
+          maven-version: "3.10.2"
       - name: Verify Maven
         run: |
           set -euo pipefail
           mvn -version | tee /tmp/maven-version.txt
-          grep -F "Apache Maven 3.9.15" /tmp/maven-version.txt
+          grep -F "Apache Maven 3.10.2" /tmp/maven-version.txt
       - name: Populate isolated local reactor repository
         working-directory: nifi
         env:
