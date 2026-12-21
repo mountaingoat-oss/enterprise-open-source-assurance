@@ -1,5 +1,7 @@
+import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -7,12 +9,91 @@ from scripts.maven_transitive_resolver import (
     parse_dot_normalized,
     selected_dependency_edges,
     without_maven_telemetry_extensions,
+    is_transient_maven_failure,
+    resolve_module,
 )
 from scripts.maven_resolver_batch_manifest import partition
 from scripts.merge_maven_transitive_graphs import merge_graphs
 
 
 class ResolverBatchingTests(unittest.TestCase):
+
+    def test_transient_maven_failures_are_classified_narrowly(self):
+        self.assertTrue(is_transient_maven_failure(
+            "Could not transfer artifact; status code: 429, Too Many Requests"
+        ))
+        self.assertTrue(is_transient_maven_failure(
+            "HTTP response code: 503 Service Unavailable"
+        ))
+        self.assertFalse(is_transient_maven_failure(
+            "Could not find artifact org.example:missing:jar:1.0 in central"
+        ))
+        self.assertFalse(is_transient_maven_failure(
+            "Non-resolvable parent POM: malformed model"
+        ))
+
+    def test_resolver_retries_http_429_then_succeeds(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            module_dir = root / "module-a"
+            module_dir.mkdir()
+            root_pom = root / "pom.xml"
+            module_pom = module_dir / "pom.xml"
+            root_pom.write_text("<project/>", encoding="utf-8")
+            module_pom.write_text(
+                "<project xmlns=\"http://maven.apache.org/POM/4.0.0\">"
+                "<groupId>org.example</groupId><artifactId>module-a</artifactId>"
+                "<version>1.0</version></project>",
+                encoding="utf-8",
+            )
+            output_dir = root / "output"
+            dot = module_dir / "target" / "eosa-dependency-tree.dot"
+            dot.parent.mkdir()
+            dot.write_text(
+                'digraph "org.example:module-a:jar:1.0" {\n'
+                '"org.example:module-a:jar:1.0";\n}\n',
+                encoding="utf-8",
+            )
+            failures = subprocess.CompletedProcess(
+                args=[], returncode=1,
+                stdout="Could not transfer artifact; status code: 429 Too Many Requests",
+            )
+            success = subprocess.CompletedProcess(args=[], returncode=0, stdout="BUILD SUCCESS")
+            with patch("scripts.maven_transitive_resolver.subprocess.run",
+                       side_effect=[failures, success]) as run, \
+                 patch("scripts.maven_transitive_resolver.time.sleep") as sleep:
+                result = resolve_module(root_pom, module_pom, output_dir, "mvn", 60, {})
+            self.assertEqual(2, run.call_count)
+            self.assertIn("-U", run.call_args_list[1].args[0])
+            sleep.assert_called_once_with(10)
+            self.assertEqual("org.example:module-a:1.0", result["module"])
+
+    def test_resolver_does_not_retry_permanent_maven_failure(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            module_dir = root / "module-a"
+            module_dir.mkdir()
+            root_pom = root / "pom.xml"
+            module_pom = module_dir / "pom.xml"
+            root_pom.write_text("<project/>", encoding="utf-8")
+            module_pom.write_text(
+                "<project xmlns=\"http://maven.apache.org/POM/4.0.0\">"
+                "<groupId>org.example</groupId><artifactId>module-a</artifactId>"
+                "<version>1.0</version></project>",
+                encoding="utf-8",
+            )
+            failed = subprocess.CompletedProcess(
+                args=[], returncode=1,
+                stdout="Could not find artifact org.example:missing:jar:1.0 in central",
+            )
+            with patch("scripts.maven_transitive_resolver.subprocess.run",
+                       return_value=failed) as run, \
+                 patch("scripts.maven_transitive_resolver.time.sleep") as sleep:
+                with self.assertRaisesRegex(RuntimeError, "attempts=1"):
+                    resolve_module(root_pom, module_pom, root / "output", "mvn", 60, {})
+            run.assert_called_once()
+            sleep.assert_not_called()
+
     def test_partition_is_balanced_and_lossless(self):
         items = [f"module-{index}" for index in range(37)]
         batches = partition(items, 20)
