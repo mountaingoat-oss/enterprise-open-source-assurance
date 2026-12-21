@@ -219,6 +219,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          cp canonical-inventory/stage2-inventory.json canonical-inventory/canonical-inventory.json
           python scripts/direct_osv_assessment.py \
             --inventory canonical-inventory/stage2-inventory.json \
             --query-output osv-evidence/osv-direct-query.json \
