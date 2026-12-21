@@ -721,6 +721,11 @@ async def finalize_assessment_upload(request: Request):
     source_commit = product = metadata_json = None
 
     with database() as conn:
+        published = conn.execute(text("""SELECT source_commit,product FROM assessment_inventory
+            WHERE assessment_id=:id"""), {"id": assessment_id}).first()
+        if published:
+            return {"assessment_id": assessment_id, "status": "already_ingested",
+                    "duplicate": True, "source_commit": published[0], "product": published[1]}
         # Stream rows from the database instead of fetchall(), which retained all
         # 22+ JSON payload strings while the decoded Python collections grew.
         rows = conn.execution_options(stream_results=True, yield_per=1).execute(
@@ -760,8 +765,7 @@ async def finalize_assessment_upload(request: Request):
                             raise HTTPException(422, "OSV outcome package IDs must be present and unique")
                         outcome_ids.add(package_id)
                     elif key in {"package_observations", "package_module_associations", "findings"}:
-                        if package_id:
-                            referenced_package_ids.add(package_id)
+                        referenced_package_ids.add(package_id)
             received += 1
 
         if received != expected_chunks:
