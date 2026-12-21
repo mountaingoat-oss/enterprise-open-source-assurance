@@ -1,0 +1,317 @@
+name: EOSA Unified NiFi Assessment
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: "NiFi branch, tag, or exact commit SHA to assess"
+        required: true
+        type: string
+        default: "main"
+      product_name:
+        description: "Product name shown in the EOSA dashboard"
+        required: true
+        type: string
+        default: "Apache NiFi"
+      batch_count:
+        description: "Number of parallel Maven dependency-resolution batches"
+        required: true
+        type: string
+        default: "20"
+      max_parallel:
+        description: "Maximum concurrent Maven batches"
+        required: true
+        type: string
+        default: "20"
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: eosa-unified-assessment-${{ github.ref }}-${{ inputs.source_ref }}
+  cancel-in-progress: false
+
+jobs:
+  pin-source:
+    name: Pin source repository revision
+    runs-on: ubuntu-latest
+    outputs:
+      source_commit: ${{ steps.pin.outputs.source_commit }}
+    steps:
+      - name: Checkout requested NiFi revision
+        uses: actions/checkout@v4
+        with:
+          repository: mountaingoat-oss/nifi
+          ref: ${{ inputs.source_ref }}
+          path: nifi
+          persist-credentials: false
+      - name: Record immutable source revision
+        id: pin
+        working-directory: nifi
+        run: |
+          set -euo pipefail
+          commit="$(git rev-parse HEAD)"
+          echo "source_commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "Pinned NiFi source: $commit"
+
+  stage-1a-syft:
+    name: "Stage 1A — Syft SBOM"
+    needs: pin-source
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout exact NiFi source revision
+        uses: actions/checkout@v4
+        with:
+          repository: mountaingoat-oss/nifi
+          ref: ${{ needs.pin-source.outputs.source_commit }}
+          path: nifi
+          persist-credentials: false
+      - name: Verify source revision
+        working-directory: nifi
+        env:
+          EXPECTED_SOURCE_COMMIT: ${{ needs.pin-source.outputs.source_commit }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE_COMMIT"
+      - name: Install pinned Syft
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -sSfL https://raw.githubusercontent.com/anchore/syft/main/install.sh \
+            | sh -s -- -b /usr/local/bin v1.57.2
+          syft version
+      - name: Generate source CycloneDX SBOM
+        working-directory: nifi
+        run: |
+          set -euo pipefail
+          mkdir -p evidence-output
+          syft dir:. -o cyclonedx-json=evidence-output/sbom.cdx.json
+          test -s evidence-output/sbom.cdx.json
+      - name: Record source and scanner metadata
+        working-directory: nifi
+        env:
+          SOURCE_COMMIT: ${{ needs.pin-source.outputs.source_commit }}
+        run: |
+          printf '%s\n' "$SOURCE_COMMIT" > evidence-output/source-commit.txt
+          syft version > evidence-output/syft-version.txt
+      - name: Upload Syft evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: eosa-syft-${{ github.run_id }}
+          path: nifi/evidence-output/
+          if-no-files-found: error
+          retention-days: 90
+
+  stage-1b-maven:
+    name: "Stage 1B — Batched Maven dependency graph"
+    needs: pin-source
+    uses: ./.github/workflows/maven-reactor-transitive-resolver.yml
+    with:
+      source_ref: ${{ needs.pin-source.outputs.source_commit }}
+      batch_count: ${{ inputs.batch_count }}
+      max_parallel: ${{ inputs.max_parallel }}
+
+  stage-2-inventory:
+    name: "Stage 2 — Canonical inventory reconciliation"
+    needs: [pin-source, stage-1a-syft, stage-1b-maven]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout EOSA tooling
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download Syft SBOM evidence
+        uses: actions/download-artifact@v4
+        with:
+          name: eosa-syft-${{ github.run_id }}
+          path: evidence/syft
+      - name: Download complete Maven dependency graph
+        uses: actions/download-artifact@v4
+        with:
+          name: nifi-transitive-dependency-graph-${{ needs.pin-source.outputs.source_commit }}
+          path: evidence/maven
+      - name: Verify evidence belongs to pinned source revision
+        env:
+          EXPECTED_SOURCE_COMMIT: ${{ needs.pin-source.outputs.source_commit }}
+        run: |
+          set -euo pipefail
+          test "$(cat evidence/syft/source-commit.txt)" = "$EXPECTED_SOURCE_COMMIT"
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          graph=json.loads(Path("evidence/maven/transitive-dependency-graph.json").read_text())
+          if graph.get("source_commit") != os.environ["EXPECTED_SOURCE_COMMIT"]:
+              raise SystemExit("Maven graph source commit does not match pinned source")
+          if graph.get("collection_status") != "complete":
+              raise SystemExit("Maven dependency graph is incomplete")
+          PY
+      - name: Build canonical package inventory
+        run: |
+          set -euo pipefail
+          python scripts/canonical_inventory.py \
+            --sbom evidence/syft/sbom.cdx.json \
+            --graph evidence/maven/transitive-dependency-graph.json \
+            --assessment-id "$GITHUB_RUN_ID" \
+            --source-commit "${{ needs.pin-source.outputs.source_commit }}" \
+            --output evidence/canonical-inventory/canonical-inventory.json
+          test -s evidence/canonical-inventory/canonical-inventory.json
+      - name: Upload canonical inventory and source evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: eosa-canonical-inventory-${{ github.run_id }}
+          path: |
+            evidence/canonical-inventory/
+            evidence/syft/
+            evidence/maven/
+          if-no-files-found: error
+          retention-days: 90
+
+  stage-3-vulnerability:
+    name: "Stage 3 — Unified vulnerability assessment"
+    needs: [pin-source, stage-2-inventory]
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout EOSA tooling
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download canonical inventory
+        uses: actions/download-artifact@v4
+        with:
+          name: eosa-canonical-inventory-${{ github.run_id }}
+          path: evidence
+      - name: Generate CycloneDX from canonical inventory
+        run: |
+          python scripts/canonical_inventory_cyclonedx.py \
+            --inventory evidence/canonical-inventory/canonical-inventory.json \
+            --output evidence/canonical-inventory/canonical-inventory.cdx.json
+      - name: Run one direct OSV assessment against canonical inventory
+        run: |
+          set -euo pipefail
+          python scripts/direct_osv_assessment.py \
+            --inventory evidence/canonical-inventory/canonical-inventory.json \
+            --query-output evidence/osv/osv-query-results.json \
+            --assessment-output evidence/vulnerability-assessment/vulnerability-assessment.json
+          test -s evidence/osv/osv-query-results.json
+          test -s evidence/vulnerability-assessment/vulnerability-assessment.json
+      - name: Verify complete OSV package coverage
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          inv=json.loads(Path("evidence/canonical-inventory/canonical-inventory.json").read_text())
+          query=json.loads(Path("evidence/osv/osv-query-results.json").read_text())
+          packages=inv["canonical_packages"]
+          results=query["package_results"]
+          expected=[p["package_id"] for p in packages]
+          actual=[r["package_id"] for r in results]
+          if len(actual)!=len(expected) or len(set(actual))!=len(actual) or set(actual)!=set(expected):
+              raise SystemExit("OSV results do not cover every canonical package exactly once")
+          PY
+      - name: Upload unified vulnerability evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: eosa-vulnerability-assessment-${{ github.run_id }}
+          path: |
+            evidence/canonical-inventory/
+            evidence/osv/
+            evidence/vulnerability-assessment/
+          if-no-files-found: error
+          retention-days: 90
+
+  stage-4-dashboard-and-artifact:
+    name: "Stage 4 — Dashboard ingestion and unified artifact"
+    needs: [pin-source, stage-3-vulnerability]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      EOSA_INGEST_URL: ${{ secrets.EOSA_INGEST_URL }}
+      EOSA_INGEST_TOKEN: ${{ secrets.EOSA_INGEST_TOKEN }}
+      PRODUCT_NAME: ${{ inputs.product_name }}
+    steps:
+      - name: Checkout EOSA tooling
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download Syft source evidence
+        uses: actions/download-artifact@v4
+        with:
+          name: eosa-syft-${{ github.run_id }}
+          path: unified-assessment/sbom-evidence
+      - name: Download Maven dependency graph
+        uses: actions/download-artifact@v4
+        with:
+          name: nifi-transitive-dependency-graph-${{ needs.pin-source.outputs.source_commit }}
+          path: unified-assessment/dependency-graph
+      - name: Download canonical inventory
+        uses: actions/download-artifact@v4
+        with:
+          name: eosa-canonical-inventory-${{ github.run_id }}
+          path: unified-assessment
+      - name: Download vulnerability assessment
+        uses: actions/download-artifact@v4
+        with:
+          name: eosa-vulnerability-assessment-${{ github.run_id }}
+          path: unified-assessment
+      - name: Validate dashboard configuration
+        run: |
+          set -euo pipefail
+          test -n "$EOSA_INGEST_URL"
+          test -n "$EOSA_INGEST_TOKEN"
+          case "$EOSA_INGEST_URL" in
+            https://*/api/assessments/ingest/github) ;;
+            *) echo "::error::EOSA_INGEST_URL must be the HTTPS GitHub ingestion endpoint"; exit 1 ;;
+          esac
+      - name: Build and validate compressed dashboard payload
+        run: |
+          python scripts/build_unified_ingestion_payload.py \
+            --inventory unified-assessment/canonical-inventory/canonical-inventory.json \
+            --assessment unified-assessment/vulnerability-assessment/vulnerability-assessment.json \
+            --query unified-assessment/osv/osv-query-results.json \
+            --sbom unified-assessment/sbom-evidence/sbom.cdx.json \
+            --graph unified-assessment/dependency-graph/transitive-dependency-graph.json \
+            --product "$PRODUCT_NAME" \
+            --output unified-assessment/dashboard-ingestion/payload.json.gz
+      - name: Submit assessment to EOSA dashboard
+        shell: bash
+        run: |
+          set -euo pipefail
+          response="$RUNNER_TEMP/eosa-ingest-response.txt"
+          status="$(curl --silent --show-error --connect-timeout 15 --max-time 300 \
+            --output "$response" --write-out '%{http_code}' \
+            -X POST "$EOSA_INGEST_URL" \
+            -H "Authorization: Bearer $EOSA_INGEST_TOKEN" \
+            -H "Content-Type: application/json" \
+            -H "Content-Encoding: gzip" \
+            --data-binary "@unified-assessment/dashboard-ingestion/payload.json.gz")"
+          echo "Dashboard HTTP status: $status"
+          cat "$response" || true
+          test "$status" -ge 200 && test "$status" -lt 300
+      - name: Write unified assessment manifest
+        env:
+          SOURCE_COMMIT: ${{ needs.pin-source.outputs.source_commit }}
+        run: |
+          python - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          root=Path("unified-assessment")
+          files=sorted(p for p in root.rglob("*") if p.is_file() and p.name!="assessment-manifest.json")
+          manifest={"schema_version":"1.0","assessment_id":"${{ github.run_id }}",
+            "source_repository":"mountaingoat-oss/nifi","source_commit":os.environ["SOURCE_COMMIT"],
+            "workflow_run":"${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}",
+            "stages":{"1A":"syft_sbom","1B":"batched_maven_dependency_graph",
+              "2":"canonical_inventory_reconciliation","3":"single_osv_vulnerability_assessment",
+              "4":"dashboard_ingestion_and_dependency_graph_persistence"},
+            "artifacts":[{"path":str(p.relative_to(root)),"sha256":hashlib.sha256(p.read_bytes()).hexdigest(),
+                          "bytes":p.stat().st_size} for p in files]}
+          (root/"assessment-manifest.json").write_text(json.dumps(manifest,indent=2)+"\n")
+          PY
+      - name: Upload unified assessment artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: eosa-unified-nifi-assessment-${{ github.run_id }}
+          path: unified-assessment/
+          if-no-files-found: error
+          retention-days: 90
