@@ -32,4 +32,7 @@ jobs:
           python -m py_compile scripts/osv_direct_query.py scripts/vulnerability_applicability.py scripts/direct_osv_assessment.py scripts/validate_assessment_payload.py
       - name: Run direct OSV and evidence tests
         run: |
-          python -m unittest -v tests.test_osv_direct_query tests.test_vulnerability_applicability tests.test_direct_osv_assessment tests.test_validate_assessment_payload
+          python -m unittest discover -s tests -p 'test_osv_direct_query.py' -v
+          python -m unittest discover -s tests -p 'test_vulnerability_applicability.py' -v
+          python -m unittest discover -s tests -p 'test_direct_osv_assessment.py' -v
+          python -m unittest discover -s tests -p 'test_validate_assessment_payload.py' -v
