@@ -53,6 +53,9 @@ def assess_inventory(inventory: dict, query_result: dict) -> dict:
             "advisory_ids": outcome.get("advisory_ids", []),
             "advisory_fetch_failures": outcome.get("advisory_fetch_failures", []),
         })
+        status = outcome.get("query_status")
+        if status not in {"queried", "query_failed", "identity_unresolved", "not_supported"}:
+            raise ValueError(f"Unknown query status for package {package_id}: {status!r}")
         advisories = outcome.get("advisories")
         if not isinstance(advisories, list):
             raise ValueError(f"Advisories for package {package_id} are not an array.")
@@ -65,6 +68,15 @@ def assess_inventory(inventory: dict, query_result: dict) -> dict:
                 continue
             seen.add(advisory_id)
             evaluated = evaluate_applicability(package, advisory)
+            affected_records = advisory.get("affected")
+            if not isinstance(affected_records, list):
+                affected_records = []
+            database_specific = advisory.get("database_specific")
+            if not isinstance(database_specific, dict):
+                database_specific = {}
+            references = advisory.get("references")
+            if not isinstance(references, list):
+                references = []
             findings.append({
                 "vulnerability_id": _finding_id(
                     str(inventory.get("assessment_id") or ""),
@@ -84,10 +96,10 @@ def assess_inventory(inventory: dict, query_result: dict) -> dict:
                 "advisory_id": advisory_id,
                 "primary_advisory_id": advisory_id,
                 "advisory_ids": [advisory_id],
-                "severity": (advisory.get("database_specific") or {}).get("severity"),
+                "severity": database_specific.get("severity"),
                 "summary": advisory.get("summary") or advisory.get("details"),
                 "affected_versions": sorted({
-                    str(v) for affected in advisory.get("affected", [])
+                    str(v) for affected in affected_records
                     if isinstance(affected, dict)
                     for v in (affected.get("versions") or []) if v
                 }),
@@ -101,7 +113,7 @@ def assess_inventory(inventory: dict, query_result: dict) -> dict:
                     if isinstance(version_range, dict)
                 ],
                 "references": sorted({
-                    str(ref.get("url")) for ref in advisory.get("references", [])
+                    str(ref.get("url")) for ref in references
                     if isinstance(ref, dict) and ref.get("url")
                 }),
                 "query_status": outcome.get("query_status"),
