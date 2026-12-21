@@ -33,7 +33,23 @@ The dashboard creates its schema at application startup in `dashboard/app.py` us
 
 The current model is therefore a hybrid: assessment inventory and evidence are stored as JSON documents; findings have indexed columns plus JSONB; graph snapshots are stored separately.
 
-The chunked inventory persistence work in PR #96 adds staging tables and record-level inventory rows on its branch. Those changes are not part of the current `main` schema and are not assumed by this document.
+## Mapping the planned data entities to current persistence
+
+| Planned entity | Current storage on `main` | Gap to the target model |
+|---|---|---|
+| `assessment_runs` | Assessment ID, commit and product are repeated across assessment, evidence and graph tables; history is partly in `register_metadata` | No authoritative assessment-run parent record or lifecycle status |
+| `source_evidence` | `assessment_evidence.evidence_document` | Evidence sources are nested in one document rather than independently addressable records |
+| `canonical_packages` | `assessment_inventory.inventory_document` | Package records are embedded in JSON, not independently constrained/indexed |
+| `package_observations` | Inventory document's `package_observations` array | Observation provenance is not independently queryable |
+| `modules` and `dependency_edges` | `graph_snapshots.graph_document` and `graph_module_snapshots` | Graph is persisted separately from inventory; typed relational references are not enforced |
+| `package_module_associations` | Inventory document's association array and Maven graph document | Association records are not independently queryable in the current main schema |
+| `osv_advisories` | Advisory details are embedded in vulnerability observations/findings | No reusable advisory entity or advisory revision history |
+| `package_vulnerability_observations` | Inventory observation array and finding documents | Scanner observations are not a first-class queryable table |
+| `package_vulnerability_assessments` | Vulnerability document and `finding_records.document` JSONB | Version assessment and code-reachability dimensions are not independently modeled as relational fields |
+| `assessment_artifacts` | GitHub Actions artifacts plus references in evidence metadata | No dedicated artifact manifest table |
+| `ingestion_records` | Payload fingerprint in assessment history and graph upload state | No unified ingestion ledger covering inventory, graph and publication |
+
+The chunked inventory persistence work in PR #96 adds `assessment_inventory_uploads`, `assessment_inventory_upload_chunks` and `assessment_inventory_records` on its branch. The last table stores typed record rows with a generic JSON document and selected indexed fields; it is a useful bounded-ingestion step, but it is not yet the full normalized relational model above. Those changes are not part of the current `main` schema and are not assumed by this document.
 
 ## Existing implementation files
 
