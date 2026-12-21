@@ -227,6 +227,7 @@ def build_graph(root_pom: Path, output_dir: Path, mvn: str = "mvn",
         "module_results": [
             {
                 "module": item["module"],
+                "module_selector": Path(item["pom"]).parent.resolve().relative_to(root_pom.parent).as_posix() or ".",
                 "pom": item["pom"],
                 "dot_file": item["dot_file"],
                 "node_count": len(item["nodes"]),
