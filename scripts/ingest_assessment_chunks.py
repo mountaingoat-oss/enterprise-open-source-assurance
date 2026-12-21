@@ -3,6 +3,8 @@
 import argparse
 import json
 import os
+import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -13,6 +15,9 @@ FINALIZE_PATH = "/api/assessments/ingest/github/finalize"
 # Dashboard endpoint accepts 8 MiB. Stay below that to leave room for proxy/
 # framework overhead and avoid relying on the server's hard request ceiling.
 MAX_CHUNK_BYTES = 6 * 1024 * 1024
+MAX_PRODUCT_LENGTH = 200
+MAX_CHUNK_INDEX = 1999
+MAX_TOTAL_CHUNKS = 2000
 RECORD_KEYS = (
     "canonical_packages",
     "package_observations",
@@ -40,25 +45,30 @@ def post_json(url, token, payload):
         headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
         method="POST",
     )
+    started = time.monotonic()
     try:
         with urllib.request.urlopen(request, timeout=300) as response:
-            return json.loads(response.read().decode("utf-8"))
+            result = json.loads(response.read().decode("utf-8"))
+            return result, len(body), time.monotonic() - started
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")
         raise RuntimeError(f"Dashboard returned HTTP {exc.code}: {detail}") from exc
+    except (urllib.error.URLError, TimeoutError) as exc:
+        raise RuntimeError(f"Dashboard request failed after {time.monotonic() - started:.1f}s: {exc}") from exc
 
 
 def strip_records(document, array_keys):
     return {key: value for key, value in document.items() if key not in array_keys}
 
 
-def build_chunks(inventory, assessment, max_bytes=MAX_CHUNK_BYTES):
-    """Pack records by actual JSON envelope size, never by package count.
+def build_chunks(inventory, assessment, max_bytes=MAX_CHUNK_BYTES, progress=None):
+    """Pack records by serialized byte size using incremental size accounting.
 
-    Related record arrays are deliberately allowed to land in different chunks.
-    The finalizer joins all chunks before validating package/outcome coverage and
-    foreign-key references. This also handles a single package with thousands
-    of advisories without forcing all of its findings into one request.
+    Each record is JSON-encoded once. Adding a record updates the current
+    envelope size by its encoded byte length plus an optional array comma.
+    This avoids repeatedly serializing an ever-growing chunk for every record.
+    Related arrays may land in different chunks; the finalizer joins all chunks
+    before validating package/outcome coverage and foreign-key references.
     """
     packages = inventory.get("canonical_packages", [])
     outcomes = assessment.get("package_query_outcomes", [])
@@ -74,52 +84,59 @@ def build_chunks(inventory, assessment, max_bytes=MAX_CHUNK_BYTES):
         "inventory_metadata": strip_records(inventory, inventory_arrays),
         "assessment_metadata": strip_records(assessment, assessment_arrays),
     }
-    empty_records = {key: [] for key in RECORD_KEYS}
-    chunks = []
 
-    def new_chunk():
+    def empty_records():
         return {key: [] for key in RECORD_KEYS}
 
-    current = new_chunk()
-
-    def envelope(records, index):
-        # Use the largest allowed index/total representation while packing so
-        # the final serialized body cannot grow past the tested byte budget.
+    def envelope(records):
         return {
             "assessment_id": str(inventory.get("assessment_id", "")),
             "source_commit": inventory.get("source_commit", ""),
-            "product": "X" * 200,
-            "chunk_index": 1999,
-            "total_chunks": 2000,
+            "product": "X" * MAX_PRODUCT_LENGTH,
+            "chunk_index": MAX_CHUNK_INDEX,
+            "total_chunks": MAX_TOTAL_CHUNKS,
             "metadata": metadata,
             "records": records,
         }
 
+    # The envelope with empty arrays is the fixed per-chunk byte cost.
+    base_size = len(encode(envelope(empty_records())))
+    if base_size > max_bytes:
+        raise ValueError(
+            f"Chunk metadata alone requires {base_size} bytes, exceeding the {max_bytes}-byte budget"
+        )
+
+    chunks = []
+    current = empty_records()
+    current_size = base_size
+    record_count = 0
+
     def flush():
-        nonlocal current
+        nonlocal current, current_size
         if any(current[key] for key in RECORD_KEYS):
             chunks.append(current)
-            current = new_chunk()
+            current = empty_records()
+            current_size = base_size
 
     def append_record(key, record):
-        current[key].append(record)
-        size = len(encode(envelope(current, len(chunks))))
-        if size <= max_bytes:
-            return
-        current[key].pop()
-        if any(current[name] for name in RECORD_KEYS):
+        nonlocal current_size, record_count
+        encoded_record = encode(record)
+        comma_bytes = 1 if current[key] else 0
+        added_size = len(encoded_record) + comma_bytes
+        if current_size + added_size > max_bytes:
             flush()
+            added_size = len(encoded_record)
+            if current_size + added_size > max_bytes:
+                raise ValueError(
+                    f"A single {key} record requires {base_size + len(encoded_record)} bytes, "
+                    f"exceeding the {max_bytes}-byte chunk budget; record cannot be safely split"
+                )
         current[key].append(record)
-        size = len(encode(envelope(current, len(chunks))))
-        if size > max_bytes:
-            current[key].pop()
-            raise ValueError(
-                f"A single {key} record requires {size} bytes, exceeding the "
-                f"{max_bytes}-byte chunk budget; record cannot be safely split"
-            )
+        current_size += added_size
+        record_count += 1
+        if progress and record_count % 1000 == 0:
+            progress(f"Packed {record_count} records into {len(chunks) + 1} chunks so far")
 
-    # Place canonical identities first, then all other evidence arrays. Their
-    # array order is preserved within each collection across ordered chunks.
     sources = (
         ("canonical_packages", packages),
         ("package_observations", inventory.get("package_observations", [])),
@@ -129,21 +146,23 @@ def build_chunks(inventory, assessment, max_bytes=MAX_CHUNK_BYTES):
         ("unmatched_observations", assessment.get("unmatched_observations", [])),
     )
     for key, records in sources:
+        if progress:
+            progress(f"Packing {len(records)} {key} records")
         for record in records:
             append_record(key, record)
     flush()
 
     if not chunks:
-        chunks.append(empty_records)
-    if len(chunks) > 2000:
-        raise ValueError(f"Assessment requires {len(chunks)} chunks; dashboard maximum is 2000")
+        chunks.append(empty_records())
+    if len(chunks) > MAX_TOTAL_CHUNKS:
+        raise ValueError(f"Assessment requires {len(chunks)} chunks; dashboard maximum is {MAX_TOTAL_CHUNKS}")
 
-    # Confirm exact final envelope sizes using actual indexes and total count.
+    # Exact final serialization is performed once per completed chunk.
     for index, records in enumerate(chunks):
         actual = {
             "assessment_id": str(inventory.get("assessment_id", "")),
             "source_commit": inventory.get("source_commit", ""),
-            "product": "X" * 200,
+            "product": "X" * MAX_PRODUCT_LENGTH,
             "chunk_index": index,
             "total_chunks": len(chunks),
             "metadata": metadata,
@@ -153,6 +172,10 @@ def build_chunks(inventory, assessment, max_bytes=MAX_CHUNK_BYTES):
         if size > max_bytes:
             raise ValueError(f"Packed chunk {index} is {size} bytes; budget is {max_bytes}")
     return metadata, chunks
+
+
+def log(message):
+    print(message, flush=True)
 
 
 def main():
@@ -167,17 +190,30 @@ def main():
         raise ValueError("EOSA_INGEST_URL and EOSA_INGEST_TOKEN are required")
     if not args.ingest_url.endswith(ASSESSMENT_SUFFIX):
         raise ValueError(f"EOSA_INGEST_URL must end with {ASSESSMENT_SUFFIX}")
+    if len(args.product) > MAX_PRODUCT_LENGTH:
+        raise ValueError(f"Product name exceeds the {MAX_PRODUCT_LENGTH}-character API limit")
 
+    log("Loading canonical inventory and vulnerability assessment")
     inventory, assessment = load(args.inventory), load(args.assessment)
     if inventory.get("assessment_id") != assessment.get("assessment_id"):
         raise ValueError("Assessment and inventory IDs do not match")
     if inventory.get("source_commit") != assessment.get("source_commit"):
         raise ValueError("Assessment and inventory source commits do not match")
-    metadata, chunks = build_chunks(inventory, assessment)
+
+    log(
+        "Preparing upload: "
+        f"{len(inventory.get('canonical_packages', []))} packages, "
+        f"{len(assessment.get('findings', []))} findings, "
+        f"{len(assessment.get('package_query_outcomes', []))} query outcomes"
+    )
+    metadata, chunks = build_chunks(
+        inventory, assessment, progress=lambda message: log(message)
+    )
     assessment_id = str(inventory["assessment_id"])
     source_commit = inventory["source_commit"]
     base_url = args.ingest_url[:-len(ASSESSMENT_SUFFIX)]
     total = len(chunks)
+    log(f"Chunk construction complete: {total} chunks; beginning dashboard upload")
 
     for index, records in enumerate(chunks):
         payload = {
@@ -186,19 +222,31 @@ def main():
             "metadata": metadata, "records": records,
         }
         body_bytes = len(encode(payload))
-        result = post_json(base_url + CHUNK_PATH, args.token, payload)
-        print(json.dumps({
-            "chunk": index + 1, "total_chunks": total, "request_bytes": body_bytes,
+        log(f"Uploading chunk {index + 1}/{total} ({body_bytes} bytes)")
+        result, sent_bytes, elapsed = post_json(
+            base_url + CHUNK_PATH, args.token, payload
+        )
+        log(json.dumps({
+            "chunk": index + 1, "total_chunks": total, "request_bytes": sent_bytes,
+            "elapsed_seconds": round(elapsed, 2),
             "packages": len(records["canonical_packages"]),
             "findings": len(records["findings"]), "response": result,
         }, sort_keys=True))
 
-    result = post_json(base_url + FINALIZE_PATH, args.token, {
-        "assessment_id": assessment_id, "expected_chunks": total,
-        "expected_packages": len(packages := inventory.get("canonical_packages", [])),
+    finalize_payload = {
+        "assessment_id": assessment_id,
+        "expected_chunks": total,
+        "expected_packages": len(inventory.get("canonical_packages", [])),
         "expected_outcomes": len(assessment.get("package_query_outcomes", [])),
-    })
-    print(json.dumps({"assessment_persistence": result}, indent=2, sort_keys=True))
+    }
+    log(f"All {total} chunks accepted; requesting dashboard finalization")
+    result, _, elapsed = post_json(
+        base_url + FINALIZE_PATH, args.token, finalize_payload
+    )
+    log(json.dumps({
+        "assessment_persistence": result,
+        "finalize_elapsed_seconds": round(elapsed, 2),
+    }, indent=2, sort_keys=True))
 
 
 if __name__ == "__main__":
