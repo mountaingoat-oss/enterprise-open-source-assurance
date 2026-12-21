@@ -36,8 +36,8 @@ POM_NS = {"m": "http://maven.apache.org/POM/4.0.0"}
 MAVEN_MAX_ATTEMPTS = 4
 MAVEN_RETRY_DELAYS_SECONDS = (10, 20, 40)
 TRANSIENT_MAVEN_FAILURE_RE = re.compile(
-    r"(?:status code:\\s*(?:429|5\\d\\d)|"
-    r"HTTP response code:\\s*(?:429|5\\d\\d)|"
+    r"(?:status code:\s*(?:429|5\d\d)|"
+    r"HTTP response code:\s*(?:429|5\d\d)|"
     r"too many requests|service unavailable|bad gateway|gateway timeout|"
     r"connection reset|connection refused|connection timed out|read timed out|"
     r"connect timed out|unknownhostexception|temporarily unavailable)",
