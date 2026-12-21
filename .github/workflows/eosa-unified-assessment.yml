@@ -259,28 +259,13 @@ jobs:
             https://*/api/assessments/ingest/github) ;;
             *) echo "::error::EOSA_INGEST_URL must be the HTTPS GitHub ingestion endpoint"; exit 1 ;;
           esac
-      - name: Build and validate compressed dashboard payload
-        run: |
-          python scripts/build_unified_ingestion_payload.py \
-            --inventory unified-assessment/canonical-inventory/canonical-inventory.json \
-            --assessment unified-assessment/vulnerability-assessment/vulnerability-assessment.json \
-            --product "$PRODUCT_NAME" \
-            --output unified-assessment/dashboard-ingestion/payload.json.gz
-      - name: Submit assessment to EOSA dashboard
-        shell: bash
+      - name: Upload canonical inventory and vulnerability assessment in bounded chunks
         run: |
           set -euo pipefail
-          response="$RUNNER_TEMP/eosa-ingest-response.txt"
-          status="$(curl --silent --show-error --connect-timeout 15 --max-time 300 \
-            --output "$response" --write-out '%{http_code}' \
-            -X POST "$EOSA_INGEST_URL" \
-            -H "Authorization: Bearer $EOSA_INGEST_TOKEN" \
-            -H "Content-Type: application/json" \
-            -H "Content-Encoding: gzip" \
-            --data-binary "@unified-assessment/dashboard-ingestion/payload.json.gz")"
-          echo "Dashboard HTTP status: $status"
-          cat "$response" || true
-          test "$status" -ge 200 && test "$status" -lt 300
+          python scripts/ingest_assessment_chunks.py \
+            --inventory unified-assessment/canonical-inventory/canonical-inventory.json \
+            --assessment unified-assessment/vulnerability-assessment/vulnerability-assessment.json \
+            --product "$PRODUCT_NAME"
 
       - name: Persist complete dependency graph in bounded chunks
         run: |
