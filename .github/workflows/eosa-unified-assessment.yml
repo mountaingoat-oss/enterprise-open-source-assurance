@@ -324,7 +324,8 @@ jobs:
           result = json.loads(Path("vulnerability-assessment/vulnerability-assessment.json").read_text())
           print(json.dumps(result["summary"], indent=2, sort_keys=True))
           print()
-          print("Version applicability: evaluated using the Maven adapter where advisory range data is supported; unsupported or ambiguous cases remain undetermined.")\n          print("Code reachability and exploitability: not assessed.")
+          print("Version applicability: evaluated using the Maven adapter where advisory range data is supported; unsupported or ambiguous cases remain undetermined.")
+          print("Code reachability and exploitability: not assessed.")
           PY
           cp -a vulnerability-assessment unified-assessment/vulnerability-assessment
           {
