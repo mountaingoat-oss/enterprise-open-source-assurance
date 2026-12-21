@@ -108,7 +108,7 @@ def assess_inventory(inventory: dict, query_result: dict) -> dict:
                      "type": version_range.get("type"),
                      "events": version_range.get("events", []),
                      "database_specific": version_range.get("database_specific", {})}
-                    for item in advisory.get("affected", []) if isinstance(item, dict)
+                    for item in affected_records if isinstance(item, dict)
                     for version_range in (item.get("ranges") or [])
                     if isinstance(version_range, dict)
                 ],
