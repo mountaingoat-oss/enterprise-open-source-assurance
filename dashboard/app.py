@@ -447,7 +447,8 @@ def attach_module_impact(state, impact_document, assessment_id, source_commit):
         if not isinstance(items, list):
             raise ValueError(f"impact_document.{bucket} must be an array")
         for item in items:
-            if not isinstance(item, dict):                raise ValueError(f"impact_document.{bucket} entries must be objects")
+            if not isinstance(item, dict):
+                raise ValueError(f"impact_document.{bucket} entries must be objects")
             identity = {
                 "ecosystem": item.get("ecosystem"),
                 "package_name": item.get("package_name"),
@@ -903,7 +904,8 @@ def assessment_inventory(assessment_id: str, q: str = "", offset: int = 0, limit
     def group_by_package(collection):
         grouped = {}
         for item in collection:
-            package_id = item.get("package_id")            if package_id in page_ids:
+            package_id = item.get("package_id")
+            if package_id in page_ids:
                 grouped.setdefault(package_id, []).append(item)
         return grouped
     observation_map = group_by_package(observations)
@@ -1352,7 +1354,8 @@ def ensure_graph_module_index(conn, assessment_id: str):
         INSERT INTO graph_module_snapshots
             (assessment_id, module_selector, module_order, module, node_count, edge_count)
         SELECT g.assessment_id, COALESCE(elem->>'module_selector', elem->>'module'),
-               modules.ordinal, elem,               jsonb_array_length(COALESCE(elem->'nodes', '[]'::jsonb)),
+               modules.ordinal, elem,
+               jsonb_array_length(COALESCE(elem->'nodes', '[]'::jsonb)),
                jsonb_array_length(COALESCE(elem->'edges', '[]'::jsonb))
         FROM graph_snapshots g
         CROSS JOIN LATERAL jsonb_array_elements(
