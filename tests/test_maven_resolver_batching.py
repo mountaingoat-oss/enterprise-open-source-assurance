@@ -1,6 +1,13 @@
+import tempfile
 import unittest
+import xml.etree.ElementTree as ET
+from pathlib import Path
 
-from scripts.maven_transitive_resolver import parse_dot_normalized, selected_dependency_edges
+from scripts.maven_transitive_resolver import (
+    parse_dot_normalized,
+    selected_dependency_edges,
+    without_maven_telemetry_extensions,
+)
 from scripts.maven_resolver_batch_manifest import partition
 from scripts.merge_maven_transitive_graphs import merge_graphs
 
@@ -177,6 +184,67 @@ class ResolverBatchingTests(unittest.TestCase):
         self.assertEqual("incomplete", merged["collection_status"])
         self.assertEqual(1, merged["modules_failed"])
         self.assertTrue(merged["integrity_errors"])
+
+
+    def test_gradle_telemetry_core_extensions_are_temporarily_removed_and_restored(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            extensions_dir = root / ".mvn"
+            extensions_dir.mkdir()
+            extensions_file = extensions_dir / "extensions.xml"
+            original = b"""<?xml version="1.0" encoding="UTF-8"?>
+<extensions xmlns="http://maven.apache.org/EXTENSIONS/1.0.0">
+  <extension><groupId>com.gradle</groupId><artifactId>develocity-maven-extension</artifactId><version>2.6.0</version></extension>
+  <extension><groupId>com.gradle</groupId><artifactId>common-custom-user-data-maven-extension</artifactId><version>2.4.0</version></extension>
+  <extension><groupId>org.example</groupId><artifactId>required-extension</artifactId><version>1.0</version></extension>
+</extensions>
+"""
+            extensions_file.write_bytes(original)
+            with without_maven_telemetry_extensions(root / "pom.xml") as removed:
+                self.assertEqual(2, removed)
+                active = ET.parse(extensions_file).getroot()
+                artifacts = [
+                    next(child.text for child in list(extension)
+                         if child.tag.rsplit("}", 1)[-1] == "artifactId")
+                    for extension in list(active)
+                ]
+                self.assertEqual(["required-extension"], artifacts)
+                self.assertTrue(extensions_file.read_bytes() != original)
+            self.assertEqual(original, extensions_file.read_bytes())
+
+    def test_gradle_telemetry_extensions_are_restored_when_resolution_raises(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            extensions_dir = root / ".mvn"
+            extensions_dir.mkdir()
+            extensions_file = extensions_dir / "extensions.xml"
+            original = b"""<extensions xmlns="http://maven.apache.org/EXTENSIONS/1.0.0">
+  <extension><groupId>com.gradle</groupId><artifactId>develocity-maven-extension</artifactId><version>2.6.0</version></extension>
+</extensions>
+"""
+            extensions_file.write_bytes(original)
+            with self.assertRaisesRegex(RuntimeError, "simulated Maven failure"):
+                with without_maven_telemetry_extensions(root / "pom.xml") as removed:
+                    self.assertEqual(1, removed)
+                    raise RuntimeError("simulated Maven failure")
+            self.assertEqual(original, extensions_file.read_bytes())
+
+    def test_unrelated_maven_core_extensions_are_left_unchanged(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            extensions_dir = root / ".mvn"
+            extensions_dir.mkdir()
+            extensions_file = extensions_dir / "extensions.xml"
+            original = b"""<extensions>
+  <extension><groupId>org.example</groupId><artifactId>custom-extension</artifactId><version>1</version></extension>
+</extensions>
+"""
+            extensions_file.write_bytes(original)
+            with without_maven_telemetry_extensions(root / "pom.xml") as removed:
+                self.assertEqual(0, removed)
+                self.assertEqual(original, extensions_file.read_bytes())
+            self.assertEqual(original, extensions_file.read_bytes())
+
 
 
 if __name__ == "__main__":
