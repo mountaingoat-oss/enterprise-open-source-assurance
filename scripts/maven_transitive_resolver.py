@@ -310,8 +310,8 @@ def without_maven_telemetry_extensions(root_pom: Path):
     namespace = root.tag[1:].split("}", 1)[0] if root.tag.startswith("{") else ""
     if namespace:
         ET.register_namespace("", namespace)
-    ET.ElementTree(root).write(extensions_file, encoding="utf-8", xml_declaration=True)
     try:
+        ET.ElementTree(root).write(extensions_file, encoding="utf-8", xml_declaration=True)
         yield removed
     finally:
         extensions_file.write_bytes(original)
@@ -422,8 +422,7 @@ def collect(root_pom: Path, output_dir: Path, mvn: str = "mvn",
     results, failures = [], []
     # Plugin dependencies are unrelated to the application dependency graph.
     # Sanitize the reactor once for the whole collection, not once per module.
-    with without_maven_telemetry_extensions(root_pom) as telemetry_extensions, \\
-            without_maven_plugin_dependencies(poms) as stripped:
+    with without_maven_telemetry_extensions(root_pom) as telemetry_extensions, without_maven_plugin_dependencies(poms) as stripped:
         if telemetry_extensions:
             print(f"[RESOLVER] Temporarily disabled {telemetry_extensions} "
                   "Gradle Maven core telemetry extension(s); these are not "
