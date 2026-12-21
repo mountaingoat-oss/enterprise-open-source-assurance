@@ -23,6 +23,11 @@ on:
         required: true
         default: "20"
         type: string
+      validation_only:
+        description: "Generate evidence without writing to the EOSA dashboard or graph store"
+        required: true
+        default: true
+        type: boolean
 
 permissions:
   contents: read
@@ -367,6 +372,7 @@ jobs:
           if-no-files-found: error
           retention-days: 90
       - name: Validate mandatory EOSA dashboard configuration
+        if: ${{ inputs.validation_only != true }}
         shell: bash
         run: |
           set -euo pipefail
@@ -379,6 +385,7 @@ jobs:
             *) echo "::error::EOSA_INGEST_URL must be the HTTPS GitHub ingestion endpoint."; exit 1 ;;
           esac
       - name: Submit canonical inventory and OSV assessment to EOSA dashboard
+        if: ${{ inputs.validation_only != true }}
         shell: bash
         run: |
           set -euo pipefail
@@ -428,6 +435,7 @@ jobs:
             -H "Content-Encoding: gzip" \
             --data-binary "@$RUNNER_TEMP/eosa-ingest-payload.json.gz"
       - name: Persist complete dependency graph in EOSA
+        if: ${{ inputs.validation_only != true }}
         shell: bash
         env:
           GRAPH_FILE: ${{ github.workspace }}/graph-evidence/transitive-dependency-graph.json
