@@ -16,7 +16,7 @@ class DirectOsvQueryTests(unittest.TestCase):
         }
 
     @patch("scripts.osv_direct_query._request_json")
-    def test_every_package_gets_an_explicit_outcome(self, request):
+    def test_every_package_gets_an_explicit_outcome_and_versioned_purl_is_not_duplicated(self, request):
         request.side_effect = [
             {"results": [{"vulns": [{"id": "GHSA-1"}]}]},
             {"id": "GHSA-1", "affected": []},
@@ -26,6 +26,50 @@ class DirectOsvQueryTests(unittest.TestCase):
         self.assertEqual(result["package_results"][0]["query_status"], "queried")
         self.assertEqual(result["package_results"][1]["query_status"], "identity_unresolved")
         self.assertEqual(result["package_results"][0]["advisories"][0]["id"], "GHSA-1")
+        batch_payload = request.call_args_list[0].args[1]
+        self.assertEqual(batch_payload["queries"], [
+            {"package": {"purl": "pkg:maven/org.example/demo@1.2.0"}}
+        ])
+        self.assertNotIn("version", batch_payload["queries"][0])
+
+    @patch("scripts.osv_direct_query._request_json")
+    def test_unversioned_purl_uses_top_level_version(self, request):
+        request.return_value = {"results": [{"vulns": []}]}
+        result = query_inventory({
+            "canonical_packages": [
+                {"package_id": "p1", "purl": "pkg:maven/org.example/demo", "version": "1.2.0"}
+            ]
+        })
+        self.assertEqual(result["package_results"][0]["query_status"], "queried")
+        self.assertEqual(request.call_args.args[1]["queries"], [{
+            "package": {"purl": "pkg:maven/org.example/demo"},
+            "version": "1.2.0",
+        }])
+
+    @patch("scripts.osv_direct_query._request_json")
+    def test_querybatch_pagination_retries_only_queries_with_next_page_token(self, request):
+        request.side_effect = [
+            {"results": [
+                {"vulns": [{"id": "GHSA-1"}], "next_page_token": "page-one"},
+                {"vulns": []},
+            ]},
+            {"results": [{"vulns": [{"id": "GHSA-2"}]}]},
+            {"id": "GHSA-1", "affected": []},
+            {"id": "GHSA-2", "affected": []},
+        ]
+        result = query_inventory({
+            "canonical_packages": [
+                {"package_id": "p1", "purl": "pkg:maven/a/one@1", "version": "1"},
+                {"package_id": "p2", "purl": "pkg:maven/a/two@2", "version": "2"},
+            ]
+        })
+        followup = request.call_args_list[1].args[1]["queries"]
+        self.assertEqual(followup, [{
+            "package": {"purl": "pkg:maven/a/one@1"},
+            "page_token": "page-one",
+        }])
+        self.assertEqual(result["package_results"][0]["advisory_ids"], ["GHSA-1", "GHSA-2"])
+        self.assertEqual(result["package_results"][1]["query_status"], "queried")
 
     @patch("scripts.osv_direct_query._request_json")
     def test_querybatch_failure_is_recorded_for_each_package_in_batch(self, request):
