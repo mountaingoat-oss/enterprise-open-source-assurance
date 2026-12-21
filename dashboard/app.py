@@ -689,7 +689,13 @@ async def ingest_assessment_chunk(request: Request):
 
 @app.post("/api/assessments/ingest/github/finalize")
 async def finalize_assessment_upload(request: Request):
-    """Validate staged records and atomically publish inventory and vulnerability assessment."""
+    """Validate staged records and atomically publish inventory and vulnerability assessment.
+
+    Decode one staged chunk at a time. Keep the large inventory collections as
+    compact JSON fragments rather than retaining every record as a Python dict.
+    The transaction keeps staged chunks available if validation or publication
+    fails; successful publication and staging cleanup commit together.
+    """
     _verify_graph_ingest_token(request)
     envelope = await _read_bounded_json(request, 1024 * 1024)
     assessment_id = str(envelope.get("assessment_id") or "").strip()
@@ -701,44 +707,140 @@ async def finalize_assessment_upload(request: Request):
     if not isinstance(expected_packages, int) or not isinstance(expected_outcomes, int) or expected_packages != expected_outcomes:
         raise HTTPException(400, "expected package and outcome counts must match")
 
+    array_fields = {
+        "canonical_packages": [],
+        "package_observations": [],
+        "package_module_associations": [],
+        "findings": [],
+        "package_query_outcomes": [],
+        "unmatched_observations": [],
+    }
+    package_ids, outcome_ids = set(), set()
+    referenced_package_ids = set()
+    counts = {key: 0 for key in array_fields}
+    source_commit = product = metadata_json = None
+
     with database() as conn:
-        rows = conn.execute(text("""SELECT chunk_index,total_chunks,source_commit,product,metadata,records
-            FROM assessment_upload_chunks WHERE assessment_id=:id ORDER BY chunk_index"""),
-            {"id": assessment_id}).fetchall()
-        if len(rows) != expected_chunks:
-            raise HTTPException(409, f"Assessment upload incomplete: received {len(rows)} of {expected_chunks} chunks")
-        source_commit, product = rows[0][2], rows[0][3]
-        metadata_json = rows[0][4]
-        packages, observations, associations, findings, outcomes, unmatched = [], [], [], [], [], []
-        for expected_index, row in enumerate(rows):
-            if row[0] != expected_index or row[1] != expected_chunks or row[2] != source_commit or row[3] != product or row[4] != metadata_json:
+        published = conn.execute(text("""SELECT source_commit,product FROM assessment_inventory
+            WHERE assessment_id=:id"""), {"id": assessment_id}).first()
+        if published:
+            return {"assessment_id": assessment_id, "status": "already_ingested",
+                    "duplicate": True, "source_commit": published[0], "product": published[1]}
+        # Stream rows from the database instead of fetchall(), which retained all
+        # 22+ JSON payload strings while the decoded Python collections grew.
+        rows = conn.execution_options(stream_results=True, yield_per=1).execute(
+            text("""SELECT chunk_index,total_chunks,source_commit,product,metadata,records
+                FROM assessment_upload_chunks WHERE assessment_id=:id ORDER BY chunk_index"""),
+            {"id": assessment_id},
+        )
+        received = 0
+        for row in rows:
+            if received == 0:
+                source_commit, product, metadata_json = row[2], row[3], row[4]
+            if (row[0] != received or row[1] != expected_chunks or row[2] != source_commit
+                    or row[3] != product or row[4] != metadata_json):
                 raise HTTPException(409, "Assessment chunks have inconsistent indexes or metadata")
-            part = json.loads(row[5])
-            packages.extend(part.get("canonical_packages", []))
-            observations.extend(part.get("package_observations", []))
-            associations.extend(part.get("package_module_associations", []))
-            findings.extend(part.get("findings", []))
-            outcomes.extend(part.get("package_query_outcomes", []))
-            unmatched.extend(part.get("unmatched_observations", []))
-        package_ids = [item.get("package_id") for item in packages]
-        outcome_ids = [item.get("package_id") for item in outcomes]
-        if len(package_ids) != expected_packages or len(outcome_ids) != expected_outcomes:
+            try:
+                part = json.loads(row[5])
+            except (TypeError, json.JSONDecodeError) as exc:
+                raise HTTPException(422, f"Assessment chunk {row[0]} contains invalid records JSON") from exc
+            if not isinstance(part, dict):
+                raise HTTPException(422, f"Assessment chunk {row[0]} records must be an object")
+            for key, fragments in array_fields.items():
+                items = part.get(key, [])
+                if not isinstance(items, list):
+                    raise HTTPException(422, f"Staged records.{key} must be an array")
+                for item in items:
+                    if not isinstance(item, dict):
+                        raise HTTPException(422, f"Staged records.{key} entries must be objects")
+                    fragments.append(json.dumps(item, separators=(",", ":"), ensure_ascii=False))
+                    counts[key] += 1
+                    package_id = item.get("package_id")
+                    if key in {"canonical_packages", "package_query_outcomes",
+                               "package_observations", "package_module_associations", "findings"}:
+                        if not isinstance(package_id, str) or not package_id:
+                            raise HTTPException(422, f"Staged records.{key} entries require a string package_id")
+                    if key == "canonical_packages":
+                        if package_id in package_ids:
+                            raise HTTPException(422, "Canonical package IDs must be present and unique")
+                        package_ids.add(package_id)
+                    elif key == "package_query_outcomes":
+                        if not package_id or package_id in outcome_ids:
+                            raise HTTPException(422, "OSV outcome package IDs must be present and unique")
+                        outcome_ids.add(package_id)
+                    elif key in {"package_observations", "package_module_associations", "findings"}:
+                        referenced_package_ids.add(package_id)
+            received += 1
+
+        if received != expected_chunks:
+            raise HTTPException(409, f"Assessment upload incomplete: received {received} of {expected_chunks} chunks")
+        if source_commit is None or metadata_json is None:
+            raise HTTPException(409, "Assessment upload contains no staged chunks")
+        if counts["canonical_packages"] != expected_packages or counts["package_query_outcomes"] != expected_outcomes:
             raise HTTPException(409, "Staged package/outcome counts do not match expected totals")
-        if len(set(package_ids)) != len(package_ids) or len(set(outcome_ids)) != len(outcome_ids) or set(package_ids) != set(outcome_ids):
+        if package_ids != outcome_ids:
             raise HTTPException(422, "Canonical packages and OSV outcomes must have identical unique package IDs")
-        if any(item.get("package_id") not in set(package_ids) for item in observations + associations + findings):
+        if not referenced_package_ids.issubset(package_ids):
             raise HTTPException(422, "An observation, association or finding references an unknown package")
-        metadata = json.loads(metadata_json)
-        inv_meta = metadata["inventory_metadata"]
-        assess_meta = metadata["assessment_metadata"]
-        inventory = {**inv_meta, "assessment_id": assessment_id, "source_commit": source_commit,
-                     "canonical_packages": packages, "package_observations": observations,
-                     "package_module_associations": associations}
-        assessment = {**assess_meta, "assessment_id": assessment_id, "source_commit": source_commit,
-                      "findings": findings, "package_query_outcomes": outcomes,
-                      "unmatched_observations": unmatched}
-        findings_document = {"normalisation_method": "canonical-inventory-direct-osv-version-assessment",
-                             "summary": assessment.get("summary", {}), "findings": findings}
+
+        try:
+            metadata = json.loads(metadata_json)
+            inv_meta = metadata["inventory_metadata"]
+            assess_meta = metadata["assessment_metadata"]
+            if not isinstance(inv_meta, dict) or not isinstance(assess_meta, dict):
+                raise ValueError("inventory_metadata and assessment_metadata must be objects")
+        except (TypeError, KeyError, json.JSONDecodeError, ValueError) as exc:
+            raise HTTPException(422, "Assessment chunk metadata is invalid") from exc
+
+        # Parse only the findings collection needed by the existing finding
+        # lifecycle engine. The other five collections remain compact JSON.
+        findings = json.loads("[" + ",".join(array_fields["findings"]) + "]")
+        assessment = {
+            **assess_meta,
+            "assessment_id": assessment_id,
+            "source_commit": source_commit,
+            "findings": findings,
+            "package_query_outcomes": None,
+            "unmatched_observations": None,
+        }
+        inventory = {
+            **inv_meta,
+            "assessment_id": assessment_id,
+            "source_commit": source_commit,
+            "canonical_packages": None,
+            "package_observations": None,
+            "package_module_associations": None,
+        }
+
+        def encode_document(base: dict, raw_arrays: dict[str, list[str]]) -> str:
+            # Compose JSON with already-encoded array members. This avoids
+            # materializing a second object graph for the complete documents.
+            fields = [
+                json.dumps(key, ensure_ascii=False) + ":" +
+                json.dumps(value, separators=(",", ":"), ensure_ascii=False)
+                for key, value in base.items()
+                if key not in raw_arrays
+            ]
+            for key, fragments in raw_arrays.items():
+                fields.append(json.dumps(key) + ":[" + ",".join(fragments) + "]")
+            return "{" + ",".join(fields) + "}"
+
+        inventory_json = encode_document(inventory, {
+            "canonical_packages": array_fields["canonical_packages"],
+            "package_observations": array_fields["package_observations"],
+            "package_module_associations": array_fields["package_module_associations"],
+        })
+        assessment_json = encode_document(assessment, {
+            "findings": array_fields["findings"],
+            "package_query_outcomes": array_fields["package_query_outcomes"],
+            "unmatched_observations": array_fields["unmatched_observations"],
+        })
+        findings_document = {
+            "normalisation_method": "canonical-inventory-direct-osv-version-assessment",
+            "summary": assess_meta.get("summary", {}),
+            "findings": findings,
+        }
+
         state = read_state(conn, lock=True)
         if any(item.get("assessment_id") == assessment_id for item in state["assessment_history"]):
             raise HTTPException(409, "Assessment ID has already been finalized")
@@ -752,12 +854,17 @@ async def finalize_assessment_upload(request: Request):
             (assessment_id,source_commit,product,inventory_document,vulnerability_document)
             VALUES (:id,:commit,:product,:inventory,:vulnerabilities)"""),
             {"id": assessment_id, "commit": source_commit, "product": product,
-             "inventory": json.dumps(inventory, separators=(",", ":"), ensure_ascii=False),
-             "vulnerabilities": json.dumps(assessment, separators=(",", ":"), ensure_ascii=False)})
+             "inventory": inventory_json, "vulnerabilities": assessment_json})
         conn.execute(text("DELETE FROM assessment_upload_chunks WHERE assessment_id=:id"), {"id": assessment_id})
-    return {"assessment_id": assessment_id, "status": "ingested", "canonical_packages": len(packages),
-            "query_outcomes": len(outcomes), "findings": len(findings),
-            "observations": len(observations), "module_associations": len(associations)}
+
+    return {
+        "assessment_id": assessment_id, "status": "ingested",
+        "canonical_packages": counts["canonical_packages"],
+        "query_outcomes": counts["package_query_outcomes"],
+        "findings": counts["findings"],
+        "observations": counts["package_observations"],
+        "module_associations": counts["package_module_associations"],
+    }
 
 
 @app.get("/api/assessments/{assessment_id}/inventory")
