@@ -133,7 +133,7 @@ jobs:
     secrets: inherit
 
   reconcile-and-assess:
-    name: Stage 2 - Reconcile inventory; Stage 3 - OSV assessment
+    name: Stage 2 - Reconcile inventory; Stage 3 - OSV intelligence; Stage 4 - Version applicability
     needs: [resolve-source, stage-1a-sbom, stage-1b-dependency-graph]
     if: ${{ needs.resolve-source.result == 'success' && needs.stage-1a-sbom.result == 'success' && needs.stage-1b-dependency-graph.result == 'success' }}
     runs-on: ubuntu-latest
@@ -269,7 +269,7 @@ jobs:
           (cd "$RUNNER_TEMP" && sha256sum --check --strict osv-scanner.sha256)
           install -m 0755 "$RUNNER_TEMP/$asset" "$RUNNER_TEMP/osv-scanner"
           "$RUNNER_TEMP/osv-scanner" --version
-      - name: Stage 3 - Scan canonical inventory SBOM against OSV
+      - name: Stage 3 - Collect OSV vulnerability intelligence from canonical inventory
         shell: bash
         run: |
           set +e
@@ -286,7 +286,7 @@ jobs:
           esac
           test -s osv-evidence/osv-canonical.json
           "$RUNNER_TEMP/osv-scanner" --version > osv-evidence/osv-scanner-version.txt
-      - name: Finalize canonical inventory with Stage 3 OSV observations
+      - name: Finalize canonical inventory with OSV observations
         shell: bash
         run: |
           set -euo pipefail
@@ -318,15 +318,15 @@ jobs:
           cp -a graph-evidence unified-assessment/dependency-graph
           cp -a canonical-inventory unified-assessment/canonical-inventory
           cp -a osv-evidence unified-assessment/osv-evidence
-          cp -a vulnerability-assessment unified-assessment/vulnerability-assessment
-          python - <<'PY' > vulnerability-assessment/stage3-summary.txt
+          python - <<'PY' > vulnerability-assessment/vulnerability-assessment-summary.txt
           import json
           from pathlib import Path
           result = json.loads(Path("vulnerability-assessment/vulnerability-assessment.json").read_text())
           print(json.dumps(result["summary"], indent=2, sort_keys=True))
           print()
-          print("Applicability: not assessed. Package/advisory matching does not establish code reachability or exploitability.")
+          print("Version applicability: evaluated using the Maven adapter where advisory range data is supported; unsupported or ambiguous cases remain undetermined.")\n          print("Code reachability and exploitability: not assessed.")
           PY
+          cp -a vulnerability-assessment unified-assessment/vulnerability-assessment
           {
             echo "# EOSA Unified NiFi Assessment"
             echo
@@ -343,11 +343,11 @@ jobs:
             echo "## Stage 2 - Canonical package inventory"
             python -c 'import json; print(json.dumps(json.load(open("canonical-inventory/canonical-inventory.json"))["summary"], indent=2, sort_keys=True))'
             echo
-            echo "## Stage 3 - OSV assessment against canonical packages"
-            cat vulnerability-assessment/stage3-summary.txt
+            echo "## Stage 3 - OSV vulnerability intelligence and Stage 4 - Version applicability"
+            cat vulnerability-assessment/vulnerability-assessment-summary.txt
             echo
             echo "## Interpretation"
-            echo "The OSV scan input is generated from the reconciled canonical inventory, not independently discovered source manifests or the original Syft SBOM. Package/advisory matches do not prove vulnerable-code reachability or exploitability. Applicability is not assessed."
+            echo "The OSV scan input is generated from the reconciled canonical inventory, not independently discovered source manifests or the original Syft SBOM. EOSA evaluates supported advisory version ranges against canonical package versions. Code reachability and exploitability are not assessed."
           } > unified-assessment/unified-assessment.md
           {
             echo "## EOSA Unified NiFi Assessment"
