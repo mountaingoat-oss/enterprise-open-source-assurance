@@ -21,6 +21,10 @@ from typing import Any
 OSV_API = "https://api.osv.dev/v1"
 ENGINE_VERSION = "1.0.0"
 RETRYABLE_STATUS = {429, 500, 502, 503, 504}
+SUPPORTED_PURL_TYPES = {
+    "alpm", "apk", "cargo", "composer", "conan", "cran", "deb", "gem",
+    "go", "hex", "maven", "npm", "nuget", "pypi", "pub", "rpm", "swift",
+}
 
 
 class OsvClientError(RuntimeError):
@@ -80,6 +84,20 @@ def query_inventory(inventory: dict, *, batch_size: int = 100,
                 "reason": "Canonical package is missing a usable PURL or exact installed version.",
                 "advisory_ids": [],
                 "advisories": [],
+                "advisory_fetch_failures": [],
+                "advisory_retrieval_status": "not_attempted",
+            }
+            continue
+        purl_type = purl[4:].split("/", 1)[0].lower() if purl.startswith("pkg:") else ""
+        if purl_type not in SUPPORTED_PURL_TYPES:
+            outcomes[index] = {
+                "package_id": package.get("package_id"),
+                "query_status": "not_supported",
+                "reason": f"PURL type '{purl_type or 'invalid'}' is not supported by the configured OSV identity adapter.",
+                "advisory_ids": [],
+                "advisories": [],
+                "advisory_fetch_failures": [],
+                "advisory_retrieval_status": "not_attempted",
             }
             continue
         queries.append({"package": {"purl": purl}, "version": version})
@@ -105,6 +123,8 @@ def query_inventory(inventory: dict, *, batch_size: int = 100,
                     "reason": str(exc),
                     "advisory_ids": [],
                     "advisories": [],
+                    "advisory_fetch_failures": [],
+                    "advisory_retrieval_status": "not_attempted",
                 }
             continue
 
@@ -117,6 +137,8 @@ def query_inventory(inventory: dict, *, batch_size: int = 100,
                     "reason": "Malformed OSV querybatch result.",
                     "advisory_ids": [],
                     "advisories": [],
+                    "advisory_fetch_failures": [],
+                    "advisory_retrieval_status": "not_attempted",
                 }
                 continue
             ids = sorted({str(item.get("id")) for item in result.get("vulns", [])
@@ -140,6 +162,11 @@ def query_inventory(inventory: dict, *, batch_size: int = 100,
                 "advisory_ids": ids,
                 "advisories": advisories,
                 "advisory_fetch_failures": failures,
+                "advisory_retrieval_status": (
+                    "not_applicable" if not ids else
+                    "partial" if advisories and failures else
+                    "failed" if failures else "complete"
+                ),
             }
 
     final = [item for item in outcomes if item is not None]
@@ -159,6 +186,9 @@ def query_inventory(inventory: dict, *, batch_size: int = 100,
             "packages_with_outcomes": len(final),
             "query_status_counts": counts,
             "advisories_retrieved": sum(len(item["advisories"]) for item in final),
+            "packages_with_partial_advisory_retrieval": sum(item.get("advisory_retrieval_status") == "partial" for item in final),
+            "packages_with_failed_advisory_retrieval": sum(item.get("advisory_retrieval_status") == "failed" for item in final),
+            "not_supported_packages": counts.get("not_supported", 0),
         },
         "package_results": final,
     }
