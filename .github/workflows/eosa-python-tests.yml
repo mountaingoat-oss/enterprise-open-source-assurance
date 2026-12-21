@@ -1,0 +1,35 @@
+name: EOSA Direct OSV and Evidence Tests
+on:
+  pull_request:
+    paths:
+      - "scripts/osv_direct_query.py"
+      - "scripts/vulnerability_applicability.py"
+      - "scripts/direct_osv_assessment.py"
+      - "scripts/validate_assessment_payload.py"
+      - "tests/test_osv_direct_query.py"
+      - "tests/test_vulnerability_applicability.py"
+      - "tests/test_direct_osv_assessment.py"
+      - "tests/test_validate_assessment_payload.py"
+      - ".github/workflows/eosa-python-tests.yml"
+      - ".github/workflows/eosa-unified-assessment.yml"
+      - ".github/workflows/maven-module-aware-graph.yml"
+permissions:
+  contents: read
+jobs:
+  python-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Compile assessment modules
+        run: |
+          python -m py_compile scripts/osv_direct_query.py scripts/vulnerability_applicability.py scripts/direct_osv_assessment.py scripts/validate_assessment_payload.py
+      - name: Run direct OSV and evidence tests
+        run: |
+          python -m unittest -v tests.test_osv_direct_query tests.test_vulnerability_applicability tests.test_direct_osv_assessment tests.test_validate_assessment_payload
