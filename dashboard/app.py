@@ -447,8 +447,7 @@ def attach_module_impact(state, impact_document, assessment_id, source_commit):
         if not isinstance(items, list):
             raise ValueError(f"impact_document.{bucket} must be an array")
         for item in items:
-            if not isinstance(item, dict):
-                raise ValueError(f"impact_document.{bucket} entries must be objects")
+            if not isinstance(item, dict):                raise ValueError(f"impact_document.{bucket} entries must be objects")
             identity = {
                 "ecosystem": item.get("ecosystem"),
                 "package_name": item.get("package_name"),
@@ -728,11 +727,14 @@ async def finalize_assessment_upload(request: Request):
                     "duplicate": True, "source_commit": published[0], "product": published[1]}
         # Stream rows from the database instead of fetchall(), which retained all
         # 22+ JSON payload strings while the decoded Python collections grew.
-        rows = conn.execution_options(stream_results=True, yield_per=1).execute(
-            text("""SELECT chunk_index,total_chunks,source_commit,product,metadata,records
-                FROM assessment_upload_chunks WHERE assessment_id=:id ORDER BY chunk_index"""),
-            {"id": assessment_id},
-        )
+        chunk_query = text("""SELECT chunk_index,total_chunks,source_commit,product,metadata,records
+            FROM assessment_upload_chunks WHERE assessment_id=:id ORDER BY chunk_index""").execution_options(
+                stream_results=True, yield_per=1
+            )
+        # Keep streaming options on this SELECT only. Applying them to the
+        # Connection also affects later UPDATE/INSERT statements and makes
+        # psycopg try to declare a server-side cursor for those writes.
+        rows = conn.execute(chunk_query, {"id": assessment_id})
         received = 0
         for row in rows:
             if received == 0:
@@ -771,6 +773,10 @@ async def finalize_assessment_upload(request: Request):
                     elif key in {"package_observations", "package_module_associations", "findings"}:
                         referenced_package_ids.add(package_id)
             received += 1
+
+        # Release the server-side cursor before issuing any writes on this
+        # connection (register_state update, assessment publication, cleanup).
+        rows.close()
 
         if received != expected_chunks:
             raise HTTPException(409, f"Assessment upload incomplete: received {received} of {expected_chunks} chunks")
@@ -897,8 +903,7 @@ def assessment_inventory(assessment_id: str, q: str = "", offset: int = 0, limit
     def group_by_package(collection):
         grouped = {}
         for item in collection:
-            package_id = item.get("package_id")
-            if package_id in page_ids:
+            package_id = item.get("package_id")            if package_id in page_ids:
                 grouped.setdefault(package_id, []).append(item)
         return grouped
     observation_map = group_by_package(observations)
@@ -1347,8 +1352,7 @@ def ensure_graph_module_index(conn, assessment_id: str):
         INSERT INTO graph_module_snapshots
             (assessment_id, module_selector, module_order, module, node_count, edge_count)
         SELECT g.assessment_id, COALESCE(elem->>'module_selector', elem->>'module'),
-               modules.ordinal, elem,
-               jsonb_array_length(COALESCE(elem->'nodes', '[]'::jsonb)),
+               modules.ordinal, elem,               jsonb_array_length(COALESCE(elem->'nodes', '[]'::jsonb)),
                jsonb_array_length(COALESCE(elem->'edges', '[]'::jsonb))
         FROM graph_snapshots g
         CROSS JOIN LATERAL jsonb_array_elements(
