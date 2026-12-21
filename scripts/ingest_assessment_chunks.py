@@ -11,7 +11,7 @@ ASSESSMENT_SUFFIX = "/api/assessments/ingest/github"
 CHUNK_PATH = "/api/assessments/ingest/github/chunk"
 FINALIZE_PATH = "/api/assessments/ingest/github/finalize"
 MAX_CHUNK_BYTES = 5 * 1024 * 1024
-PACKAGES_PER_CHUNK = 100
+PACKAGES_PER_CHUNK = 20
 
 
 def load(path):
