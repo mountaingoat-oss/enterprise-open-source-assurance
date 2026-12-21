@@ -182,11 +182,6 @@ jobs:
         with:
           name: eosa-canonical-inventory-${{ github.run_id }}
           path: evidence
-      - name: Generate CycloneDX from canonical inventory
-        run: |
-          python scripts/canonical_inventory_cyclonedx.py \
-            --inventory evidence/canonical-inventory/canonical-inventory.json \
-            --output evidence/canonical-inventory/canonical-inventory.cdx.json
       - name: Run one direct OSV assessment against canonical inventory
         run: |
           set -euo pipefail
@@ -269,9 +264,6 @@ jobs:
           python scripts/build_unified_ingestion_payload.py \
             --inventory unified-assessment/canonical-inventory/canonical-inventory.json \
             --assessment unified-assessment/vulnerability-assessment/vulnerability-assessment.json \
-            --query unified-assessment/osv/osv-query-results.json \
-            --sbom unified-assessment/sbom-evidence/sbom.cdx.json \
-            --graph unified-assessment/dependency-graph/transitive-dependency-graph.json \
             --product "$PRODUCT_NAME" \
             --output unified-assessment/dashboard-ingestion/payload.json.gz
       - name: Submit assessment to EOSA dashboard
@@ -289,6 +281,15 @@ jobs:
           echo "Dashboard HTTP status: $status"
           cat "$response" || true
           test "$status" -ge 200 && test "$status" -lt 300
+
+      - name: Persist complete dependency graph in bounded chunks
+        run: |
+          set -euo pipefail
+          python scripts/ingest_dependency_graph.py \
+            --graph unified-assessment/dependency-graph/transitive-dependency-graph.json \
+            --assessment-id "${{ github.run_id }}" \
+            --source-commit "${{ needs.pin-source.outputs.source_commit }}" \
+            --product "$PRODUCT_NAME"
       - name: Write unified assessment manifest
         env:
           SOURCE_COMMIT: ${{ needs.pin-source.outputs.source_commit }}
