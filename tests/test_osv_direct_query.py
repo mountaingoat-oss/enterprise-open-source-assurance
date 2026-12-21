@@ -43,6 +43,34 @@ class DirectOsvQueryTests(unittest.TestCase):
         )
         self.assertEqual(result["summary"]["packages_with_outcomes"], 2)
 
+    def test_unsupported_purl_type_is_explicitly_not_supported(self):
+        result = query_inventory({
+            "canonical_packages": [
+                {"package_id": "p9", "purl": "pkg:unknown/a@1.0", "version": "1.0"}
+            ]
+        })
+        self.assertEqual(result["package_results"][0]["query_status"], "not_supported")
+        self.assertEqual(result["summary"]["not_supported_packages"], 1)
+
+    @patch("scripts.osv_direct_query._request_json")
+    def test_partial_advisory_retrieval_is_explicit(self, request):
+        request.side_effect = [
+            {"results": [{"vulns": [{"id": "GHSA-1"}, {"id": "GHSA-2"}]}]},
+            {"id": "GHSA-1", "affected": []},
+            RuntimeError("HTTP 503"),
+        ]
+        result = query_inventory({
+            "canonical_packages": [
+                {"package_id": "p1", "purl": "pkg:maven/a/b@1", "version": "1"}
+            ]
+        })
+        outcome = result["package_results"][0]
+        self.assertEqual(outcome["query_status"], "query_failed")
+        self.assertEqual(outcome["advisory_retrieval_status"], "partial")
+        self.assertEqual(len(outcome["advisories"]), 1)
+        self.assertEqual(len(outcome["advisory_fetch_failures"]), 1)
+        self.assertEqual(result["summary"]["packages_with_partial_advisory_retrieval"], 1)
+
     @patch("scripts.osv_direct_query._request_json")
     def test_empty_advisory_result_is_still_a_successful_query(self, request):
         request.return_value = {"results": [{"vulns": []}]}
