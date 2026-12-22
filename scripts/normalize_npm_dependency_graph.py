@@ -92,7 +92,7 @@ def normalize_npm_lock(lock: dict, inventory: dict, root: Path, assessment_id: s
             "canonical_package_id": canonical.get(purl),
             "package_manager": "npm",
             "integrity": entry.get("integrity"),
-            "source_evidence": [{"file": "package-lock.json", "evidence_type": "lockfile", "locator": key or "."}],
+            "source_evidence": [{"file": (project_path.rstrip("/") + "/package-lock.json") if project_path != "." else "package-lock.json", "evidence_type": "lockfile", "locator": key or "."}],
             "attributes": {"lockfile_version": lock["lockfileVersion"], "resolved": entry.get("resolved"),
                            "link": entry.get("link", False), "dev": entry.get("dev", False),
                            "optional": entry.get("optional", False), "in_bundle": entry.get("inBundle", False)},
@@ -138,7 +138,7 @@ def normalize_npm_lock(lock: dict, inventory: dict, root: Path, assessment_id: s
                             "resolved_version": node_records[target]["version"],
                             "source_evidence": [{"file": "package-lock.json", "evidence_type": "lockfile",
                                                  "locator": f"{parent or '.'} -> {dep_name}"}],
-                            "attributes": {"module_selector": selector or ".", "dependency_name": dep_name},
+                            "attributes": {"module_selector": ((project_path.rstrip("/") + "/" + selector) if selector and project_path != "." else (selector or project_path)), "dependency_name": dep_name},
                         }
                         edges.append(edge)
                         module_edges.append(edge)
