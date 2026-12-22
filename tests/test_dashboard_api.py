@@ -414,6 +414,31 @@ class DashboardApiTests(unittest.TestCase):
                 {"id": assessment_id}).scalar_one()
         self.assertEqual(remaining, 0)
 
+        # Replaying the exact finalized chunk and finalize request is a success.
+        retry_chunk = self.client.post("/api/graphs/ingest/github/chunk", headers=headers, json={
+            "assessment_id": assessment_id, "source_commit": source_commit,
+            "product": "Apache NiFi", "chunk_index": 0, "total_chunks": 1,
+            "graph_metadata": metadata, "module_results": [module],
+            "nodes": module["nodes"], "edges": [],
+        })
+        self.assertEqual(retry_chunk.status_code, 200, retry_chunk.text)
+        self.assertTrue(retry_chunk.json()["duplicate"])
+        self.assertEqual(retry_chunk.json()["status"], "already_finalized")
+        retry_finalize = self.client.post("/api/graphs/ingest/github/finalize", headers=headers,
+                                          json={"assessment_id": assessment_id, "expected_modules": 1})
+        self.assertEqual(retry_finalize.status_code, 200, retry_finalize.text)
+        self.assertTrue(retry_finalize.json()["duplicate"])
+        self.assertEqual(retry_finalize.json()["status"], "already_finalized")
+
+        # Same assessment identity with different graph content must remain a conflict.
+        changed_module = {**module, "nodes": [{"coordinate": "org.example:changed:1.0"}]}
+        conflict = self.client.post("/api/graphs/ingest/github/chunk", headers=headers, json={
+            "assessment_id": assessment_id, "source_commit": source_commit,
+            "product": "Apache NiFi", "chunk_index": 0, "total_chunks": 1,
+            "graph_metadata": metadata, "module_results": [changed_module],
+            "nodes": changed_module["nodes"], "edges": [],
+        })
+        self.assertEqual(conflict.status_code, 409, conflict.text)
 
 
     def test_assessment_chunk_finalizer_streams_chunks_and_preserves_retryability(self):
