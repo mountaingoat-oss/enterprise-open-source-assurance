@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Upload normalized ecosystem graph documents to the EOSA dashboard."""
+"""Upload normalized ecosystem graphs through bounded chunk/finalize requests."""
 import argparse
 import json
 import os
@@ -7,9 +7,18 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+MAX_CHUNK_BYTES = 2 * 1024 * 1024
+INGEST_SUFFIX = "/api/assessments/ingest/github"
 
-def post(url: str, token: str, graph: dict) -> dict:
-    body = json.dumps(graph, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+def encode(value):
+    return json.dumps(value, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def post(url, token, document):
+    body = encode(document)
+    if len(body) > MAX_CHUNK_BYTES + 128 * 1024:
+        raise ValueError(f"Request exceeds safe upload size: {len(body)} bytes")
     request = urllib.request.Request(
         url, data=body,
         headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
@@ -19,10 +28,48 @@ def post(url: str, token: str, graph: dict) -> dict:
         with urllib.request.urlopen(request, timeout=180) as response:
             return json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
-        raise RuntimeError(f"Dashboard returned HTTP {exc.code}: {exc.read().decode('utf-8', errors='replace')}") from exc
+        detail = exc.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"Dashboard returned HTTP {exc.code}: {detail}") from exc
 
 
-def main() -> int:
+def make_chunks(graph):
+    arrays = {key: graph.get(key, []) for key in ("modules", "nodes", "edges")}
+    metadata = {key: value for key, value in graph.items() if key not in arrays}
+    chunks = []
+    current = {"modules": [], "nodes": [], "edges": []}
+
+    def envelope(part, index=0, total=1):
+        return {
+            "assessment_id": graph["assessment_id"],
+            "ecosystem": graph["ecosystem"],
+            "source_commit": graph["source_commit"],
+            "product": graph["product"],
+            "chunk_index": index,
+            "total_chunks": total,
+            "graph_metadata": metadata,
+            **part,
+        }
+
+    for collection in ("modules", "nodes", "edges"):
+        for item in arrays[collection]:
+            candidate = {key: list(value) for key, value in current.items()}
+            candidate[collection].append(item)
+            if len(encode(envelope(candidate))) > MAX_CHUNK_BYTES:
+                if not any(current.values()):
+                    raise ValueError(f"One {collection} record exceeds the chunk limit")
+                chunks.append(current)
+                current = {"modules": [], "nodes": [], "edges": []}
+                current[collection].append(item)
+                if len(encode(envelope(current))) > MAX_CHUNK_BYTES:
+                    raise ValueError(f"One {collection} record exceeds the chunk limit")
+            else:
+                current = candidate
+    if any(current.values()) or not chunks:
+        chunks.append(current)
+    return metadata, chunks
+
+
+def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--graph", action="append", required=True)
     parser.add_argument("--ingest-url", default=os.environ.get("EOSA_INGEST_URL"))
@@ -30,16 +77,40 @@ def main() -> int:
     args = parser.parse_args()
     if not args.ingest_url or not args.token:
         raise ValueError("EOSA_INGEST_URL and EOSA_INGEST_TOKEN are required")
-    suffix = "/api/assessments/ingest/github"
-    if not args.ingest_url.endswith(suffix):
-        raise ValueError(f"EOSA_INGEST_URL must end with {suffix}")
-    base = args.ingest_url[:-len(suffix)]
+    if not args.ingest_url.endswith(INGEST_SUFFIX):
+        raise ValueError(f"EOSA_INGEST_URL must end with {INGEST_SUFFIX}")
+    base = args.ingest_url[:-len(INGEST_SUFFIX)]
+
     for path in args.graph:
         graph = json.loads(Path(path).read_text(encoding="utf-8"))
-        result = post(base + "/api/graphs/normalized/ingest", args.token, graph)
-        print(json.dumps({"file": path, "result": result}, sort_keys=True))
-    return 0
+        if graph.get("collection_status") != "complete":
+            raise ValueError(f"Refusing to upload incomplete graph: {path}")
+        metadata, chunks = make_chunks(graph)
+        for index, part in enumerate(chunks):
+            result = post(base + "/api/graphs/normalized/ingest/chunk", args.token,
+                          envelope_for(graph, metadata, part, index, len(chunks)))
+            print(json.dumps({"file": path, "chunk": index + 1,
+                              "total_chunks": len(chunks), "result": result}, sort_keys=True))
+        result = post(base + "/api/graphs/normalized/ingest/finalize", args.token, {
+            "assessment_id": graph["assessment_id"],
+            "ecosystem": graph["ecosystem"],
+            "expected_chunks": len(chunks),
+        })
+        print(json.dumps({"file": path, "finalized": result}, sort_keys=True))
+
+
+def envelope_for(graph, metadata, part, index, total):
+    return {
+        "assessment_id": graph["assessment_id"],
+        "ecosystem": graph["ecosystem"],
+        "source_commit": graph["source_commit"],
+        "product": graph["product"],
+        "chunk_index": index,
+        "total_chunks": total,
+        "graph_metadata": metadata,
+        **part,
+    }
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()
