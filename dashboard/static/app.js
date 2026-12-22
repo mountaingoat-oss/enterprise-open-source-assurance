@@ -134,6 +134,11 @@ async function toggleAssessmentPackage(index,forceOpen=null){
  const detail=document.querySelector('[data-detail="'+index+'"]'),button=document.querySelector('[data-expand="'+index+'"]');
  if(!open){assessmentExpanded.delete(p.package_id);assessmentDetails.delete(p.package_id);if(detail){detail.hidden=true;detail.innerHTML=""}if(button){button.textContent="+";button.setAttribute("aria-expanded","false")}return}
  if(button){button.textContent="−";button.setAttribute("aria-expanded","true")}
+ assessmentExpanded.add(p.package_id);
+ if(p.advisory_count===0){
+  if(detail){detail.hidden=false;detail.innerHTML='<div class="assessment-detail-meta"><span>Query: <b>'+esc(p.query_status||"unknown")+'</b></span><span>Retrieval: <b>'+esc(p.advisory_retrieval_status||"unknown")+'</b></span><span>Installed: <b>'+esc(p.version||"Unknown")+'</b></span></div>'+(p.query_reason?'<p class="assessment-reason">'+esc(p.query_reason)+'</p>':'<p class="assessment-reason">No advisory documents were returned for this package.</p>')}
+  return;
+ }
  if(!assessmentDetails.has(p.package_id)){
   if(detail){detail.hidden=false;detail.innerHTML=renderAssessmentPackageDetail(p,null)}
   try{
