@@ -187,6 +187,39 @@ jobs:
               raise SystemExit(f"Normalized graph failed schema validation ({len(errors)} errors)")
           print(f"Normalized graph schema validation passed: {len(graph['modules'])} modules, {len(graph['nodes'])} nodes, {len(graph['edges'])} edges")
           PY
+      - name: Checkout pinned source for npm lockfile discovery
+        uses: actions/checkout@v4
+        with:
+          repository: mountaingoat-oss/nifi
+          ref: ${{ needs.pin-source.outputs.source_commit }}
+          path: nifi-source
+          persist-credentials: false
+      - name: Generate normalized npm dependency graph when package-lock is present
+        run: |
+          set -euo pipefail
+          if [ -f nifi-source/package-lock.json ]; then
+            python scripts/normalize_npm_dependency_graph.py \
+              --lockfile nifi-source/package-lock.json \
+              --inventory evidence/canonical-inventory/canonical-inventory.json \
+              --root nifi-source \
+              --assessment-id "$GITHUB_RUN_ID" \
+              --source-repository "mountaingoat-oss/nifi" \
+              --source-commit "${{ needs.pin-source.outputs.source_commit }}" \
+              --product "$PRODUCT_NAME" \
+              --output evidence/canonical-inventory/normalized-npm-dependency-graph.json
+            python - <<'PY'
+          import json
+          from pathlib import Path
+          from jsonschema import Draft202012Validator
+          schema = json.loads(Path("evidence/schemas/dependency-graph.schema.json").read_text())
+          graph = json.loads(Path("evidence/canonical-inventory/normalized-npm-dependency-graph.json").read_text())
+          errors = list(Draft202012Validator(schema).iter_errors(graph))
+          if errors:
+              raise SystemExit("Normalized npm graph schema validation failed: " + "; ".join(e.message for e in errors[:10]))
+          PY
+          else
+            echo "No root package-lock.json found; npm graph collection is not applicable for this source revision."
+          fi
       - name: Upload canonical inventory and source evidence
         uses: actions/upload-artifact@v4
         with:
