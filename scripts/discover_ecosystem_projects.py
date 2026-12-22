@@ -41,7 +41,7 @@ def discover(root: Path) -> dict:
     for current, dirs, names in os.walk(root, followlinks=False):
         dirs[:] = sorted(d for d in dirs if d not in EXCLUDED_DIRS and not (Path(current) / d).is_symlink())
         for name in names:
-            if name in LOCK_TO_ECOSYSTEM:
+            if name in LOCK_TO_ECOSYSTEM or name == "package.json":
                 path = (Path(current) / name).relative_to(root).as_posix()
                 files.append(path)
 
