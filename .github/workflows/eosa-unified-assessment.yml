@@ -421,7 +421,7 @@ jobs:
           manifest={"schema_version":"1.0","assessment_id":"${{ github.run_id }}",
             "source_repository":"mountaingoat-oss/nifi","source_commit":os.environ["SOURCE_COMMIT"],
             "workflow_run":"${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}",
-            "stages":{"1A":"syft_sbom","1B":"batched_maven_dependency_graph",
+            "stages":{"1A":"syft_sbom","1B":"batched_maven_dependency_graph","1C":"npm_lockfile_dependency_graph",
               "2":"canonical_inventory_reconciliation","3":"single_osv_vulnerability_assessment",
               "4":"dashboard_ingestion_and_dependency_graph_persistence"},
             "artifacts":[{"path":str(p.relative_to(root)),"sha256":hashlib.sha256(p.read_bytes()).hexdigest(),
