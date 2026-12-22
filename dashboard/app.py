@@ -1117,9 +1117,28 @@ def assessment_advisory_packages(assessment_id: str, q: str = "", offset: int = 
             "query_status": outcome.get("query_status", "missing"),
             "query_reason": outcome.get("reason"),
             "advisory_retrieval_status": outcome.get("advisory_retrieval_status"),
-            "advisory_count": len(outcome.get("advisories") or []),
-            "advisory_ids": [item.get("id") for item in outcome.get("advisories") or []
-                             if isinstance(item, dict) and item.get("id")],
+            # advisory_ids records the OSV matches; advisories contains only the
+            # original documents successfully retrieved for those matches.
+            "advisory_ids": list(dict.fromkeys(
+                str(item.get("id")) if isinstance(item, dict) else str(item)
+                for item in (outcome.get("advisory_ids") or [])
+                if (item.get("id") if isinstance(item, dict) else item)
+            )) or list(dict.fromkeys(
+                str(item.get("id")) for item in (outcome.get("advisories") or [])
+                if isinstance(item, dict) and item.get("id")
+            )),
+            "advisory_count": len(list(dict.fromkeys(
+                str(item.get("id")) if isinstance(item, dict) else str(item)
+                for item in (outcome.get("advisory_ids") or [])
+                if (item.get("id") if isinstance(item, dict) else item)
+            )) or list(dict.fromkeys(
+                str(item.get("id")) for item in (outcome.get("advisories") or [])
+                if isinstance(item, dict) and item.get("id")
+            ))),
+            "retrieved_advisory_count": len({
+                str(item.get("id")) for item in (outcome.get("advisories") or [])
+                if isinstance(item, dict) and item.get("id")
+            }),
         })
     selected.sort(key=lambda item: (str(item.get("name") or "").lower(),
                                     str(item.get("version") or ""), item["package_id"]))
@@ -1243,6 +1262,14 @@ def assessment_advisory_detail(assessment_id: str, package_id: str,
         "query_reason": outcome.get("reason"),
         "advisory_retrieval_status": outcome.get("advisory_retrieval_status"),
         "advisory_fetch_failures": outcome.get("advisory_fetch_failures", []),
+        "advisory_ids": list(dict.fromkeys(
+            str(item.get("id")) if isinstance(item, dict) else str(item)
+            for item in (outcome.get("advisory_ids") or [])
+            if (item.get("id") if isinstance(item, dict) else item)
+        )) or list(dict.fromkeys(
+            str(item.get("id")) for item in (outcome.get("advisories") or [])
+            if isinstance(item, dict) and item.get("id")
+        )),
         "upgrade_guidance": upgrade_guidance,
         "advisories": outcome.get("advisories", []),
         "version_assessments": findings,

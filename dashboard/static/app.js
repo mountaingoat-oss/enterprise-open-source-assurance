@@ -79,7 +79,7 @@ function renderDependencyDetail(coordinate){
 $("findPath").onclick=async()=>{try{const d=await api("/api/graphs/"+encodeURIComponent(activeGraph)+"/paths?"+new URLSearchParams({selector:activeModule,source:$("pathSource").value.trim(),target:$("pathTarget").value.trim()}));$("pathResult").textContent=d.paths.length?d.paths.map(p=>p.join("\n ↓\n")).join("\n\n"):"No selected path found. "+d.semantics}catch(e){$("pathResult").textContent=e.message}};
 
 
-let assessmentPackages=[],assessmentDetails=new Map(),assessmentExpanded=new Set(),assessmentOffset=0,assessmentTotal=0,assessmentSearchDebounce;
+let assessmentPackages=[],assessmentDetails=new Map(),assessmentExpanded=new Set(),assessmentOffset=0,assessmentTotal=0,assessmentSearchDebounce,assessmentRequestId=0;
 async function loadAssessmentPage(){
  try{
   const d=await api("/api/dashboard"),select=$("assessmentSelect"),old=select.value;
@@ -92,24 +92,33 @@ async function loadAssessmentPage(){
 $("assessmentSelect").onchange=()=>loadAssessmentPackages(true);
 $("assessmentSearch").oninput=()=>{clearTimeout(assessmentSearchDebounce);assessmentSearchDebounce=setTimeout(()=>loadAssessmentPackages(true),250)};
 async function loadAssessmentPackages(reset=true){
- const id=$("assessmentSelect").value;if(!id)return;
+ const id=$("assessmentSelect").value,query=$("assessmentSearch").value.trim(),requestId=++assessmentRequestId;
+ if(!id)return;
  if(reset){assessmentOffset=0;assessmentPackages=[];assessmentDetails.clear();assessmentExpanded.clear();$("assessmentPackages").innerHTML='<div class="empty">Loading package outcomes…</div>'}
  try{
-  const params=new URLSearchParams({q:$("assessmentSearch").value.trim(),offset:String(assessmentOffset),limit:"100"});
+  const params=new URLSearchParams({q:query,offset:String(assessmentOffset),limit:"100"});
   const d=await api("/api/assessments/"+encodeURIComponent(id)+"/advisories?"+params);
+  // Search input and assessment selection can change while requests are in flight.
+  // Ignore stale responses so an earlier page cannot append duplicate package rows.
+  if(requestId!==assessmentRequestId||id!==$("assessmentSelect").value||query!==$("assessmentSearch").value.trim())return;
   if(reset)$("assessmentPackages").innerHTML="";
-  assessmentPackages=assessmentPackages.concat(d.packages||[]);
+  assessmentPackages=reset?(d.packages||[]):assessmentPackages.concat(d.packages||[]);
   assessmentTotal=d.filtered_total;
   $("assessmentMessage").textContent="Assessment "+d.assessment_id+" · source commit "+d.source_commit+" · Original OSV evidence";
-  $("assessmentCount").textContent=d.filtered_total+" matching packages · showing "+assessmentPackages.length+" of "+d.package_total+" total";
+  $("assessmentCount").textContent=d.filtered_total+" matching packages · showing "+assessmentPackages.length+" of "+d.filtered_total+" filtered ("+d.package_total+" total)";
   renderAssessmentPackages();
- }catch(e){$("assessmentMessage").textContent=e.message;if(reset)$("assessmentPackages").innerHTML='<div class="empty">'+esc(e.message)+'</div>'}
+ }catch(e){
+  if(requestId!==assessmentRequestId)return;
+  $("assessmentMessage").textContent=e.message;
+  if(reset)$("assessmentPackages").innerHTML='<div class="empty">'+esc(e.message)+'</div>';
+ }
 }
 function renderAssessmentPackages(){
  const host=$("assessmentPackages");
  host.innerHTML=assessmentPackages.map((p,i)=>{
-  const open=assessmentExpanded.has(p.package_id),state=p.query_status||"unknown";
-  return '<article class="assessment-package" data-package="'+esc(p.package_id)+'"><div class="assessment-package-row"><button class="assessment-toggle" type="button" data-expand="'+i+'" aria-expanded="'+open+'">'+(open?"−":"+")+'</button><div class="assessment-package-main"><b>'+esc((p.namespace?p.namespace+":":"")+p.name)+'</b><small>'+esc(p.version||"Unknown")+' · '+esc(p.ecosystem||"Unknown")+' · '+esc(p.purl||"No PURL")+'</small></div><span class="assessment-state '+esc(state)+'">'+esc(state.replaceAll("_"," "))+'</span><span class="assessment-advisory-count">'+p.advisory_count+' advisories</span></div><div class="assessment-package-detail" data-detail="'+i+'" '+(open?"":"hidden")+'>'+(open?renderAssessmentPackageDetail(p,assessmentDetails.get(p.package_id)):'')+'</div></article>';
+  const open=assessmentExpanded.has(p.package_id),state=p.query_status||"unknown",count=Number(p.advisory_count||0);
+  const countLabel=count===1?"1 matched advisory":count+" matched advisories";
+  return '<article class="assessment-package" data-package="'+esc(p.package_id)+'"><div class="assessment-package-row"><button class="assessment-toggle" type="button" data-expand="'+i+'" aria-expanded="'+open+'">'+(open?"−":"+")+'</button><div class="assessment-package-main"><b>'+esc((p.namespace?p.namespace+":":"")+p.name)+'</b><small>'+esc(p.version||"Unknown")+' · '+esc(p.ecosystem||"Unknown")+' · '+esc(p.purl||"No PURL")+'</small></div><span class="assessment-state '+esc(state)+'">'+esc(state.replaceAll("_"," "))+'</span><span class="assessment-advisory-count">'+esc(countLabel)+'</span></div><div class="assessment-package-detail" data-detail="'+i+'" '+(open?"":"hidden")+'>'+(open?renderAssessmentPackageDetail(p,assessmentDetails.get(p.package_id)):"")+'</div></article>';
  }).join("")||'<div class="empty">No packages match this search.</div>';
  const old=$("assessmentLoadMore");if(old)old.remove();
  if(assessmentPackages.length<assessmentTotal){const more=document.createElement("button");more.id="assessmentLoadMore";more.className="btn ghost";more.textContent="Load 100 more packages";more.onclick=()=>{assessmentOffset=assessmentPackages.length;loadAssessmentPackages(false)};host.appendChild(more)}
@@ -121,12 +130,18 @@ function renderAssessmentPackageDetail(p,d){
  const guidance=d.upgrade_guidance||{};
  const guidanceHtml='<div class="upgrade-guidance '+esc(guidance.status||"unknown")+'"><b>Upgrade guidance: '+esc((guidance.status||"unknown").replaceAll("_"," "))+'</b><div>Installed: '+esc(guidance.installed_version||p.version||"Unknown")+(guidance.candidate_version?' · Candidate fixed version: '+esc(guidance.candidate_version):"")+'</div><small>'+esc(guidance.reason||"No upgrade guidance available.")+'</small></div>';
  const failures=(d.advisory_fetch_failures||[]).map(x=>'<div class="assessment-warning">'+esc(x.advisory_id)+': '+esc(x.reason)+'</div>').join("");
- const advisories=(d.advisories||[]).map((a,i)=>{
-  const finding=(d.version_assessments||[]).find(f=>f.advisory_id===a.id)||{};
-  const fixed=[...new Set((a.affected||[]).flatMap(x=>(x.ranges||[]).flatMap(r=>(r.events||[]).filter(e=>e.fixed).map(e=>e.fixed))))];
-  return '<button type="button" class="assessment-advisory-link" data-advisory="'+i+'" data-package="'+esc(p.package_id)+'"><span><b>'+esc(a.id||"OSV advisory")+'</b><small>'+esc(a.summary||"Open original advisory details")+'</small></span><span class="assessment-advisory-meta">'+esc(finding.version_status||"not evaluated")+(fixed.length?" · fixed: "+esc(fixed.join(", ")):"")+'</span></button>';
+ const advisoryDocuments=d.advisories||[],documentsById=new Map(advisoryDocuments.filter(a=>a&&a.id).map(a=>[String(a.id),a]));
+ const ids=[...new Set([...(d.advisory_ids||[]).map(String),...advisoryDocuments.map(a=>String(a.id||"")).filter(Boolean)])];
+ const advisories=ids.map(id=>{
+  const a=documentsById.get(id),finding=(d.version_assessments||[]).find(f=>f.advisory_id===id)||{};
+  const fixed=a?[...new Set((a.affected||[]).flatMap(x=>(x.ranges||[]).flatMap(r=>(r.events||[]).filter(e=>e.fixed).map(e=>e.fixed))))]:[];
+  if(!a)return '<div class="assessment-advisory-missing"><div><b>'+esc(id)+'</b><small>OSV match recorded; original advisory document was not retrieved.</small></div><span class="assessment-advisory-meta">'+esc(finding.version_status||"version not assessed")+'</span></div>';
+  const index=advisoryDocuments.indexOf(a);
+  return '<button type="button" class="assessment-advisory-link" data-advisory="'+index+'" data-package="'+esc(p.package_id)+'"><span><b>'+esc(id)+'</b><small>'+esc(a.summary||"Open original advisory details")+'</small></span><span class="assessment-advisory-meta">'+esc(finding.version_status||"not evaluated")+(fixed.length?" · fixed: "+esc(fixed.join(", ")):"")+'</span></button>';
  }).join("");
- return '<div class="assessment-detail-meta"><span>Query: <b>'+esc(d.query_status||"unknown")+'</b></span><span>Retrieval: <b>'+esc(d.advisory_retrieval_status||"unknown")+'</b></span><span>Installed: <b>'+esc(p.version||"Unknown")+'</b></span></div>'+(d.query_reason?'<p class="assessment-reason">'+esc(d.query_reason)+'</p>':"")+guidanceHtml+(failures||"")+(advisories||'<div class="empty">No complete advisory documents were returned for this package.</div>');
+ const countText=ids.length+" matched · "+advisoryDocuments.length+" original documents retrieved";
+ const emptyText=d.query_status==="queried"&&!(d.advisory_fetch_failures||[]).length?"No matching OSV advisories found.":"No advisory IDs were returned; check the query status and retained evidence.";
+ return '<div class="assessment-detail-meta"><span>Query: <b>'+esc(d.query_status||"unknown")+'</b></span><span>Retrieval: <b>'+esc(d.advisory_retrieval_status||"unknown")+'</b></span><span>Installed: <b>'+esc(p.version||"Unknown")+'</b></span><span>Advisories: <b>'+esc(countText)+'</b></span></div>'+(d.query_reason?'<p class="assessment-reason">'+esc(d.query_reason)+'</p>':"")+guidanceHtml+(failures||"")+(advisories||'<p class="assessment-no-advisories">'+esc(emptyText)+'</p>');
 }
 async function toggleAssessmentPackage(index,forceOpen=null){
  const p=assessmentPackages[index];if(!p)return;
@@ -135,20 +150,17 @@ async function toggleAssessmentPackage(index,forceOpen=null){
  if(!open){assessmentExpanded.delete(p.package_id);assessmentDetails.delete(p.package_id);if(detail){detail.hidden=true;detail.innerHTML=""}if(button){button.textContent="+";button.setAttribute("aria-expanded","false")}return}
  if(button){button.textContent="−";button.setAttribute("aria-expanded","true")}
  assessmentExpanded.add(p.package_id);
- if(p.advisory_count===0){
-  if(detail){detail.hidden=false;detail.innerHTML='<div class="assessment-detail-meta"><span>Query: <b>'+esc(p.query_status||"unknown")+'</b></span><span>Retrieval: <b>'+esc(p.advisory_retrieval_status||"unknown")+'</b></span><span>Installed: <b>'+esc(p.version||"Unknown")+'</b></span></div>'+(p.query_reason?'<p class="assessment-reason">'+esc(p.query_reason)+'</p>':'<p class="assessment-reason">No advisory documents were returned for this package.</p>')}
-  return;
- }
- if(!assessmentDetails.has(p.package_id)){
-  if(detail){detail.hidden=false;detail.innerHTML=renderAssessmentPackageDetail(p,null)}
-  try{
-   const d=await api("/api/assessments/"+encodeURIComponent($("assessmentSelect").value)+"/advisories/detail?"+new URLSearchParams({package_id:p.package_id}));
-   assessmentDetails.set(p.package_id,d);
-   if(detail)detail.innerHTML=renderAssessmentPackageDetail(p,d);
-   if(detail)detail.querySelectorAll("[data-advisory]").forEach(btn=>btn.onclick=()=>openOsvAdvisory(btn.dataset.package,Number(btn.dataset.advisory)));
-  }catch(e){if(detail)detail.innerHTML='<div class="assessment-warning">'+esc(e.message)+'</div>'}
- }
+ if(assessmentDetails.has(p.package_id)){if(detail){detail.hidden=false;detail.innerHTML=renderAssessmentPackageDetail(p,assessmentDetails.get(p.package_id));bindAssessmentAdvisoryButtons(detail)}return}
+ if(detail){detail.hidden=false;detail.innerHTML=renderAssessmentPackageDetail(p,null)}
+ try{
+  const d=await api("/api/assessments/"+encodeURIComponent($("assessmentSelect").value)+"/advisories/detail?"+new URLSearchParams({package_id:p.package_id}));
+  // Do not paint a response into a row after the assessment/search has changed.
+  if(!assessmentExpanded.has(p.package_id)||$("assessmentSelect").value!==d.assessment_id)return;
+  assessmentDetails.set(p.package_id,d);
+  if(detail){detail.innerHTML=renderAssessmentPackageDetail(p,d);bindAssessmentAdvisoryButtons(detail)}
+ }catch(e){if(detail&&assessmentExpanded.has(p.package_id))detail.innerHTML='<div class="assessment-warning">'+esc(e.message)+'</div>'}
 }
+function bindAssessmentAdvisoryButtons(root){root.querySelectorAll("[data-advisory]").forEach(btn=>btn.onclick=()=>openOsvAdvisory(btn.dataset.package,Number(btn.dataset.advisory)))}
 async function expandAllAssessmentPackages(open){
  const indexes=assessmentPackages.map((_,i)=>i);
  if(!open){for(const i of indexes)await toggleAssessmentPackage(i,false);return}
