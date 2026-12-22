@@ -1161,6 +1161,76 @@ def assessment_advisory_detail(assessment_id: str, package_id: str,
         raise HTTPException(404, "Raw OSV outcome is unavailable for this package")
     findings = [item for item in vulnerabilities.get("findings", [])
                 if isinstance(item, dict) and item.get("package_id") == package_id]
+    upgrade_guidance = {
+        "status": "not_applicable", "installed_version": package.get("version"),
+        "candidate_version": None, "reason": "No advisory version assessment requires an upgrade.",
+    }
+    affected_findings = [item for item in findings if item.get("version_status") == "affected"]
+    uncertain_findings = [item for item in findings if item.get("version_status") in
+                          {"range_undetermined", "identity_unresolved"}]
+    if uncertain_findings:
+        upgrade_guidance.update({
+            "status": "requires_validation", "reason":
+            "At least one matched advisory has an undetermined or unresolved version assessment.",
+        })
+    elif affected_findings:
+        ecosystem = str(package.get("ecosystem") or "").lower()
+        if ecosystem != "maven":
+            upgrade_guidance.update({
+                "status": "requires_validation", "reason":
+                "Automatic candidate comparison is currently implemented only for Maven packages.",
+            })
+        else:
+            from scripts.vulnerability_applicability import maven_compare
+            fixed_candidates = []
+            missing_fix = []
+            for finding in affected_findings:
+                advisory = next((item for item in outcome.get("advisories", [])
+                                 if isinstance(item, dict) and item.get("id") == finding.get("advisory_id")), None)
+                full_name = ":".join(part for part in
+                                     (str(package.get("namespace") or ""), str(package.get("name") or "")) if part)
+                matching_records = []
+                for affected_record in (advisory or {}).get("affected", []):
+                    affected_package = affected_record.get("package") or {}
+                    affected_name = str(affected_package.get("name") or "")
+                    if (str(affected_package.get("ecosystem") or "").lower() == ecosystem
+                            and affected_name in {str(package.get("name") or ""), full_name}):
+                        matching_records.append(affected_record)
+                fixed = [str(event["fixed"]) for record in matching_records
+                         for version_range in (record.get("ranges") or [])
+                         for event in (version_range.get("events") or [])
+                         if isinstance(event, dict) and isinstance(event.get("fixed"), str) and event["fixed"]]
+                if fixed:
+                    fixed_candidates.extend(fixed)
+                else:
+                    missing_fix.append(finding.get("advisory_id"))
+            if missing_fix or not fixed_candidates:
+                upgrade_guidance.update({
+                    "status": "no_fixed_version", "reason":
+                    "OSV did not provide a fixed event for every advisory affecting this installed version.",
+                    "advisories_without_fixed_event": missing_fix,
+                })
+            else:
+                candidate = fixed_candidates[0]
+                comparable = True
+                for version in fixed_candidates[1:]:
+                    comparison = maven_compare(version, candidate)
+                    if comparison is None:
+                        comparable = False
+                        break
+                    if comparison > 0:
+                        candidate = version
+                if comparable:
+                    upgrade_guidance.update({
+                        "status": "candidate_identified", "candidate_version": candidate,
+                        "reason": "Highest OSV fixed-event boundary across the matched advisories assessed as affected. Validate compatibility and rerun assessment after upgrading.",
+                        "advisory_count": len(affected_findings),
+                    })
+                else:
+                    upgrade_guidance.update({
+                        "status": "requires_validation", "reason":
+                        "OSV fixed-event versions could not all be compared reliably.",
+                    })
     return {
         "assessment_id": assessment_id, "source_commit": evidence_row[0],
         "package": package, "query_status": outcome.get("query_status"),
