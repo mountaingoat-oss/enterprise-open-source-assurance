@@ -29,7 +29,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: eosa-unified-assessment-${{ github.ref }}-${{ inputs.source_ref }}
+  group: "eosa-unified-assessment-${{ github.ref }}-${{ inputs.source_ref }}"
   cancel-in-progress: false
 
 jobs:
