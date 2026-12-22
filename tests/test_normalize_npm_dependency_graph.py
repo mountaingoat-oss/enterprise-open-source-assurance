@@ -12,6 +12,7 @@ class NpmNormalizedGraphTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         (self.root / "packages" / "web").mkdir(parents=True)
+        (self.root / "package.json").write_text(json.dumps({"name": "demo", "version": "1.0.0", "workspaces": ["packages/*"]}), encoding="utf-8")
         (self.root / "packages" / "web" / "package.json").write_text(
             json.dumps({"name": "@demo/web", "version": "1.0.0"}), encoding="utf-8")
         self.commit = "a" * 40
