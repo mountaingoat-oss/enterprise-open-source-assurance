@@ -1,6 +1,6 @@
 """EOSA private dashboard: OIDC login, PostgreSQL persistence, and finding workflows."""
 from __future__ import annotations
-import json, os, hashlib, hmac, time, zlib
+import json, os, hashlib, hmac, time, zlib, tempfile
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -1561,58 +1561,201 @@ async def ingest_normalized_graph_chunk(request: Request):
 
 @app.post("/api/graphs/normalized/ingest/finalize")
 async def finalize_normalized_graph(request: Request):
-    """Validate all staged chunks and atomically publish one normalized graph."""
+    """Validate and publish a normalized graph without materializing it in API memory."""
     _verify_graph_ingest_token(request)
     body = await _read_bounded_json(request, 64 * 1024)
-    assessment_id, ecosystem = str(body.get("assessment_id") or ""), str(body.get("ecosystem") or "").lower()
+    assessment_id = str(body.get("assessment_id") or "")
+    ecosystem = str(body.get("ecosystem") or "").lower()
     expected_chunks = body.get("expected_chunks")
     if not assessment_id or not ecosystem or not isinstance(expected_chunks, int) or expected_chunks < 1:
         raise HTTPException(400, "assessment_id, ecosystem and expected_chunks are required")
+
     with database() as conn:
-        rows = conn.execute(text("SELECT chunk_index,total_chunks,metadata,payload FROM normalized_graph_upload_chunks WHERE assessment_id=:id AND ecosystem=:ecosystem ORDER BY chunk_index"), {"id": assessment_id, "ecosystem": ecosystem}).all()
-        if not rows:
-            prior_graph = conn.execute(text("SELECT module_count,node_count,edge_count FROM normalized_graph_snapshots WHERE assessment_id=:id AND ecosystem=:ecosystem"), {"id": assessment_id, "ecosystem": ecosystem}).first()
-            if prior_graph:
-                return {"assessment_id": assessment_id, "ecosystem": ecosystem, "duplicate": True, "modules": prior_graph[0], "nodes": prior_graph[1], "edges": prior_graph[2], "status": "persisted"}
-        if len(rows) != expected_chunks or [row[0] for row in rows] != list(range(expected_chunks)) or any(row[1] != expected_chunks for row in rows):
+        prior_graph = conn.execute(text("""
+            SELECT module_count,node_count,edge_count
+            FROM normalized_graph_snapshots
+            WHERE assessment_id=:id AND ecosystem=:ecosystem
+        """), {"id": assessment_id, "ecosystem": ecosystem}).first()
+        if prior_graph:
+            remaining = conn.execute(text("""
+                SELECT COUNT(*) FROM normalized_graph_upload_chunks
+                WHERE assessment_id=:id AND ecosystem=:ecosystem
+            """), {"id": assessment_id, "ecosystem": ecosystem}).scalar_one()
+            if not remaining:
+                return {
+                    "assessment_id": assessment_id, "ecosystem": ecosystem,
+                    "duplicate": True, "modules": prior_graph[0],
+                    "nodes": prior_graph[1], "edges": prior_graph[2],
+                    "status": "persisted",
+                }
+
+        # First pass: read one bounded payload at a time and validate graph identity,
+        # completeness, and IDs. Do not use Result.all() or retain decoded arrays.
+        metadata = None
+        metadata_json = None
+        module_count = node_count = edge_count = 0
+        module_ids = set()
+        node_ids = set()
+        root_node_ids = []
+        expected_index = 0
+        staged = conn.execute(text("""
+            SELECT chunk_index,total_chunks,metadata,payload
+            FROM normalized_graph_upload_chunks
+            WHERE assessment_id=:id AND ecosystem=:ecosystem
+            ORDER BY chunk_index
+        """).execution_options(stream_results=True, yield_per=1),
+            {"id": assessment_id, "ecosystem": ecosystem})
+        for row in staged:
+            chunk_index, total_chunks, chunk_metadata, payload = row
+            if chunk_index != expected_index or total_chunks != expected_chunks:
+                raise HTTPException(409, "Normalized graph upload is incomplete; staged chunks retained for retry")
+            if metadata_json is None:
+                metadata_json = chunk_metadata
+                metadata = json.loads(chunk_metadata)
+            elif chunk_metadata != metadata_json:
+                raise HTTPException(409, "Normalized graph chunk metadata mismatch")
+            part = json.loads(payload)
+            modules = part.get("modules", [])
+            nodes = part.get("nodes", [])
+            edges = part.get("edges", [])
+            module_count += len(modules)
+            node_count += len(nodes)
+            edge_count += len(edges)
+            for module in modules:
+                module_id = module.get("module_id") if isinstance(module, dict) else None
+                if module_id is None or module_id in module_ids:
+                    raise HTTPException(422, "Normalized graph module IDs must be present and unique")
+                module_ids.add(module_id)
+                root_node_ids.extend(module.get("root_node_ids", []))
+            for node in nodes:
+                node_id = node.get("node_id") if isinstance(node, dict) else None
+                if node_id is None or node_id in node_ids:
+                    raise HTTPException(422, "Normalized graph node IDs must be present and unique")
+                node_ids.add(node_id)
+            expected_index += 1
+
+        if expected_index != expected_chunks or metadata is None:
             raise HTTPException(409, "Normalized graph upload is incomplete; staged chunks retained for retry")
-        metadata = json.loads(rows[0][2])
-        if any(row[2] != rows[0][2] for row in rows):
-            raise HTTPException(409, "Normalized graph chunk metadata mismatch")
-        modules, nodes, edges = [], [], []
-        for row in rows:
-            part = json.loads(row[3])
-            modules.extend(part["modules"]); nodes.extend(part["nodes"]); edges.extend(part["edges"])
-        graph = {**metadata, "modules": modules, "nodes": nodes, "edges": edges}
-        required = ("assessment_id", "source_repository", "source_commit", "product", "ecosystem", "collector", "completeness", "modules", "nodes", "edges")
-        if graph.get("schema_version") != "1.0" or any(key not in graph for key in required):
+
+        required = ("assessment_id", "source_repository", "source_commit", "product",
+                    "ecosystem", "collector", "completeness")
+        if metadata.get("schema_version") != "1.0" or any(key not in metadata for key in required):
             raise HTTPException(400, "Normalized graph is missing required schema 1.0 fields")
-        if graph.get("collection_status") != "complete" or graph["assessment_id"] != assessment_id or graph["ecosystem"].lower() != ecosystem:
+        if (metadata.get("collection_status") != "complete"
+                or metadata["assessment_id"] != assessment_id
+                or str(metadata["ecosystem"]).lower() != ecosystem):
             raise HTTPException(422, "Finalized graph identity/status is invalid")
-        counts = graph["completeness"]
-        if (counts.get("modules_collected") != len(modules) or counts.get("nodes_collected") != len(nodes) or counts.get("edges_collected") != len(edges)):
+        counts = metadata["completeness"]
+        if (counts.get("modules_collected") != module_count
+                or counts.get("nodes_collected") != node_count
+                or counts.get("edges_collected") != edge_count):
             raise HTTPException(422, "Normalized graph completeness counts do not match assembled chunks")
-        node_ids = {item.get("node_id") for item in nodes if isinstance(item, dict)}
-        if len(node_ids) != len(nodes) or None in node_ids:
-            raise HTTPException(422, "Normalized graph node IDs must be present and unique")
-        module_ids = [item.get("module_id") for item in modules if isinstance(item, dict)]
-        if len(module_ids) != len(modules) or None in module_ids or len(set(module_ids)) != len(module_ids):
-            raise HTTPException(422, "Normalized graph module IDs must be present and unique")
-        if any(edge.get("from_node_id") not in node_ids or edge.get("to_node_id") not in node_ids for edge in edges):
-            raise HTTPException(422, "A normalized edge references a missing node")
-        if any(root not in node_ids for module in modules for root in module.get("root_node_ids", [])):
+        if any(root not in node_ids for root in root_node_ids):
             raise HTTPException(422, "A normalized module references a missing root node")
-        document = json.dumps(graph, separators=(",", ":"), ensure_ascii=False)
-        assessment = conn.execute(text("SELECT source_commit,product FROM assessment_inventory WHERE assessment_id=:id"), {"id": assessment_id}).first()
-        if assessment is None or assessment[0] != graph["source_commit"] or assessment[1] != graph["product"]:
+
+        assessment = conn.execute(text("""
+            SELECT source_commit,product FROM assessment_inventory WHERE assessment_id=:id
+        """), {"id": assessment_id}).first()
+        if (assessment is None or assessment[0] != metadata["source_commit"]
+                or assessment[1] != metadata["product"]):
             raise HTTPException(409, "Graph source commit/product does not match canonical inventory")
-        prior = conn.execute(text("SELECT graph_document FROM normalized_graph_snapshots WHERE assessment_id=:id AND ecosystem=:ecosystem"), {"id": assessment_id, "ecosystem": ecosystem}).first()
-        if prior and prior[0] != document:
-            raise HTTPException(409, "A different graph already exists for this assessment/ecosystem")
-        if not prior:
-            conn.execute(text("INSERT INTO normalized_graph_snapshots (assessment_id,ecosystem,source_commit,product,graph_document,module_count,node_count,edge_count) VALUES (:id,:ecosystem,:commit,:product,:document,:modules,:nodes,:edges)"), {"id": assessment_id, "ecosystem": ecosystem, "commit": graph["source_commit"], "product": graph["product"], "document": document, "modules": len(modules), "nodes": len(nodes), "edges": len(edges)})
-        conn.execute(text("DELETE FROM normalized_graph_upload_chunks WHERE assessment_id=:id AND ecosystem=:ecosystem"), {"id": assessment_id, "ecosystem": ecosystem})
-    return {"assessment_id": assessment_id, "ecosystem": ecosystem, "duplicate": bool(prior), "modules": len(modules), "nodes": len(nodes), "edges": len(edges), "status": "persisted"}
+
+        # Second pass: stream the final JSON document to a spooled file. Small
+        # graphs stay in memory; large graphs spill to disk instead of retaining
+        # chunk payloads, decoded arrays, and a second serialized copy together.
+        with tempfile.SpooledTemporaryFile(
+            max_size=8 * 1024 * 1024, mode="w+t", encoding="utf-8"
+        ) as output:
+            output.write("{")
+            for index, (key, value) in enumerate(metadata.items()):
+                if index:
+                    output.write(",")
+                output.write(json.dumps(key, ensure_ascii=False))
+                output.write(":")
+                output.write(json.dumps(value, separators=(",", ":"), ensure_ascii=False))
+
+            for collection in ("modules", "nodes", "edges"):
+                output.write(",")
+                output.write(json.dumps(collection))
+                output.write(":[")
+                first_item = True
+                staged_payloads = conn.execute(text("""
+                    SELECT payload FROM normalized_graph_upload_chunks
+                    WHERE assessment_id=:id AND ecosystem=:ecosystem
+                    ORDER BY chunk_index
+                """).execution_options(stream_results=True, yield_per=1),
+                    {"id": assessment_id, "ecosystem": ecosystem})
+                for staged_row in staged_payloads:
+                    part = json.loads(staged_row[0])
+                    for item in part.get(collection, []):
+                        if collection == "edges" and (
+                            item.get("from_node_id") not in node_ids
+                            or item.get("to_node_id") not in node_ids
+                        ):
+                            raise HTTPException(422, "A normalized edge references a missing node")
+                        if not first_item:
+                            output.write(",")
+                        output.write(json.dumps(item, separators=(",", ":"), ensure_ascii=False))
+                        first_item = False
+                output.write("]")
+            output.write("}")
+            output.flush()
+
+            output.seek(0)
+            digest = hashlib.sha256()
+            for block in iter(lambda: output.read(1024 * 1024), ""):
+                digest.update(block.encode("utf-8"))
+            output.seek(0)
+
+            if prior_graph:
+                if IS_POSTGRES:
+                    prior_hash = conn.execute(text("""
+                        SELECT md5(graph_document) FROM normalized_graph_snapshots
+                        WHERE assessment_id=:id AND ecosystem=:ecosystem
+                    """), {"id": assessment_id, "ecosystem": ecosystem}).scalar_one()
+                    # PostgreSQL's md5 is used only as a bounded-memory equality
+                    # check; the existing row is immutable for this assessment.
+                    output_hash = hashlib.md5()
+                    for block in iter(lambda: output.read(1024 * 1024), ""):
+                        output_hash.update(block.encode("utf-8"))
+                    matches = output_hash.hexdigest() == prior_hash
+                else:
+                    prior_document = conn.execute(text("""
+                        SELECT graph_document FROM normalized_graph_snapshots
+                        WHERE assessment_id=:id AND ecosystem=:ecosystem
+                    """), {"id": assessment_id, "ecosystem": ecosystem}).scalar_one()
+                    matches = prior_document == output.read()
+                if not matches:
+                    raise HTTPException(409, "A different graph already exists for this assessment/ecosystem")
+                return {
+                    "assessment_id": assessment_id, "ecosystem": ecosystem,
+                    "duplicate": True, "modules": module_count,
+                    "nodes": node_count, "edges": edge_count, "status": "persisted",
+                }
+
+            output.seek(0)
+            document = output.read()
+            conn.execute(text("""
+                INSERT INTO normalized_graph_snapshots
+                    (assessment_id,ecosystem,source_commit,product,graph_document,
+                     module_count,node_count,edge_count)
+                VALUES (:id,:ecosystem,:commit,:product,:document,:modules,:nodes,:edges)
+            """), {
+                "id": assessment_id, "ecosystem": ecosystem,
+                "commit": metadata["source_commit"], "product": metadata["product"],
+                "document": document, "modules": module_count,
+                "nodes": node_count, "edges": edge_count,
+            })
+        conn.execute(text("""
+            DELETE FROM normalized_graph_upload_chunks
+            WHERE assessment_id=:id AND ecosystem=:ecosystem
+        """), {"id": assessment_id, "ecosystem": ecosystem})
+
+    return {
+        "assessment_id": assessment_id, "ecosystem": ecosystem,
+        "duplicate": False, "modules": module_count, "nodes": node_count,
+        "edges": edge_count, "status": "persisted",
+    }
 
 @app.get("/api/assessments/{assessment_id}/dependency-context/{package_id}")
 def normalized_package_context(assessment_id: str, package_id: str, user: str = Depends(current_user)):
