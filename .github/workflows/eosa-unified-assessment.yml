@@ -422,7 +422,7 @@ jobs:
             --assessment-id "${{ github.run_id }}" \
             --source-commit "${{ needs.pin-source.outputs.source_commit }}" \
             --product "$PRODUCT_NAME"
-      - name: Persist normalized ecosystem dependency graphs
+      - name: Persist normalized ecosystem dependency graphs (live progress and backend status)
         run: |
           set -euo pipefail
           args=()

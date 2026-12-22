@@ -1472,6 +1472,50 @@ async def _read_bounded_json(request: Request, limit: int = 10 * 1024 * 1024):
     return value
 
 
+@app.get("/api/graphs/normalized/ingest/status/{assessment_id}")
+def normalized_graph_ingest_status(assessment_id: str, request: Request):
+    """Report persisted chunk and finalized-graph progress for one assessment."""
+    _verify_graph_ingest_token(request)
+    if not assessment_id or len(assessment_id) > 120:
+        raise HTTPException(400, "Invalid assessment_id")
+    with database() as conn:
+        staged = conn.execute(text("""
+            SELECT ecosystem, COUNT(*), MIN(total_chunks), MAX(total_chunks)
+            FROM normalized_graph_upload_chunks
+            WHERE assessment_id=:id GROUP BY ecosystem ORDER BY ecosystem
+        """), {"id": assessment_id}).all()
+        finalized = conn.execute(text("""
+            SELECT ecosystem, module_count, node_count, edge_count
+            FROM normalized_graph_snapshots WHERE assessment_id=:id ORDER BY ecosystem
+        """), {"id": assessment_id}).all()
+        staged_rows = conn.execute(text("""
+            SELECT ecosystem, payload FROM normalized_graph_upload_chunks
+            WHERE assessment_id=:id ORDER BY ecosystem, chunk_index
+        """), {"id": assessment_id}).all()
+    staged_counts = {}
+    for ecosystem, payload in staged_rows:
+        part = json.loads(payload)
+        counts = staged_counts.setdefault(ecosystem, {"modules": 0, "nodes": 0, "edges": 0})
+        for key in ("modules", "nodes", "edges"):
+            counts[key] += len(part.get(key, []))
+    graphs = {}
+    for ecosystem, count, minimum, maximum in staged:
+        graphs[ecosystem] = {
+            "status": "uploading" if count < maximum else "ready_to_finalize",
+            "staged_chunks": count, "expected_chunks": maximum,
+            **staged_counts.get(ecosystem, {"modules": 0, "nodes": 0, "edges": 0}),
+        }
+    for ecosystem, modules, nodes, edges in finalized:
+        graphs[ecosystem] = {
+            "status": "completed", "staged_chunks": 0, "expected_chunks": 0,
+            "modules": modules, "nodes": nodes, "edges": edges,
+        }
+    overall = "completed" if graphs and all(
+        item["status"] == "completed" for item in graphs.values()
+    ) else ("in_progress" if graphs else "not_started")
+    return {"assessment_id": assessment_id, "status": overall, "graphs": graphs}
+
+
 @app.post("/api/graphs/normalized/ingest/chunk")
 async def ingest_normalized_graph_chunk(request: Request):
     """Stage one bounded part of a normalized ecosystem graph."""
