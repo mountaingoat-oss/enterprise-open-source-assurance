@@ -143,7 +143,9 @@ def normalize_npm_lock(lock: dict, inventory: dict, root: Path, assessment_id: s
                         edges.append(edge)
                         module_edges.append(edge)
                     queue.append(target)
-        module_path = selector or "."
+        module_path = (project_path.rstrip("/") + "/" + selector) if selector and project_path != "." else (selector or project_path)
+        if not module_path:
+            module_path = "."
         modules.append({
             "module_id": module_id, "module_name": name, "module_version": version,
             "module_path": module_path, "root_node_ids": [node_records[root_key]["node_id"]],
