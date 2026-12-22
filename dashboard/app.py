@@ -875,7 +875,7 @@ async def finalize_assessment_upload(request: Request):
 
 
 @app.get("/api/assessments/{assessment_id}/inventory")
-def assessment_inventory(assessment_id: str, q: str = "", offset: int = 0, limit: int = 100,
+def assessment_inventory(assessment_id: str, q: str = "", outcome: str = "", offset: int = 0, limit: int = 100,
                          user: str = Depends(current_user)):
     """Return a bounded canonical package page with attached OSV and Maven evidence."""
     if offset < 0 or limit < 1 or limit > 250:
@@ -893,10 +893,36 @@ def assessment_inventory(assessment_id: str, q: str = "", offset: int = 0, limit
     observations = inventory.get("package_observations", [])
     associations = inventory.get("package_module_associations", [])
     findings = vulnerabilities.get("findings", [])
+    query_outcomes = vulnerabilities.get("package_query_outcomes", [])
+    findings_by_package = {}
+    for finding in findings:
+        findings_by_package.setdefault(finding.get("package_id"), []).append(finding)
+    outcomes_by_package = {
+        item.get("package_id"): item for item in query_outcomes
+        if isinstance(item, dict) and item.get("package_id")
+    }
+
+    def package_outcome(package):
+        package_id = package.get("package_id")
+        query_result = outcomes_by_package.get(package_id, {})
+        query_status = query_result.get("query_status")
+        if query_status == "identity_unresolved":
+            return "identity_unresolved"
+        if query_status == "not_supported":
+            return "unsupported"
+        if query_status == "query_failed":
+            return "query_failed"
+        if query_status == "queried":
+            return "advisory_matches" if findings_by_package.get(package_id) else "no_matching_advisories"
+        return "assessment_unavailable"
+
     query = q.strip().lower()
-    selected = [p for p in packages if not query or query in " ".join(
-        str(p.get(k) or "") for k in ("name", "namespace", "version", "purl", "ecosystem")
-    ).lower()]
+    selected = [p for p in packages if (
+        (not query or query in " ".join(
+            str(p.get(k) or "") for k in ("name", "namespace", "version", "purl", "ecosystem")
+        ).lower())
+        and (not outcome or package_outcome(p) == outcome)
+    )]
     selected.sort(key=lambda p: (str(p.get("name") or "").lower(),
                                  str(p.get("version") or ""), str(p.get("purl") or "")))
     page = selected[offset:offset + limit]
@@ -920,12 +946,32 @@ def assessment_inventory(assessment_id: str, q: str = "", offset: int = 0, limit
         item["vulnerabilities"] = finding_map.get(pid, [])
         item["vulnerability_count"] = len(item["vulnerabilities"])
         item["module_count"] = len({x.get("module_selector") for x in item["module_associations"]})
+        query_result = outcomes_by_package.get(pid, {})
+        item["assessment_status"] = package_outcome(package)
+        item["query_status"] = query_result.get("query_status")
+        item["query_reason"] = query_result.get("query_reason")
+        item["advisory_ids"] = query_result.get("advisory_ids", [])
+        item["advisory_retrieval_status"] = query_result.get("advisory_retrieval_status")
         enriched.append(item)
+
+    query_counts = vulnerabilities.get("summary", {}).get("query_status_counts", {})
+    packages_with_matches = vulnerabilities.get("summary", {}).get("packages_with_matches", 0)
+    outcome_summary = {
+        "no_matching_advisories": max(0, query_counts.get("queried", 0) - packages_with_matches),
+        "advisory_matches": packages_with_matches,
+        "identity_unresolved": query_counts.get("identity_unresolved", 0),
+        "unsupported": query_counts.get("not_supported", 0),
+        "query_failed": query_counts.get("query_failed", 0),
+        "assessment_unavailable": max(0, len(packages) - sum(query_counts.values())),
+        "matched_package_advisory_pairs": vulnerabilities.get("summary", {}).get("matched_package_advisory_pairs", 0),
+        "version_assessment_counts": vulnerabilities.get("summary", {}).get("version_assessment_counts", {}),
+    }
     return {
         "assessment_id": assessment_id, "source_commit": row[0], "product": row[1],
         "created_at": str(row[4]), "generation": inventory.get("generation", {}),
         "summary": inventory.get("summary", {}),
         "vulnerability_summary": vulnerabilities.get("summary", {}),
+        "outcome_summary": outcome_summary,
         "semantics": vulnerabilities.get("semantics", {}),
         "package_total": len(packages), "filtered_total": len(selected),
         "offset": offset, "limit": limit, "packages": enriched,

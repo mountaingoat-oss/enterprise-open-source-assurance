@@ -48,3 +48,21 @@
 
 /* Assessment evidence explorer */
 #evidence .stat-list{padding:4px 18px}#evidence .stat-row{gap:14px}#evidence .stat-row span{color:#6e7b90;text-transform:capitalize}#evidence .stat-row b{max-width:65%;text-align:right;overflow-wrap:anywhere;font-size:10px}#evidence table{min-width:760px}#evidence td small{font-size:9px;overflow-wrap:anywhere;word-break:break-all}#evidence .content-grid{align-items:start}
+
+/* Latest assessment outcome summary */
+.priority-panel{margin:16px 0 18px}
+.outcome-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;padding:16px}
+.outcome-card{appearance:none;text-align:left;border:1px solid var(--line);border-radius:9px;background:#fff;padding:15px;cursor:pointer;min-width:0}
+.outcome-card:hover{border-color:#9aabc9;transform:translateY(-1px)}
+.outcome-card span,.outcome-card strong,.outcome-card small{display:block}
+.outcome-card span{font-size:11px;font-weight:750;color:#46536a}
+.outcome-card strong{font-size:29px;margin:9px 0 5px;color:#172338}
+.outcome-card small{font-size:10px;line-height:1.45;color:#758197}
+.outcome-card.clean{background:#f1faf5;border-color:#cfe9d9}
+.outcome-card.matched{background:#fff4f2;border-color:#f0d0cb}
+.outcome-card.unresolved{background:#fff9ed;border-color:#f0e1bd}
+.outcome-card.unsupported{background:#f5f7fa;border-color:#e0e5ed}
+.priority-footer{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:0 17px 15px;color:#68768d;font-size:10px}
+.priority-failure{margin:0 16px 14px;padding:10px;border:1px solid #efc9c4;background:#fff4f2;color:#a23d34;border-radius:7px;font-size:11px}
+@media(max-width:950px){.outcome-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:560px){.outcome-grid{grid-template-columns:1fr}.priority-footer{align-items:flex-start;flex-direction:column}}
