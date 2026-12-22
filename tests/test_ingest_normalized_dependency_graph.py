@@ -16,7 +16,7 @@ class NormalizedGraphChunkingTests(unittest.TestCase):
             "collector": {"name": "test", "version": "1"},
             "completeness": {"modules_collected": 1, "nodes_collected": 80, "edges_collected": 79},
             "modules": [{"module_id": "m1", "module_name": "web", "module_path": ".", "root_node_ids": ["n0"]}],
-            "nodes": [{"node_id": f"n{i}", "package_name": "package-" + ("x" * 3000), "version": "1.0.0"} for i in range(80)],
+            "nodes": [{"node_id": f"n{i}", "package_name": "package-" + ("x" * 30000), "version": "1.0.0"} for i in range(80)],
             "edges": [{"edge_id": f"e{i}", "from_node_id": f"n{i}", "to_node_id": f"n{i+1}"} for i in range(79)],
         }
 
