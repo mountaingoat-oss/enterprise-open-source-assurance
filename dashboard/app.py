@@ -935,6 +935,42 @@ def assessment_inventory(assessment_id: str, q: str = "", outcome: str = "", off
             if package_id in page_ids:
                 grouped.setdefault(package_id, []).append(item)
         return grouped
+    with database() as conn:
+        normalized_rows = conn.execute(text("SELECT ecosystem,graph_document FROM normalized_graph_snapshots WHERE assessment_id=:id"), {"id": assessment_id}).all()
+    normalized_by_package = {}
+    from collections import deque
+    for ecosystem, raw_graph in normalized_rows:
+        graph = json.loads(raw_graph)
+        graph_nodes = {node["node_id"]: node for node in graph.get("nodes", [])}
+        package_nodes = {}
+        for node in graph.get("nodes", []):
+            if node.get("canonical_package_id") in page_ids:
+                package_nodes.setdefault(node["canonical_package_id"], set()).add(node["node_id"])
+        for module in graph.get("modules", []):
+            adjacency = {}
+            for edge in graph.get("edges", []):
+                if edge.get("resolution_status") != "selected":
+                    continue
+                selector = (edge.get("attributes") or {}).get("module_selector")
+                if selector is not None and selector != module.get("module_path"):
+                    continue
+                adjacency.setdefault(edge["from_node_id"], []).append(edge["to_node_id"])
+            for package_id, targets in package_nodes.items():
+                queue = deque((root, [root]) for root in module.get("root_node_ids", []))
+                paths, visited_depth = [], {}
+                while queue and len(paths) < 5:
+                    current, path = queue.popleft()
+                    if current in visited_depth and visited_depth[current] < len(path):
+                        continue
+                    visited_depth[current] = len(path)
+                    if current in targets:
+                        paths.append([graph_nodes[nid].get("package_name") + "@" + str(graph_nodes[nid].get("version") or "") for nid in path])
+                        continue
+                    for nxt in sorted(set(adjacency.get(current, []))):
+                        if nxt not in path:
+                            queue.append((nxt, path + [nxt]))
+                if paths:
+                    normalized_by_package.setdefault(package_id, []).append({"ecosystem": ecosystem, "module_name": module.get("module_name"), "module_path": module.get("module_path"), "paths": paths})
     observation_map = group_by_package(observations)
     association_map = group_by_package(associations)
     finding_map = group_by_package(findings)
@@ -947,6 +983,8 @@ def assessment_inventory(assessment_id: str, q: str = "", outcome: str = "", off
         item["vulnerabilities"] = finding_map.get(pid, [])
         item["vulnerability_count"] = len(item["vulnerabilities"])
         item["module_count"] = len({x.get("module_selector") for x in item["module_associations"]})
+        item["normalized_module_associations"] = normalized_by_package.get(pid, [])
+        item["module_count"] = len({x.get("module_selector") for x in item["module_associations"]} | {x.get("module_path") for x in item["normalized_module_associations"]})
         query_result = outcomes_by_package.get(pid, {})
         item["assessment_status"] = package_outcome(package)
         item["query_status"] = query_result.get("query_status")
