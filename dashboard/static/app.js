@@ -79,7 +79,7 @@ function renderDependencyDetail(coordinate){
 $("findPath").onclick=async()=>{try{const d=await api("/api/graphs/"+encodeURIComponent(activeGraph)+"/paths?"+new URLSearchParams({selector:activeModule,source:$("pathSource").value.trim(),target:$("pathTarget").value.trim()}));$("pathResult").textContent=d.paths.length?d.paths.map(p=>p.join("\n ↓\n")).join("\n\n"):"No selected path found. "+d.semantics}catch(e){$("pathResult").textContent=e.message}};
 
 
-let assessmentPackages=[],assessmentDetails=new Map(),assessmentOffset=0,assessmentTotal=0,assessmentSearchDebounce;
+let assessmentPackages=[],assessmentDetails=new Map(),assessmentExpanded=new Set(),assessmentOffset=0,assessmentTotal=0,assessmentSearchDebounce;
 async function loadAssessmentPage(){
  try{
   const d=await api("/api/dashboard"),select=$("assessmentSelect"),old=select.value;
@@ -93,7 +93,7 @@ $("assessmentSelect").onchange=()=>loadAssessmentPackages(true);
 $("assessmentSearch").oninput=()=>{clearTimeout(assessmentSearchDebounce);assessmentSearchDebounce=setTimeout(()=>loadAssessmentPackages(true),250)};
 async function loadAssessmentPackages(reset=true){
  const id=$("assessmentSelect").value;if(!id)return;
- if(reset){assessmentOffset=0;assessmentPackages=[];assessmentDetails.clear();$("assessmentPackages").innerHTML='<div class="empty">Loading package outcomes…</div>'}
+ if(reset){assessmentOffset=0;assessmentPackages=[];assessmentDetails.clear();assessmentExpanded.clear();$("assessmentPackages").innerHTML='<div class="empty">Loading package outcomes…</div>'}
  try{
   const params=new URLSearchParams({q:$("assessmentSearch").value.trim(),offset:String(assessmentOffset),limit:"100"});
   const d=await api("/api/assessments/"+encodeURIComponent(id)+"/advisories?"+params);
@@ -108,7 +108,7 @@ async function loadAssessmentPackages(reset=true){
 function renderAssessmentPackages(){
  const host=$("assessmentPackages");
  host.innerHTML=assessmentPackages.map((p,i)=>{
-  const open=assessmentDetails.has(p.package_id),state=p.query_status||"unknown";
+  const open=assessmentExpanded.has(p.package_id),state=p.query_status||"unknown";
   return '<article class="assessment-package" data-package="'+esc(p.package_id)+'"><div class="assessment-package-row"><button class="assessment-toggle" type="button" data-expand="'+i+'" aria-expanded="'+open+'">'+(open?"−":"+")+'</button><div class="assessment-package-main"><b>'+esc((p.namespace?p.namespace+":":"")+p.name)+'</b><small>'+esc(p.version||"Unknown")+' · '+esc(p.ecosystem||"Unknown")+' · '+esc(p.purl||"No PURL")+'</small></div><span class="assessment-state '+esc(state)+'">'+esc(state.replaceAll("_"," "))+'</span><span class="assessment-advisory-count">'+p.advisory_count+' advisories</span></div><div class="assessment-package-detail" data-detail="'+i+'" '+(open?"":"hidden")+'>'+(open?renderAssessmentPackageDetail(p,assessmentDetails.get(p.package_id)):'')+'</div></article>';
  }).join("")||'<div class="empty">No packages match this search.</div>';
  const old=$("assessmentLoadMore");if(old)old.remove();
@@ -130,9 +130,9 @@ function renderAssessmentPackageDetail(p,d){
 }
 async function toggleAssessmentPackage(index,forceOpen=null){
  const p=assessmentPackages[index];if(!p)return;
- const current=assessmentDetails.has(p.package_id),open=forceOpen===null?!current:forceOpen;
+ const current=assessmentExpanded.has(p.package_id),open=forceOpen===null?!current:forceOpen;
  const detail=document.querySelector('[data-detail="'+index+'"]'),button=document.querySelector('[data-expand="'+index+'"]');
- if(!open){assessmentDetails.delete(p.package_id);if(detail){detail.hidden=true;detail.innerHTML=""}if(button){button.textContent="+";button.setAttribute("aria-expanded","false")}return}
+ if(!open){assessmentExpanded.delete(p.package_id);assessmentDetails.delete(p.package_id);if(detail){detail.hidden=true;detail.innerHTML=""}if(button){button.textContent="+";button.setAttribute("aria-expanded","false")}return}
  if(button){button.textContent="−";button.setAttribute("aria-expanded","true")}
  if(!assessmentDetails.has(p.package_id)){
   if(detail){detail.hidden=false;detail.innerHTML=renderAssessmentPackageDetail(p,null)}
@@ -147,7 +147,7 @@ async function toggleAssessmentPackage(index,forceOpen=null){
 async function expandAllAssessmentPackages(open){
  const indexes=assessmentPackages.map((_,i)=>i);
  if(!open){for(const i of indexes)await toggleAssessmentPackage(i,false);return}
- await Promise.all(indexes.map(i=>toggleAssessmentPackage(i,true)));
+ for(let i=0;i<indexes.length;i+=5)await Promise.all(indexes.slice(i,i+5).map(index=>toggleAssessmentPackage(index,true)));
 }
 $("assessmentExpandAll").onclick=()=>expandAllAssessmentPackages(true);
 $("assessmentCollapseAll").onclick=()=>expandAllAssessmentPackages(false);
