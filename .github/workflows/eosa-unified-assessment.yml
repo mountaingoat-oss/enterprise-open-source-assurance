@@ -111,48 +111,9 @@ jobs:
       batch_count: ${{ inputs.batch_count }}
       max_parallel: ${{ inputs.max_parallel }}
 
-  stage-1c-npm:
-    name: "Stage 1C — npm dependency graph evidence"
-    needs: pin-source
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - name: Checkout exact NiFi source revision
-        uses: actions/checkout@v4
-        with:
-          repository: mountaingoat-oss/nifi
-          ref: ${{ needs.pin-source.outputs.source_commit }}
-          path: nifi
-          persist-credentials: false
-      - name: Verify source revision and collect npm lockfile evidence
-        working-directory: nifi
-        env:
-          EXPECTED_SOURCE_COMMIT: ${{ needs.pin-source.outputs.source_commit }}
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE_COMMIT"
-          mkdir -p ../npm-stage1-evidence
-          if [ -f package-lock.json ]; then
-            echo "applicable=true" > ../npm-stage1-evidence/collection-status.txt
-            cp package-lock.json ../npm-stage1-evidence/
-            find . -type d -name node_modules -prune -o -type f -name package.json -print0 | tar --null -czf ../npm-stage1-evidence/npm-manifests.tar.gz --files-from -
-            echo "Root package-lock.json and workspace manifests collected."
-          else
-            echo "applicable=false" > ../npm-stage1-evidence/collection-status.txt
-            echo "No root package-lock.json; npm graph is not applicable."
-          fi
-          printf '%s\n' "$EXPECTED_SOURCE_COMMIT" > ../npm-stage1-evidence/source-commit.txt
-      - name: Upload npm graph source evidence
-        uses: actions/upload-artifact@v4
-        with:
-          name: eosa-npm-source-evidence-${{ github.run_id }}
-          path: npm-stage1-evidence/
-          if-no-files-found: error
-          retention-days: 90
-
-  stage-2-inventory:
+  stage-1c-discovery:\n    name: "Stage 1C — Repository-wide ecosystem discovery"\n    needs: pin-source\n    runs-on: ubuntu-latest\n    timeout-minutes: 20\n    steps:\n      - name: Checkout exact source revision\n        uses: actions/checkout@v4\n        with:\n          repository: mountaingoat-oss/nifi\n          ref: ${{ needs.pin-source.outputs.source_commit }}\n          path: source\n          persist-credentials: false\n      - name: Checkout EOSA discovery tooling\n        uses: actions/checkout@v4\n        with:\n          path: eosa\n          persist-credentials: false\n      - name: Discover ecosystem projects across the entire repository\n        env:\n          EXPECTED_SOURCE_COMMIT: ${{ needs.pin-source.outputs.source_commit }}\n        run: |\n          set -euo pipefail\n          test "$(git -C source rev-parse HEAD)" = "$EXPECTED_SOURCE_COMMIT"\n          python eosa/scripts/discover_ecosystem_projects.py --root source --output ecosystem-discovery/ecosystem-discovery.json\n          python - <<'PY'\n          import json, tarfile\n          from pathlib import Path\n          root = Path('source')\n          doc = json.loads(Path('ecosystem-discovery/ecosystem-discovery.json').read_text())\n          paths = sorted({p for project in doc['projects'] for p in project['manifest_paths'] + project['lockfile_paths']})\n          with tarfile.open('ecosystem-discovery/source-evidence.tar.gz', 'w:gz') as archive:\n              for relative in paths:\n                  path = root / relative\n                  if path.is_file() and not path.is_symlink():\n                      archive.add(path, arcname=relative, recursive=False)\n          print(json.dumps({'projects_discovered': doc['projects_discovered'], 'ecosystem_project_counts': doc['ecosystem_project_counts'], 'captured_files': len(paths)}, indent=2))\n          PY\n          printf '%s\\n' "$EXPECTED_SOURCE_COMMIT" > ecosystem-discovery/source-commit.txt\n      - name: Upload repository-wide ecosystem discovery evidence\n        uses: actions/upload-artifact@v4\n        with:\n          name: eosa-ecosystem-discovery-${{ github.run_id }}\n          path: ecosystem-discovery/\n          if-no-files-found: error\n          retention-days: 90\n  stage-2-inventory:
     name: "Stage 2 — Canonical inventory reconciliation"
-    needs: [pin-source, stage-1a-syft, stage-1b-maven, stage-1c-npm]
+    needs: [pin-source, stage-1a-syft, stage-1b-maven, stage-1c-discovery]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -226,45 +187,7 @@ jobs:
               raise SystemExit(f"Normalized graph failed schema validation ({len(errors)} errors)")
           print(f"Normalized graph schema validation passed: {len(graph['modules'])} modules, {len(graph['nodes'])} nodes, {len(graph['edges'])} edges")
           PY
-      - name: Download Stage 1C npm graph source evidence
-        uses: actions/download-artifact@v4
-        with:
-          name: eosa-npm-source-evidence-${{ github.run_id }}
-          path: evidence/npm-stage1
-      - name: Verify npm evidence and generate normalized npm dependency graph
-        env:
-          SOURCE_COMMIT: ${{ needs.pin-source.outputs.source_commit }}
-        run: |
-          set -euo pipefail
-          test "$(cat evidence/npm-stage1/source-commit.txt)" = "$SOURCE_COMMIT"
-          if grep -q '^applicable=true$' evidence/npm-stage1/collection-status.txt; then
-            mkdir -p nifi-npm-source
-            cp evidence/npm-stage1/package-lock.json nifi-npm-source/package-lock.json
-            tar -xzf evidence/npm-stage1/npm-manifests.tar.gz -C nifi-npm-source
-            python scripts/normalize_npm_dependency_graph.py \
-              --lockfile nifi-npm-source/package-lock.json \
-              --inventory evidence/canonical-inventory/canonical-inventory.json \
-              --root nifi-npm-source \
-              --assessment-id "$GITHUB_RUN_ID" \
-              --source-repository "mountaingoat-oss/nifi" \
-              --source-commit "$SOURCE_COMMIT" \
-              --product "$PRODUCT_NAME" \
-              --output evidence/canonical-inventory/normalized-npm-dependency-graph.json
-            python - <<'PY'
-          import json
-          from pathlib import Path
-          from jsonschema import Draft202012Validator
-          schema = json.loads(Path("evidence/schemas/dependency-graph.schema.json").read_text())
-          graph = json.loads(Path("evidence/canonical-inventory/normalized-npm-dependency-graph.json").read_text())
-          errors = list(Draft202012Validator(schema).iter_errors(graph))
-          if errors:
-              raise SystemExit("Normalized npm graph schema validation failed: " + "; ".join(e.message for e in errors[:10]))
-          print(f"npm graph schema validation passed: {len(graph['modules'])} modules, {len(graph['nodes'])} nodes, {len(graph['edges'])} edges")
-          PY
-          else
-            echo "npm graph not applicable: Stage 1C found no root package-lock.json."
-          fi
-      - name: Upload canonical inventory and source evidence
+      - name: Download repository-wide ecosystem discovery evidence\n        uses: actions/download-artifact@v4\n        with:\n          name: eosa-ecosystem-discovery-${{ github.run_id }}\n          path: evidence/ecosystem-discovery\n      - name: Verify discovery evidence and normalize all discovered npm lockfiles\n        env:\n          SOURCE_COMMIT: ${{ needs.pin-source.outputs.source_commit }}\n        run: |\n          set -euo pipefail\n          test "$(cat evidence/ecosystem-discovery/source-commit.txt)" = "$SOURCE_COMMIT"\n          mkdir -p npm-source npm-project-graphs\n          tar -xzf evidence/ecosystem-discovery/source-evidence.tar.gz -C npm-source\n          python - <<'PY'\n          import json, subprocess, sys\n          from pathlib import Path\n          doc = json.loads(Path('evidence/ecosystem-discovery/ecosystem-discovery.json').read_text())\n          args = []\n          for index, project in enumerate(doc['projects']):\n              if project['ecosystem'] != 'npm' or not project['lockfile_paths']:\n                  continue\n              project_root = project['project_root']\n              for lockfile in project['lockfile_paths']:\n                  if Path(lockfile).name not in {'package-lock.json', 'npm-shrinkwrap.json'}:\n                      continue\n                  if Path(lockfile).name != 'package-lock.json':\n                      print(f"Unsupported npm lockfile name for current resolver: {lockfile}")\n                      continue\n                  output = Path('npm-project-graphs') / f'project-{index}.json'\n                  command = [sys.executable, 'scripts/normalize_npm_dependency_graph.py',\n                      '--lockfile', str(Path('npm-source') / lockfile),\n                      '--inventory', 'evidence/canonical-inventory/canonical-inventory.json',\n                      '--root', str(Path('npm-source') / project_root),\n                      '--assessment-id', str(__import__('os').environ['GITHUB_RUN_ID']),\n                      '--source-repository', 'mountaingoat-oss/nifi',\n                      '--source-commit', __import__('os').environ['SOURCE_COMMIT'],\n                      '--product', __import__('os').environ['PRODUCT_NAME'],\n                      '--project-path', project_root, '--output', str(output)]\n                  subprocess.run(command, check=True)\n                  args.extend(['--graph', str(output)])\n          if args:\n              subprocess.run([sys.executable, 'scripts/merge_normalized_dependency_graphs.py', *args,\n                  '--output', 'evidence/canonical-inventory/normalized-npm-dependency-graph.json'], check=True)\n          else:\n              print('No supported npm package-lock v2/v3 projects discovered. npm graph status is not_applicable or unsupported; inspect discovery manifest.')\n          PY\n          if [ -s evidence/canonical-inventory/normalized-npm-dependency-graph.json ]; then\n            python - <<'PY'\n          import json\n          from pathlib import Path\n          from jsonschema import Draft202012Validator\n          schema=json.loads(Path('evidence/schemas/dependency-graph.schema.json').read_text())\n          graph=json.loads(Path('evidence/canonical-inventory/normalized-npm-dependency-graph.json').read_text())\n          errors=list(Draft202012Validator(schema).iter_errors(graph))\n          if errors: raise SystemExit('; '.join(e.message for e in errors[:10]))\n          print(f"Merged npm graph validated: {len(graph['modules'])} modules, {len(graph['nodes'])} nodes, {len(graph['edges'])} edges")\n          PY\n          fi\n      - name: Upload canonical inventory and source evidence
         uses: actions/upload-artifact@v4
         with:
           name: eosa-canonical-inventory-${{ github.run_id }}
