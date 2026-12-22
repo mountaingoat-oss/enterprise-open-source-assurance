@@ -1075,6 +1075,103 @@ def assessment_evidence(assessment_id: str, q: str = "", offset: int = 0, limit:
             "scanner_summary":document.get("scanner_summary",{})}
 
 
+@app.get("/api/assessments/{assessment_id}/advisories")
+def assessment_advisory_packages(assessment_id: str, q: str = "", offset: int = 0, limit: int = 100,
+                                 user: str = Depends(current_user)):
+    """List canonical packages with their retained raw OSV advisory counts."""
+    if offset < 0 or limit < 1 or limit > 250:
+        raise HTTPException(400, "Use offset >= 0 and limit between 1 and 250")
+    with database() as conn:
+        inventory_row = conn.execute(text("""
+            SELECT inventory_document FROM assessment_inventory WHERE assessment_id=:id
+        """), {"id": assessment_id}).first()
+        evidence_row = conn.execute(text("""
+            SELECT source_commit, evidence_document FROM assessment_evidence WHERE assessment_id=:id
+        """), {"id": assessment_id}).first()
+    if inventory_row is None:
+        raise HTTPException(404, "Canonical inventory is unavailable for this assessment")
+    if evidence_row is None:
+        raise HTTPException(404, "Raw OSV evidence is unavailable for this assessment")
+    inventory = json.loads(inventory_row[0])
+    evidence = json.loads(evidence_row[1])
+    osv = evidence.get("osv_advisory_evidence") or {}
+    results = osv.get("package_results") if isinstance(osv, dict) else None
+    if not isinstance(results, list):
+        raise HTTPException(404, "This assessment does not contain retained raw OSV package results")
+    packages = {item.get("package_id"): item for item in inventory.get("canonical_packages", [])
+                if isinstance(item, dict) and item.get("package_id")}
+    outcomes = {item.get("package_id"): item for item in results
+                if isinstance(item, dict) and item.get("package_id")}
+    query = q.strip().lower()
+    selected = []
+    for package_id, package in packages.items():
+        outcome = outcomes.get(package_id, {})
+        searchable = " ".join(str(package.get(key) or "") for key in
+                              ("name", "namespace", "version", "purl", "ecosystem"))
+        if query and query not in searchable.lower():
+            continue
+        selected.append({
+            "package_id": package_id, "name": package.get("name"),
+            "namespace": package.get("namespace"), "version": package.get("version"),
+            "ecosystem": package.get("ecosystem"), "purl": package.get("purl"),
+            "query_status": outcome.get("query_status", "missing"),
+            "query_reason": outcome.get("reason"),
+            "advisory_retrieval_status": outcome.get("advisory_retrieval_status"),
+            "advisory_count": len(outcome.get("advisories") or []),
+            "advisory_ids": [item.get("id") for item in outcome.get("advisories") or []
+                             if isinstance(item, dict) and item.get("id")],
+        })
+    selected.sort(key=lambda item: (str(item.get("name") or "").lower(),
+                                    str(item.get("version") or ""), item["package_id"]))
+    return {
+        "assessment_id": assessment_id, "source_commit": evidence_row[0],
+        "package_total": len(packages), "filtered_total": len(selected),
+        "offset": offset, "limit": limit, "packages": selected[offset:offset + limit],
+    }
+
+
+@app.get("/api/assessments/{assessment_id}/advisories/detail")
+def assessment_advisory_detail(assessment_id: str, package_id: str,
+                               user: str = Depends(current_user)):
+    """Return original OSV advisory JSON for one canonical package."""
+    with database() as conn:
+        inventory_row = conn.execute(text("""
+            SELECT inventory_document, vulnerability_document
+            FROM assessment_inventory WHERE assessment_id=:id
+        """), {"id": assessment_id}).first()
+        evidence_row = conn.execute(text("""
+            SELECT source_commit, evidence_document FROM assessment_evidence WHERE assessment_id=:id
+        """), {"id": assessment_id}).first()
+    if inventory_row is None or evidence_row is None:
+        raise HTTPException(404, "Assessment inventory or raw OSV evidence is unavailable")
+    inventory = json.loads(inventory_row[0])
+    vulnerabilities = json.loads(inventory_row[1])
+    evidence = json.loads(evidence_row[1])
+    osv = evidence.get("osv_advisory_evidence") or {}
+    results = osv.get("package_results") if isinstance(osv, dict) else None
+    if not isinstance(results, list):
+        raise HTTPException(404, "This assessment does not contain retained raw OSV package results")
+    package = next((item for item in inventory.get("canonical_packages", [])
+                    if isinstance(item, dict) and item.get("package_id") == package_id), None)
+    if package is None:
+        raise HTTPException(404, "Package does not belong to this assessment")
+    outcome = next((item for item in results
+                    if isinstance(item, dict) and item.get("package_id") == package_id), None)
+    if outcome is None:
+        raise HTTPException(404, "Raw OSV outcome is unavailable for this package")
+    findings = [item for item in vulnerabilities.get("findings", [])
+                if isinstance(item, dict) and item.get("package_id") == package_id]
+    return {
+        "assessment_id": assessment_id, "source_commit": evidence_row[0],
+        "package": package, "query_status": outcome.get("query_status"),
+        "query_reason": outcome.get("reason"),
+        "advisory_retrieval_status": outcome.get("advisory_retrieval_status"),
+        "advisory_fetch_failures": outcome.get("advisory_fetch_failures", []),
+        "advisories": outcome.get("advisories", []),
+        "version_assessments": findings,
+    }
+
+
 @app.post("/api/graphs/ingest/github")
 async def ingest_graph_from_github(request: Request):
     """Persist an immutable, complete dependency-graph snapshot separately from findings."""
