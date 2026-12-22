@@ -6,7 +6,13 @@ on:
       - "scripts/maven_dependency_graph.py"
       - "scripts/maven_transitive_resolver.py"
       - "tests/test_maven_transitive_resolver.py"
+      - "tests/test_normalize_maven_dependency_graph.py"
+      - "scripts/normalize_maven_dependency_graph.py"
+      - "evidence/schemas/dependency-graph.schema.json"
       - "tests/test_maven_dependency_graph.py"
+      - "tests/test_normalize_maven_dependency_graph.py"
+      - "scripts/normalize_maven_dependency_graph.py"
+      - "evidence/schemas/dependency-graph.schema.json"
       - ".github/workflows/dependency-graph-ci.yml"
   push:
     branches: [main]
@@ -32,4 +38,6 @@ jobs:
         with:
           python-version: "3.12"
       - name: Run dependency graph unit tests
-        run: python -m unittest discover -s tests -p "test_maven_*.py" -v
+        run: |
+          python -m unittest discover -s tests -p "test_maven_*.py" -v
+          python -m unittest discover -s tests -p "test_normalize_maven_dependency_graph.py" -v
