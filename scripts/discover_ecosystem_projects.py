@@ -50,10 +50,20 @@ def discover(root: Path) -> dict:
         lock_names = set(spec["lockfiles"])
         manifest_names = set(spec["manifests"])
         relevant = [p for p in files if Path(p).name in lock_names | manifest_names]
-        roots = sorted({str(Path(p).parent.as_posix()) if Path(p).parent.as_posix() != "." else "." for p in relevant})
-        for project_root in roots:
+        lock_roots = {str(Path(p).parent.as_posix()) if Path(p).parent.as_posix() != "." else "."
+                      for p in relevant if Path(p).name in lock_names}
+        manifest_roots = {str(Path(p).parent.as_posix()) if Path(p).parent.as_posix() != "." else "."
+                          for p in relevant if Path(p).name in manifest_names}
+        # A lockfile defines the project root. Descendant manifests belong to that
+        # project (often workspaces) and must not be emitted as independent projects.
+        roots = set(lock_roots)
+        for candidate in manifest_roots:
+            if not any(lock_root == "." or candidate == lock_root or candidate.startswith(lock_root + "/")
+                       for lock_root in lock_roots):
+                roots.add(candidate)
+        for project_root in sorted(roots):
             prefix = "" if project_root == "." else project_root + "/"
-            manifests = sorted(p for p in relevant if p.startswith(prefix) and "/" not in p[len(prefix):] and Path(p).name in manifest_names)
+            manifests = sorted(p for p in relevant if p.startswith(prefix) and Path(p).name in manifest_names)
             locks = sorted(p for p in relevant if p.startswith(prefix) and "/" not in p[len(prefix):] and Path(p).name in lock_names)
             if not manifests and not locks:
                 continue
