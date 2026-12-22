@@ -1168,7 +1168,13 @@ def assessment_advisory_detail(assessment_id: str, package_id: str,
     affected_findings = [item for item in findings if item.get("version_status") == "affected"]
     uncertain_findings = [item for item in findings if item.get("version_status") in
                           {"range_undetermined", "identity_unresolved"}]
-    if uncertain_findings:
+    if (outcome.get("query_status") != "queried"
+            or outcome.get("advisory_retrieval_status") in {"partial", "failed"}):
+        upgrade_guidance.update({
+            "status": "requires_validation", "reason":
+            "OSV query or advisory retrieval was incomplete; a reliable upgrade target cannot be derived.",
+        })
+    elif uncertain_findings:
         upgrade_guidance.update({
             "status": "requires_validation", "reason":
             "At least one matched advisory has an undetermined or unresolved version assessment.",
