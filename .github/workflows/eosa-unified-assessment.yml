@@ -111,9 +111,48 @@ jobs:
       batch_count: ${{ inputs.batch_count }}
       max_parallel: ${{ inputs.max_parallel }}
 
+  stage-1c-npm:
+    name: "Stage 1C — npm dependency graph evidence"
+    needs: pin-source
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout exact NiFi source revision
+        uses: actions/checkout@v4
+        with:
+          repository: mountaingoat-oss/nifi
+          ref: ${{ needs.pin-source.outputs.source_commit }}
+          path: nifi
+          persist-credentials: false
+      - name: Verify source revision and collect npm lockfile evidence
+        working-directory: nifi
+        env:
+          EXPECTED_SOURCE_COMMIT: ${{ needs.pin-source.outputs.source_commit }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE_COMMIT"
+          mkdir -p ../npm-stage1-evidence
+          if [ -f package-lock.json ]; then
+            echo "applicable=true" > ../npm-stage1-evidence/collection-status.txt
+            cp package-lock.json ../npm-stage1-evidence/
+            find . -type d -name node_modules -prune -o -type f -name package.json -print0 | tar --null -czf ../npm-stage1-evidence/npm-manifests.tar.gz --files-from -
+            echo "Root package-lock.json and workspace manifests collected."
+          else
+            echo "applicable=false" > ../npm-stage1-evidence/collection-status.txt
+            echo "No root package-lock.json; npm graph is not applicable."
+          fi
+          printf '%s\n' "$EXPECTED_SOURCE_COMMIT" > ../npm-stage1-evidence/source-commit.txt
+      - name: Upload npm graph source evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: eosa-npm-source-evidence-${{ github.run_id }}
+          path: npm-stage1-evidence/
+          if-no-files-found: error
+          retention-days: 90
+
   stage-2-inventory:
     name: "Stage 2 — Canonical inventory reconciliation"
-    needs: [pin-source, stage-1a-syft, stage-1b-maven]
+    needs: [pin-source, stage-1a-syft, stage-1b-maven, stage-1c-npm]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -187,24 +226,28 @@ jobs:
               raise SystemExit(f"Normalized graph failed schema validation ({len(errors)} errors)")
           print(f"Normalized graph schema validation passed: {len(graph['modules'])} modules, {len(graph['nodes'])} nodes, {len(graph['edges'])} edges")
           PY
-      - name: Checkout pinned source for npm lockfile discovery
-        uses: actions/checkout@v4
+      - name: Download Stage 1C npm graph source evidence
+        uses: actions/download-artifact@v4
         with:
-          repository: mountaingoat-oss/nifi
-          ref: ${{ needs.pin-source.outputs.source_commit }}
-          path: nifi-source
-          persist-credentials: false
-      - name: Generate normalized npm dependency graph when package-lock is present
+          name: eosa-npm-source-evidence-${{ github.run_id }}
+          path: evidence/npm-stage1
+      - name: Verify npm evidence and generate normalized npm dependency graph
+        env:
+          SOURCE_COMMIT: ${{ needs.pin-source.outputs.source_commit }}
         run: |
           set -euo pipefail
-          if [ -f nifi-source/package-lock.json ]; then
+          test "$(cat evidence/npm-stage1/source-commit.txt)" = "$SOURCE_COMMIT"
+          if grep -q '^applicable=true$' evidence/npm-stage1/collection-status.txt; then
+            mkdir -p nifi-npm-source
+            cp evidence/npm-stage1/package-lock.json nifi-npm-source/package-lock.json
+            tar -xzf evidence/npm-stage1/npm-manifests.tar.gz -C nifi-npm-source
             python scripts/normalize_npm_dependency_graph.py \
-              --lockfile nifi-source/package-lock.json \
+              --lockfile nifi-npm-source/package-lock.json \
               --inventory evidence/canonical-inventory/canonical-inventory.json \
-              --root nifi-source \
+              --root nifi-npm-source \
               --assessment-id "$GITHUB_RUN_ID" \
               --source-repository "mountaingoat-oss/nifi" \
-              --source-commit "${{ needs.pin-source.outputs.source_commit }}" \
+              --source-commit "$SOURCE_COMMIT" \
               --product "$PRODUCT_NAME" \
               --output evidence/canonical-inventory/normalized-npm-dependency-graph.json
             python - <<'PY'
@@ -216,9 +259,10 @@ jobs:
           errors = list(Draft202012Validator(schema).iter_errors(graph))
           if errors:
               raise SystemExit("Normalized npm graph schema validation failed: " + "; ".join(e.message for e in errors[:10]))
+          print(f"npm graph schema validation passed: {len(graph['modules'])} modules, {len(graph['nodes'])} nodes, {len(graph['edges'])} edges")
           PY
           else
-            echo "No root package-lock.json found; npm graph collection is not applicable for this source revision."
+            echo "npm graph not applicable: Stage 1C found no root package-lock.json."
           fi
       - name: Upload canonical inventory and source evidence
         uses: actions/upload-artifact@v4
@@ -377,7 +421,7 @@ jobs:
           manifest={"schema_version":"1.0","assessment_id":"${{ github.run_id }}",
             "source_repository":"mountaingoat-oss/nifi","source_commit":os.environ["SOURCE_COMMIT"],
             "workflow_run":"${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}",
-            "stages":{"1A":"syft_sbom","1B":"batched_maven_dependency_graph",
+            "stages":{"1A":"syft_sbom","1B":"batched_maven_dependency_graph","1C":"npm_lockfile_dependency_graph",
               "2":"canonical_inventory_reconciliation","3":"single_osv_vulnerability_assessment",
               "4":"dashboard_ingestion_and_dependency_graph_persistence"},
             "artifacts":[{"path":str(p.relative_to(root)),"sha256":hashlib.sha256(p.read_bytes()).hexdigest(),
