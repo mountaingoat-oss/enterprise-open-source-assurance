@@ -41,6 +41,17 @@ class RepositoryDiscoveryTests(unittest.TestCase):
             self.assertFalse(any("node_modules" in root for _, root in projects))
             self.assertEqual("entire_repository", result["discovery_scope"])
 
+    def test_workspace_manifests_stay_with_lockfile_project(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / 'frontend' / 'packages' / 'web').mkdir(parents=True)
+            (root / 'frontend' / 'package.json').write_text('{}')
+            (root / 'frontend' / 'package-lock.json').write_text('{}')
+            (root / 'frontend' / 'packages' / 'web' / 'package.json').write_text('{}')
+            result = discover(root)
+            npm_projects = [p for p in result['projects'] if p['ecosystem'] == 'npm']
+            self.assertEqual(1, len(npm_projects))
+            self.assertIn('frontend/packages/web/package.json', npm_projects[0]['manifest_paths'])
     def test_records_manifest_without_lockfile(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
