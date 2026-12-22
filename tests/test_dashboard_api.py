@@ -42,39 +42,57 @@ class DashboardApiTests(unittest.TestCase):
             "edges": [{"edge_id": "e1", "from_node_id": "n1", "to_node_id": "n2", "relationship": "depends_on", "scope": "production", "resolution_status": "selected", "source_evidence": [{"file": "package-lock.json", "evidence_type": "lockfile"}], "attributes": {"module_selector": "."}}],
         }
         metadata = {key: value for key, value in graph.items() if key not in ("modules", "nodes", "edges")}
-        chunk = {
+        parts = [
+            {"modules": graph["modules"], "nodes": [], "edges": []},
+            {"modules": [], "nodes": graph["nodes"], "edges": []},
+            {"modules": [], "nodes": [], "edges": graph["edges"]},
+        ]
+        chunks = [{
             "assessment_id": assessment_id, "ecosystem": "npm", "source_commit": commit,
-            "product": "Apache NiFi", "chunk_index": 0, "total_chunks": 1,
-            "graph_metadata": metadata, "modules": graph["modules"],
-            "nodes": graph["nodes"], "edges": graph["edges"],
-        }
-        first = self.client.post("/api/graphs/normalized/ingest/chunk", json=chunk, headers=headers)
+            "product": "Apache NiFi", "chunk_index": index, "total_chunks": len(parts),
+            "graph_metadata": metadata, **part,
+        } for index, part in enumerate(parts)]
+
+        first = self.client.post("/api/graphs/normalized/ingest/chunk", json=chunks[0], headers=headers)
         self.assertEqual(first.status_code, 200, first.text)
         self.assertFalse(first.json()["duplicate"])
+        for chunk in chunks[1:]:
+            uploaded = self.client.post("/api/graphs/normalized/ingest/chunk", json=chunk, headers=headers)
+            self.assertEqual(uploaded.status_code, 200, uploaded.text)
+
         progress = self.client.get(
             f"/api/graphs/normalized/ingest/status/{assessment_id}", headers=headers)
         self.assertEqual(progress.status_code, 200, progress.text)
         self.assertEqual(progress.json()["status"], "in_progress")
         self.assertEqual(progress.json()["graphs"]["npm"]["status"], "ready_to_finalize")
-        self.assertEqual(progress.json()["graphs"]["npm"]["staged_chunks"], 1)
+        self.assertEqual(progress.json()["graphs"]["npm"]["staged_chunks"], 3)
         self.assertEqual(progress.json()["graphs"]["npm"]["nodes"], 2)
-        retry = self.client.post("/api/graphs/normalized/ingest/chunk", json=chunk, headers=headers)
+
+        retry = self.client.post("/api/graphs/normalized/ingest/chunk", json=chunks[1], headers=headers)
         self.assertEqual(retry.status_code, 200, retry.text)
         self.assertTrue(retry.json()["duplicate"])
         incomplete = self.client.post("/api/graphs/normalized/ingest/finalize", json={
-            "assessment_id": assessment_id, "ecosystem": "npm", "expected_chunks": 2}, headers=headers)
+            "assessment_id": assessment_id, "ecosystem": "npm", "expected_chunks": 4}, headers=headers)
         self.assertEqual(incomplete.status_code, 409, incomplete.text)
+
         finalized = self.client.post("/api/graphs/normalized/ingest/finalize", json={
-            "assessment_id": assessment_id, "ecosystem": "npm", "expected_chunks": 1}, headers=headers)
+            "assessment_id": assessment_id, "ecosystem": "npm", "expected_chunks": 3}, headers=headers)
         self.assertEqual(finalized.status_code, 200, finalized.text)
         self.assertEqual(finalized.json()["status"], "persisted")
         self.assertEqual(finalized.json()["nodes"], 2)
+
         completed = self.client.get(
             f"/api/graphs/normalized/ingest/status/{assessment_id}", headers=headers)
         self.assertEqual(completed.status_code, 200, completed.text)
         self.assertEqual(completed.json()["status"], "completed")
         self.assertEqual(completed.json()["graphs"]["npm"]["status"], "completed")
         self.assertEqual(completed.json()["graphs"]["npm"]["nodes"], 2)
+
+        finalized_retry = self.client.post("/api/graphs/normalized/ingest/finalize", json={
+            "assessment_id": assessment_id, "ecosystem": "npm", "expected_chunks": 3}, headers=headers)
+        self.assertEqual(finalized_retry.status_code, 200, finalized_retry.text)
+        self.assertTrue(finalized_retry.json()["duplicate"])
+
         listed = self.client.get(f"/api/assessments/{assessment_id}/normalized-graphs")
         self.assertEqual(listed.status_code, 200, listed.text)
         self.assertEqual(["npm"], [item["ecosystem"] for item in listed.json()["graphs"]])
