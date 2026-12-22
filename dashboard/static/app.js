@@ -118,13 +118,15 @@ function renderAssessmentPackages(){
 }
 function renderAssessmentPackageDetail(p,d){
  if(!d)return '<div class="empty">Loading original OSV advisory records…</div>';
+ const guidance=d.upgrade_guidance||{};
+ const guidanceHtml='<div class="upgrade-guidance '+esc(guidance.status||"unknown")+'"><b>Upgrade guidance: '+esc((guidance.status||"unknown").replaceAll("_"," "))+'</b><div>Installed: '+esc(guidance.installed_version||p.version||"Unknown")+(guidance.candidate_version?' · Candidate fixed version: '+esc(guidance.candidate_version):"")+'</div><small>'+esc(guidance.reason||"No upgrade guidance available.")+'</small></div>';
  const failures=(d.advisory_fetch_failures||[]).map(x=>'<div class="assessment-warning">'+esc(x.advisory_id)+': '+esc(x.reason)+'</div>').join("");
  const advisories=(d.advisories||[]).map((a,i)=>{
   const finding=(d.version_assessments||[]).find(f=>f.advisory_id===a.id)||{};
   const fixed=[...new Set((a.affected||[]).flatMap(x=>(x.ranges||[]).flatMap(r=>(r.events||[]).filter(e=>e.fixed).map(e=>e.fixed))))];
   return '<button type="button" class="assessment-advisory-link" data-advisory="'+i+'" data-package="'+esc(p.package_id)+'"><span><b>'+esc(a.id||"OSV advisory")+'</b><small>'+esc(a.summary||"Open original advisory details")+'</small></span><span class="assessment-advisory-meta">'+esc(finding.version_status||"not evaluated")+(fixed.length?" · fixed: "+esc(fixed.join(", ")):"")+'</span></button>';
  }).join("");
- return '<div class="assessment-detail-meta"><span>Query: <b>'+esc(d.query_status||"unknown")+'</b></span><span>Retrieval: <b>'+esc(d.advisory_retrieval_status||"unknown")+'</b></span><span>Installed: <b>'+esc(p.version||"Unknown")+'</b></span></div>'+(d.query_reason?'<p class="assessment-reason">'+esc(d.query_reason)+'</p>':"")+(failures||"")+(advisories||'<div class="empty">No complete advisory documents were returned for this package.</div>');
+ return '<div class="assessment-detail-meta"><span>Query: <b>'+esc(d.query_status||"unknown")+'</b></span><span>Retrieval: <b>'+esc(d.advisory_retrieval_status||"unknown")+'</b></span><span>Installed: <b>'+esc(p.version||"Unknown")+'</b></span></div>'+(d.query_reason?'<p class="assessment-reason">'+esc(d.query_reason)+'</p>':"")+guidanceHtml+(failures||"")+(advisories||'<div class="empty">No complete advisory documents were returned for this package.</div>');
 }
 async function toggleAssessmentPackage(index,forceOpen=null){
  const p=assessmentPackages[index];if(!p)return;
