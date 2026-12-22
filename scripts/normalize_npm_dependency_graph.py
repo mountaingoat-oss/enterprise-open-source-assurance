@@ -147,8 +147,8 @@ def normalize_npm_lock(lock: dict, inventory: dict, root: Path, assessment_id: s
         modules.append({
             "module_id": module_id, "module_name": name, "module_version": version,
             "module_path": module_path, "root_node_ids": [node_records[root_key]["node_id"]],
-            "source_files": [f"{module_path + '/' if selector else ''}package.json",
-                             f"{module_path + '/' if selector else ''}package-lock.json"],
+            "source_files": [f"{project_path}/{selector + '/' if selector else ''}package.json" if project_path != "." else f"{selector + '/' if selector else ''}package.json",
+                             f"{project_path}/{selector + '/' if selector else ''}package-lock.json" if project_path != "." else f"{selector + '/' if selector else ''}package-lock.json"],
             "collection_status": "complete",
         })
 
