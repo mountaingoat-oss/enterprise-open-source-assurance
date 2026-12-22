@@ -46,7 +46,7 @@ def _resolve(parent_key: str, dependency: str, packages: dict) -> str | None:
 
 
 def normalize_npm_lock(lock: dict, inventory: dict, root: Path, assessment_id: str,
-                       source_repository: str, source_commit: str, product: str) -> dict:
+                       source_repository: str, source_commit: str, product: str, project_path: str = ".") -> dict:
     if lock.get("lockfileVersion") not in (2, 3):
         raise ValueError("Only npm package-lock.json lockfileVersion 2 and 3 are supported")
     packages = lock.get("packages")
@@ -84,7 +84,7 @@ def normalize_npm_lock(lock: dict, inventory: dict, root: Path, assessment_id: s
             name, version = _package_name(key, entry), entry.get("version")
         purl = npm_purl(name, str(version)) if version else None
         node_records[key] = {
-            "node_id": stable_id("npm", key or "."),
+            "node_id": stable_id("npm", project_path + ":" + (key or ".")),
             "identity_status": "resolved" if purl else "unresolved",
             "package_name": name or key or root_name,
             "version": str(version) if version else None,
@@ -103,7 +103,7 @@ def normalize_npm_lock(lock: dict, inventory: dict, root: Path, assessment_id: s
         root_key = selector
         if root_key not in node_records:
             raise ValueError(f"Workspace root {selector!r} is absent from package-lock")
-        module_id = stable_id("module", selector or ".")
+        module_id = stable_id("module", project_path + ":" + (selector or "."))
         module_edges = []
         queue = [root_key]
         visited = set()
@@ -129,7 +129,7 @@ def normalize_npm_lock(lock: dict, inventory: dict, root: Path, assessment_id: s
                     if edge_key not in edge_seen:
                         edge_seen.add(edge_key)
                         edge = {
-                            "edge_id": stable_id("edge", "\0".join(edge_key)),
+                            "edge_id": stable_id("edge", project_path + ":" + "\0".join(edge_key)),
                             "from_node_id": node_records[parent]["node_id"],
                             "to_node_id": node_records[target]["node_id"],
                             "relationship": relationship, "scope": scope,
@@ -182,11 +182,12 @@ def main() -> int:
     parser.add_argument("--source-commit", required=True)
     parser.add_argument("--product", required=True)
     parser.add_argument("--output", required=True)
+    parser.add_argument("--project-path", default=".")
     args = parser.parse_args()
     lock = json.loads(Path(args.lockfile).read_text(encoding="utf-8"))
     inventory = json.loads(Path(args.inventory).read_text(encoding="utf-8"))
     graph = normalize_npm_lock(lock, inventory, Path(args.root), args.assessment_id,
-                               args.source_repository, args.source_commit, args.product)
+                               args.source_repository, args.source_commit, args.product, args.project_path)
     output = Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(graph, indent=2, sort_keys=True) + "\n", encoding="utf-8")
