@@ -36,10 +36,10 @@ class DashboardApiTests(unittest.TestCase):
             "source_repository": "mountaingoat-oss/nifi", "source_commit": commit,
             "product": "Apache NiFi", "collector": {"name": "test", "version": "1"},
             "ecosystem": "npm", "collection_status": "complete",
-            "completeness": {"modules_collected": 1, "nodes_collected": 1, "edges_collected": 0},
+            "completeness": {"modules_collected": 1, "nodes_collected": 2, "edges_collected": 1},
             "modules": [{"module_id": "m1", "module_name": "web", "root_node_ids": ["n1"], "source_files": ["package.json"], "collection_status": "complete"}],
-            "nodes": [{"node_id": "n1", "identity_status": "resolved", "package_name": "web", "version": "1.0.0", "purl": "pkg:npm/web@1.0.0", "canonical_package_id": "pkg-1", "source_evidence": [{"file": "package.json", "evidence_type": "manifest"}]}],
-            "edges": [],
+            "nodes": [{"node_id": "n1", "identity_status": "resolved", "package_name": "web", "version": "1.0.0", "purl": "pkg:npm/web@1.0.0", "canonical_package_id": None, "source_evidence": [{"file": "package.json", "evidence_type": "manifest"}]}, {"node_id": "n2", "identity_status": "resolved", "package_name": "left-pad", "version": "1.3.0", "purl": "pkg:npm/left-pad@1.3.0", "canonical_package_id": "pkg-1", "source_evidence": [{"file": "package-lock.json", "evidence_type": "lockfile"}]}],
+            "edges": [{"edge_id": "e1", "from_node_id": "n1", "to_node_id": "n2", "relationship": "depends_on", "scope": "production", "resolution_status": "selected", "source_evidence": [{"file": "package-lock.json", "evidence_type": "lockfile"}], "attributes": {"module_selector": "."}}],
         }
         first = self.client.post("/api/graphs/normalized/ingest", json=graph, headers=headers)
         self.assertEqual(first.status_code, 200, first.text)
@@ -50,6 +50,10 @@ class DashboardApiTests(unittest.TestCase):
         listed = self.client.get(f"/api/assessments/{assessment_id}/normalized-graphs")
         self.assertEqual(listed.status_code, 200, listed.text)
         self.assertEqual(["npm"], [item["ecosystem"] for item in listed.json()["graphs"]])
+        context = self.client.get(f"/api/assessments/{assessment_id}/dependency-context/pkg-1")
+        self.assertEqual(context.status_code, 200, context.text)
+        self.assertEqual("web", context.json()["module_associations"][0]["module_name"])
+        self.assertEqual(["web", "left-pad"], [node["package_name"] for node in context.json()["module_associations"][0]["paths"][0]])
 
     def test_health_and_local_identity(self):
         health = self.client.get("/api/health")
