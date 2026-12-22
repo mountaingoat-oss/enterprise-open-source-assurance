@@ -103,7 +103,7 @@ async function loadAssessmentPackages(reset=true){
  if(!id)return;
  if(reset){assessmentOffset=0;assessmentPackages=[];assessmentDetails.clear();assessmentExpanded.clear();$("assessmentPackages").innerHTML='<div class="empty">Loading package outcomes…</div>'}
  try{
-  const params=new URLSearchParams({q:query,outcome:assessmentOutcomeFilter,offset:String(assessmentOffset),limit:"100"});
+  const params=new URLSearchParams({q:query,outcome_filter:assessmentOutcomeFilter,offset:String(assessmentOffset),limit:"100"});
   const d=await api("/api/assessments/"+encodeURIComponent(id)+"/advisories?"+params);
   // Search input and assessment selection can change while requests are in flight.
   // Ignore stale responses so an earlier page cannot append duplicate package rows.
