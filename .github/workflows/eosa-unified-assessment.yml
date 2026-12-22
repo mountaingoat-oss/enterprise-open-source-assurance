@@ -111,7 +111,54 @@ jobs:
       batch_count: ${{ inputs.batch_count }}
       max_parallel: ${{ inputs.max_parallel }}
 
-  stage-1c-discovery:\n    name: "Stage 1C — Repository-wide ecosystem discovery"\n    needs: pin-source\n    runs-on: ubuntu-latest\n    timeout-minutes: 20\n    steps:\n      - name: Checkout exact source revision\n        uses: actions/checkout@v4\n        with:\n          repository: mountaingoat-oss/nifi\n          ref: ${{ needs.pin-source.outputs.source_commit }}\n          path: source\n          persist-credentials: false\n      - name: Checkout EOSA discovery tooling\n        uses: actions/checkout@v4\n        with:\n          path: eosa\n          persist-credentials: false\n      - name: Discover ecosystem projects across the entire repository\n        env:\n          EXPECTED_SOURCE_COMMIT: ${{ needs.pin-source.outputs.source_commit }}\n        run: |\n          set -euo pipefail\n          test "$(git -C source rev-parse HEAD)" = "$EXPECTED_SOURCE_COMMIT"\n          python eosa/scripts/discover_ecosystem_projects.py --root source --output ecosystem-discovery/ecosystem-discovery.json\n          python - <<'PY'\n          import json, tarfile\n          from pathlib import Path\n          root = Path('source')\n          doc = json.loads(Path('ecosystem-discovery/ecosystem-discovery.json').read_text())\n          paths = sorted({p for project in doc['projects'] for p in project['manifest_paths'] + project['lockfile_paths']})\n          with tarfile.open('ecosystem-discovery/source-evidence.tar.gz', 'w:gz') as archive:\n              for relative in paths:\n                  path = root / relative\n                  if path.is_file() and not path.is_symlink():\n                      archive.add(path, arcname=relative, recursive=False)\n          print(json.dumps({'projects_discovered': doc['projects_discovered'], 'ecosystem_project_counts': doc['ecosystem_project_counts'], 'captured_files': len(paths)}, indent=2))\n          PY\n          printf '%s\\n' "$EXPECTED_SOURCE_COMMIT" > ecosystem-discovery/source-commit.txt\n      - name: Upload repository-wide ecosystem discovery evidence\n        uses: actions/upload-artifact@v4\n        with:\n          name: eosa-ecosystem-discovery-${{ github.run_id }}\n          path: ecosystem-discovery/\n          if-no-files-found: error\n          retention-days: 90\n  stage-2-inventory:
+  stage-1c-discovery:
+    name: "Stage 1C — Repository-wide ecosystem discovery"
+    needs: pin-source
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout exact source revision
+        uses: actions/checkout@v4
+        with:
+          repository: mountaingoat-oss/nifi
+          ref: ${{ needs.pin-source.outputs.source_commit }}
+          path: source
+          persist-credentials: false
+      - name: Checkout EOSA discovery tooling
+        uses: actions/checkout@v4
+        with:
+          path: eosa
+          persist-credentials: false
+      - name: Discover ecosystem projects across the entire repository
+        env:
+          EXPECTED_SOURCE_COMMIT: ${{ needs.pin-source.outputs.source_commit }}
+        run: |
+          set -euo pipefail
+          test "$(git -C source rev-parse HEAD)" = "$EXPECTED_SOURCE_COMMIT"
+          python eosa/scripts/discover_ecosystem_projects.py --root source --output ecosystem-discovery/ecosystem-discovery.json
+          python - <<'PY'
+          import json, tarfile
+          from pathlib import Path
+          root = Path('source')
+          doc = json.loads(Path('ecosystem-discovery/ecosystem-discovery.json').read_text())
+          paths = sorted({p for project in doc['projects'] for p in project['manifest_paths'] + project['lockfile_paths']})
+          with tarfile.open('ecosystem-discovery/source-evidence.tar.gz', 'w:gz') as archive:
+              for relative in paths:
+                  path = root / relative
+                  if path.is_file() and not path.is_symlink():
+                      archive.add(path, arcname=relative, recursive=False)
+          print(json.dumps({'projects_discovered': doc['projects_discovered'], 'ecosystem_project_counts': doc['ecosystem_project_counts'], 'captured_files': len(paths)}, indent=2))
+          PY
+          printf '%s\
+' "$EXPECTED_SOURCE_COMMIT" > ecosystem-discovery/source-commit.txt
+      - name: Upload repository-wide ecosystem discovery evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: eosa-ecosystem-discovery-${{ github.run_id }}
+          path: ecosystem-discovery/
+          if-no-files-found: error
+          retention-days: 90
+  stage-2-inventory:
     name: "Stage 2 — Canonical inventory reconciliation"
     needs: [pin-source, stage-1a-syft, stage-1b-maven, stage-1c-discovery]
     runs-on: ubuntu-latest
