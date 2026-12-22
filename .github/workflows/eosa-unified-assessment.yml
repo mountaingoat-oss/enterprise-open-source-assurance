@@ -350,6 +350,21 @@ jobs:
             --assessment-id "${{ github.run_id }}" \
             --source-commit "${{ needs.pin-source.outputs.source_commit }}" \
             --product "$PRODUCT_NAME"
+      - name: Persist normalized ecosystem dependency graphs
+        run: |
+          set -euo pipefail
+          args=()
+          if [ -s unified-assessment/canonical-inventory/normalized-dependency-graph.json ]; then
+            args+=(--graph unified-assessment/canonical-inventory/normalized-dependency-graph.json)
+          fi
+          if [ -s unified-assessment/canonical-inventory/normalized-npm-dependency-graph.json ]; then
+            args+=(--graph unified-assessment/canonical-inventory/normalized-npm-dependency-graph.json)
+          fi
+          if [ ${#args[@]} -gt 0 ]; then
+            python scripts/ingest_normalized_dependency_graph.py "${args[@]}"
+          else
+            echo "No normalized ecosystem graph documents were produced."
+          fi
       - name: Write unified assessment manifest
         env:
           SOURCE_COMMIT: ${{ needs.pin-source.outputs.source_commit }}
