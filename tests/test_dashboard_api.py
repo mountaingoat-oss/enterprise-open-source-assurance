@@ -37,7 +37,7 @@ class DashboardApiTests(unittest.TestCase):
             "product": "Apache NiFi", "collector": {"name": "test", "version": "1"},
             "ecosystem": "npm", "collection_status": "complete",
             "completeness": {"modules_collected": 1, "nodes_collected": 2, "edges_collected": 1},
-            "modules": [{"module_id": "m1", "module_name": "web", "root_node_ids": ["n1"], "source_files": ["package.json"], "collection_status": "complete"}],
+            "modules": [{"module_id": "m1", "module_name": "web", "module_path": ".", "root_node_ids": ["n1"], "source_files": ["package.json"], "collection_status": "complete"}],
             "nodes": [{"node_id": "n1", "identity_status": "resolved", "package_name": "web", "version": "1.0.0", "purl": "pkg:npm/web@1.0.0", "canonical_package_id": None, "source_evidence": [{"file": "package.json", "evidence_type": "manifest"}]}, {"node_id": "n2", "identity_status": "resolved", "package_name": "left-pad", "version": "1.3.0", "purl": "pkg:npm/left-pad@1.3.0", "canonical_package_id": "pkg-1", "source_evidence": [{"file": "package-lock.json", "evidence_type": "lockfile"}]}],
             "edges": [{"edge_id": "e1", "from_node_id": "n1", "to_node_id": "n2", "relationship": "depends_on", "scope": "production", "resolution_status": "selected", "source_evidence": [{"file": "package-lock.json", "evidence_type": "lockfile"}], "attributes": {"module_selector": "."}}],
         }
