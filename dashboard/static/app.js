@@ -1,5 +1,5 @@
 const $=id=>document.getElementById(id);let dashboard=null,activeFinding=null,activeGraph=null,activeModule=null,activeModuleData=null,selectedDependency=null,modulesCache=[],moduleRequestId=0,graphRiskIndex={};const esc=v=>String(v??"—").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));const latest=f=>(f.observation_history||[]).slice(-1)[0]||{};async function api(url,options={}){const r=await fetch(url,{...options,headers:{"Content-Type":"application/json",...(options.headers||{})}});if(!r.ok){let m=r.statusText;try{m=(await r.json()).detail||m}catch{}throw new Error(m)}return r.json()}
-function showView(name){document.querySelectorAll(".view").forEach(x=>x.classList.toggle("active",x.id===name));document.querySelectorAll(".nav").forEach(x=>x.classList.toggle("active",x.dataset.view===name));$("pageTitle").textContent=({overview:"Assurance overview",graph:"Dependency graph explorer",remediation:"Remediation workspace",findings:"Findings register",evidence:"Assessment evidence",inventory:"Canonical package inventory"})[name];if(name==="graph")loadGraphs();if(name==="inventory")loadInventory();if(name==="evidence")loadEvidence();if(name==="remediation")loadRemediation();if(name==="findings")renderFindings()}document.querySelectorAll(".nav").forEach(b=>b.onclick=()=>showView(b.dataset.view));document.querySelectorAll("[data-go]").forEach(b=>b.onclick=()=>showView(b.dataset.go));
+function showView(name){document.querySelectorAll(".view").forEach(x=>x.classList.toggle("active",x.id===name));document.querySelectorAll(".nav").forEach(x=>x.classList.toggle("active",x.dataset.view===name));$("pageTitle").textContent=({overview:"Assurance overview",graph:"Dependency graph explorer",remediation:"Remediation workspace",findings:"Findings register",evidence:"Assessment evidence",inventory:"Canonical package inventory",assessment:"Assessment explorer"})[name];if(name==="assessment")loadAssessmentPage();if(name==="graph")loadGraphs();if(name==="inventory")loadInventory();if(name==="evidence")loadEvidence();if(name==="remediation")loadRemediation();if(name==="findings")renderFindings()}document.querySelectorAll(".nav").forEach(b=>b.onclick=()=>showView(b.dataset.view));document.querySelectorAll("[data-go]").forEach(b=>b.onclick=()=>showView(b.dataset.go));
 async function load(){try{const [d,me]=await Promise.all([api("/api/dashboard"),api("/api/me")]);dashboard=d;$("userLabel").textContent=me.email;$("health").textContent="Connected · "+dashboard.assessment_history.length+" assessments";renderOverview();loadAssessmentPriority();if($("findings").classList.contains("active"))renderFindings(true)}catch(e){$("health").textContent="API unavailable";console.error(e)}}
 function renderOverview(){const d=dashboard;$("product").textContent=d.product;$("updated").textContent="Register updated "+new Date(d.updated_at).toLocaleString();$("mTotal").textContent=d.total;$("mPriority").textContent=d.critical_high||0;$("mMapped").textContent=d.mapped_count||0;$("mUnresolved").textContent=d.unresolved_count||0;$("assessments").innerHTML=d.assessment_history.slice().reverse().map(a=>'<div class="assessment-item"><div><b>'+esc(a.assessment_id)+'</b><small>'+esc(a.source_commit||"Commit unavailable")+' · '+esc(new Date(a.observed_at).toLocaleString())+'</small></div><span class="tag">'+esc(a.findings_observed)+' findings</span></div>').join("")||'<div class="empty">No assessments ingested.</div>';$("remediationStats").innerHTML=Object.entries(d.remediation||{}).map(([k,v])=>'<div class="stat-row"><span>'+esc(k.replaceAll("_"," "))+'</span><b>'+v+'</b></div>').join("")||'<div class="empty">No remediation events.</div>';$("priorityRows").innerHTML=table(d.priority_findings||[]);bindRows("priorityRows")}
 async function loadAssessmentPriority(){
@@ -77,6 +77,92 @@ function renderDependencyDetail(coordinate){
  host.innerHTML='<div class="dependency-inspector-head"><div><span class="eyebrow">DEPENDENCY DETAILS</span><h3>'+esc(coordinate)+'</h3></div><span class="scope-tag">'+esc(scope)+'</span></div><div class="dependency-facts"><div><small>Group ID</small><b>'+esc(group)+'</b></div><div><small>Artifact ID</small><b>'+esc(artifact)+'</b></div><div><small>Resolved version</small><b>'+esc(version)+'</b></div><div><small>Maven scope</small><b>'+esc(scope)+'</b></div></div><div class="applicability-summary '+overall+'"><span>Overall applicability</span><strong>'+overallText+'</strong><small>'+findings.length+' correlated advisory record(s) · '+(overall==="affected"?"At least one record identifies this version as affected.":overall==="unknown"?"Evidence is incomplete; do not treat this as safe.":overall==="not-affected"?"All correlated records have comparable ranges excluding this version.":"No advisory was correlated to this exact dependency in this assessment.")+'</small></div><div class="vulnerability-section"><h4>Vulnerability intelligence · '+findings.length+' matched finding(s) in this assessment</h4>'+(cards||'<div class="empty compact-empty">No finding is correlated to this dependency in the selected assessment. This does not prove the dependency is vulnerability-free.</div>')+'</div><p class="inspector-note">A selected dependency path establishes dependency presence, not vulnerable-code reachability or exploitability. Unknown applicability requires evidence review.</p>'
 }
 $("findPath").onclick=async()=>{try{const d=await api("/api/graphs/"+encodeURIComponent(activeGraph)+"/paths?"+new URLSearchParams({selector:activeModule,source:$("pathSource").value.trim(),target:$("pathTarget").value.trim()}));$("pathResult").textContent=d.paths.length?d.paths.map(p=>p.join("\n ↓\n")).join("\n\n"):"No selected path found. "+d.semantics}catch(e){$("pathResult").textContent=e.message}};
+
+
+let assessmentPackages=[],assessmentDetails=new Map(),assessmentOffset=0,assessmentTotal=0,assessmentSearchDebounce;
+async function loadAssessmentPage(){
+ try{
+  const d=await api("/api/dashboard"),select=$("assessmentSelect"),old=select.value;
+  select.innerHTML='<option value="">Select assessment</option>'+d.assessment_history.slice().reverse().map(a=>'<option value="'+esc(a.assessment_id)+'">'+esc(a.assessment_id)+' · '+esc((a.source_commit||"").slice(0,10))+'</option>').join("");
+  if(old&&[...select.options].some(o=>o.value===old))select.value=old;
+  else if(select.options.length>1)select.selectedIndex=1;
+  if(select.value)await loadAssessmentPackages(true);
+ }catch(e){$("assessmentMessage").textContent=e.message}
+}
+$("assessmentSelect").onchange=()=>loadAssessmentPackages(true);
+$("assessmentSearch").oninput=()=>{clearTimeout(assessmentSearchDebounce);assessmentSearchDebounce=setTimeout(()=>loadAssessmentPackages(true),250)};
+async function loadAssessmentPackages(reset=true){
+ const id=$("assessmentSelect").value;if(!id)return;
+ if(reset){assessmentOffset=0;assessmentPackages=[];assessmentDetails.clear();$("assessmentPackages").innerHTML='<div class="empty">Loading package outcomes…</div>'}
+ try{
+  const params=new URLSearchParams({q:$("assessmentSearch").value.trim(),offset:String(assessmentOffset),limit:"100"});
+  const d=await api("/api/assessments/"+encodeURIComponent(id)+"/advisories?"+params);
+  if(reset)$("assessmentPackages").innerHTML="";
+  assessmentPackages=assessmentPackages.concat(d.packages||[]);
+  assessmentTotal=d.filtered_total;
+  $("assessmentMessage").textContent="Assessment "+d.assessment_id+" · source commit "+d.source_commit+" · Original OSV evidence";
+  $("assessmentCount").textContent=d.filtered_total+" matching packages · showing "+assessmentPackages.length+" of "+d.package_total+" total";
+  renderAssessmentPackages();
+ }catch(e){$("assessmentMessage").textContent=e.message;if(reset)$("assessmentPackages").innerHTML='<div class="empty">'+esc(e.message)+'</div>'}
+}
+function renderAssessmentPackages(){
+ const host=$("assessmentPackages");
+ host.innerHTML=assessmentPackages.map((p,i)=>{
+  const open=assessmentDetails.has(p.package_id),state=p.query_status||"unknown";
+  return '<article class="assessment-package" data-package="'+esc(p.package_id)+'"><div class="assessment-package-row"><button class="assessment-toggle" type="button" data-expand="'+i+'" aria-expanded="'+open+'">'+(open?"−":"+")+'</button><div class="assessment-package-main"><b>'+esc((p.namespace?p.namespace+":":"")+p.name)+'</b><small>'+esc(p.version||"Unknown")+' · '+esc(p.ecosystem||"Unknown")+' · '+esc(p.purl||"No PURL")+'</small></div><span class="assessment-state '+esc(state)+'">'+esc(state.replaceAll("_"," "))+'</span><span class="assessment-advisory-count">'+p.advisory_count+' advisories</span></div><div class="assessment-package-detail" data-detail="'+i+'" '+(open?"":"hidden")+'>'+(open?renderAssessmentPackageDetail(p,assessmentDetails.get(p.package_id)):'')+'</div></article>';
+ }).join("")||'<div class="empty">No packages match this search.</div>';
+ const old=$("assessmentLoadMore");if(old)old.remove();
+ if(assessmentPackages.length<assessmentTotal){const more=document.createElement("button");more.id="assessmentLoadMore";more.className="btn ghost";more.textContent="Load 100 more packages";more.onclick=()=>{assessmentOffset=assessmentPackages.length;loadAssessmentPackages(false)};host.appendChild(more)}
+ host.querySelectorAll("[data-expand]").forEach(btn=>btn.onclick=()=>toggleAssessmentPackage(Number(btn.dataset.expand)));
+ host.querySelectorAll("[data-advisory]").forEach(btn=>btn.onclick=()=>openOsvAdvisory(btn.dataset.package,Number(btn.dataset.advisory)));
+}
+function renderAssessmentPackageDetail(p,d){
+ if(!d)return '<div class="empty">Loading original OSV advisory records…</div>';
+ const failures=(d.advisory_fetch_failures||[]).map(x=>'<div class="assessment-warning">'+esc(x.advisory_id)+': '+esc(x.reason)+'</div>').join("");
+ const advisories=(d.advisories||[]).map((a,i)=>{
+  const finding=(d.version_assessments||[]).find(f=>f.advisory_id===a.id)||{};
+  const fixed=[...new Set((a.affected||[]).flatMap(x=>(x.ranges||[]).flatMap(r=>(r.events||[]).filter(e=>e.fixed).map(e=>e.fixed))))];
+  return '<button type="button" class="assessment-advisory-link" data-advisory="'+i+'" data-package="'+esc(p.package_id)+'"><span><b>'+esc(a.id||"OSV advisory")+'</b><small>'+esc(a.summary||"Open original advisory details")+'</small></span><span class="assessment-advisory-meta">'+esc(finding.version_status||"not evaluated")+(fixed.length?" · fixed: "+esc(fixed.join(", ")):"")+'</span></button>';
+ }).join("");
+ return '<div class="assessment-detail-meta"><span>Query: <b>'+esc(d.query_status||"unknown")+'</b></span><span>Retrieval: <b>'+esc(d.advisory_retrieval_status||"unknown")+'</b></span><span>Installed: <b>'+esc(p.version||"Unknown")+'</b></span></div>'+(d.query_reason?'<p class="assessment-reason">'+esc(d.query_reason)+'</p>':"")+(failures||"")+(advisories||'<div class="empty">No complete advisory documents were returned for this package.</div>');
+}
+async function toggleAssessmentPackage(index,forceOpen=null){
+ const p=assessmentPackages[index];if(!p)return;
+ const current=assessmentDetails.has(p.package_id),open=forceOpen===null?!current:forceOpen;
+ const detail=document.querySelector('[data-detail="'+index+'"]'),button=document.querySelector('[data-expand="'+index+'"]');
+ if(!open){assessmentDetails.delete(p.package_id);if(detail){detail.hidden=true;detail.innerHTML=""}if(button){button.textContent="+";button.setAttribute("aria-expanded","false")}return}
+ if(button){button.textContent="−";button.setAttribute("aria-expanded","true")}
+ if(!assessmentDetails.has(p.package_id)){
+  if(detail){detail.hidden=false;detail.innerHTML=renderAssessmentPackageDetail(p,null)}
+  try{
+   const d=await api("/api/assessments/"+encodeURIComponent($("assessmentSelect").value)+"/advisories/detail?"+new URLSearchParams({package_id:p.package_id}));
+   assessmentDetails.set(p.package_id,d);
+   if(detail)detail.innerHTML=renderAssessmentPackageDetail(p,d);
+   if(detail)detail.querySelectorAll("[data-advisory]").forEach(btn=>btn.onclick=()=>openOsvAdvisory(btn.dataset.package,Number(btn.dataset.advisory)));
+  }catch(e){if(detail)detail.innerHTML='<div class="assessment-warning">'+esc(e.message)+'</div>'}
+ }
+}
+async function expandAllAssessmentPackages(open){
+ const indexes=assessmentPackages.map((_,i)=>i);
+ if(!open){for(const i of indexes)await toggleAssessmentPackage(i,false);return}
+ await Promise.all(indexes.map(i=>toggleAssessmentPackage(i,true)));
+}
+$("assessmentExpandAll").onclick=()=>expandAllAssessmentPackages(true);
+$("assessmentCollapseAll").onclick=()=>expandAllAssessmentPackages(false);
+function openOsvAdvisory(packageId,index){
+ const d=assessmentDetails.get(packageId),a=d?.advisories?.[index];if(!a)return;
+ const finding=(d.version_assessments||[]).find(f=>f.advisory_id===a.id)||{};
+ const aliases=(a.aliases||[]).map(x=>'<span class="tag">'+esc(x)+'</span>').join(" ");
+ const refs=(a.references||[]).map(x=>x.url).filter(x=>typeof x==="string"&&/^https?:\/\//i.test(x)).map(url=>'<li><a href="'+esc(url)+'" target="_blank" rel="noopener noreferrer">'+esc(url)+'</a></li>').join("");
+ const fixed=[...new Set((a.affected||[]).flatMap(x=>(x.ranges||[]).flatMap(r=>(r.events||[]).filter(e=>e.fixed).map(e=>e.fixed))))];
+ const affected=(a.affected||[]).map(x=>'<div class="osv-affected"><b>'+esc(x.package?.ecosystem||"Unknown ecosystem")+' · '+esc(x.package?.name||"Unknown package")+'</b><div>Versions: '+esc((x.versions||[]).join(", ")||"Not enumerated")+'</div>'+(x.ranges||[]).map(r=>'<div class="osv-range"><b>'+esc(r.type||"Range")+'</b><pre>'+esc(JSON.stringify(r.events||[],null,2))+'</pre></div>').join("")+'</div>').join("");
+ const source="https://osv.dev/vulnerability/"+encodeURIComponent(a.id||"");
+ $("advisoryModalTitle").textContent=a.id||"OSV advisory";
+ $("advisoryModalBody").innerHTML='<div class="advisory-facts"><div><small>Published</small><b>'+esc(a.published||"Not supplied")+'</b></div><div><small>Modified</small><b>'+esc(a.modified||"Not supplied")+'</b></div><div><small>Withdrawn</small><b>'+esc(a.withdrawn||"Not withdrawn")+'</b></div><div><small>Severity</small><b>'+esc((a.severity||[]).map(x=>x.type+": "+x.score).join("; ")||a.database_specific?.severity||"Not supplied")+'</b></div><div><small>Installed version</small><b>'+esc(d.package?.version||"Unknown")+'</b></div><div><small>Version assessment</small><b>'+esc(finding.version_status||"Not evaluated")+'</b></div><div><small>Fixed event(s)</small><b>'+esc(fixed.join(", ")||"OSV did not supply a fixed event")+'</b></div></div><h3>Summary</h3><p>'+esc(a.summary||"No summary supplied")+'</p><h3>Full description</h3><div class="osv-description">'+esc(a.details||"No detailed description supplied")+'</div><h3>Aliases</h3><div class="osv-aliases">'+(aliases||"None supplied")+'</div><h3>Affected packages and ranges</h3>'+(affected||'<p>No affected package records supplied.</p>')+'<h3>References</h3><ul>'+(refs||"<li>No references supplied.</li>")+'</ul><h3>Original OSV JSON</h3><pre class="osv-json">'+esc(JSON.stringify(a,null,2))+'</pre><p><a href="'+esc(source)+'" target="_blank" rel="noopener noreferrer">Open this advisory on OSV.dev ↗</a></p>';
+ $("advisoryModal").hidden=false;
+}
+$("closeAdvisoryModal").onclick=()=>$("advisoryModal").hidden=true;
+$("advisoryModal").onclick=e=>{if(e.target.id==="advisoryModal")$("advisoryModal").hidden=true};
 
 let inventoryAssessment=null,inventoryOffset=0,inventoryTotal=0,inventoryDebounce;
 async function loadInventory(){
