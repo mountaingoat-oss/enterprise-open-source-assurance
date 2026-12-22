@@ -159,6 +159,7 @@ with database() as conn:
     if conn.execute(text("SELECT 1 FROM register_state WHERE id=1")).fetchone() is None:
         conn.execute(text("INSERT INTO register_state(id,document) VALUES(1,:document)"),{"document":json.dumps(new_register("Apache NiFi"))})
     conn.execute(text("""CREATE TABLE IF NOT EXISTS graph_snapshots (assessment_id VARCHAR(120) PRIMARY KEY, source_commit VARCHAR(64) NOT NULL, product VARCHAR(200) NOT NULL, schema_version VARCHAR(100) NOT NULL, graph_document TEXT NOT NULL, node_count INTEGER NOT NULL, edge_count INTEGER NOT NULL, module_count INTEGER NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)"""))
+    conn.execute(text("""CREATE TABLE IF NOT EXISTS normalized_graph_snapshots (assessment_id VARCHAR(120) NOT NULL, ecosystem VARCHAR(40) NOT NULL, source_commit VARCHAR(64) NOT NULL, product VARCHAR(200) NOT NULL, graph_document TEXT NOT NULL, module_count INTEGER NOT NULL, node_count INTEGER NOT NULL, edge_count INTEGER NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (assessment_id, ecosystem))"""))
     conn.execute(text("""CREATE TABLE IF NOT EXISTS assessment_evidence (
         assessment_id VARCHAR(120) PRIMARY KEY, source_commit VARCHAR(64) NOT NULL,
         product VARCHAR(200) NOT NULL, evidence_document TEXT NOT NULL,
@@ -934,6 +935,42 @@ def assessment_inventory(assessment_id: str, q: str = "", outcome: str = "", off
             if package_id in page_ids:
                 grouped.setdefault(package_id, []).append(item)
         return grouped
+    with database() as conn:
+        normalized_rows = conn.execute(text("SELECT ecosystem,graph_document FROM normalized_graph_snapshots WHERE assessment_id=:id"), {"id": assessment_id}).all()
+    normalized_by_package = {}
+    from collections import deque
+    for ecosystem, raw_graph in normalized_rows:
+        graph = json.loads(raw_graph)
+        graph_nodes = {node["node_id"]: node for node in graph.get("nodes", [])}
+        package_nodes = {}
+        for node in graph.get("nodes", []):
+            if node.get("canonical_package_id") in page_ids:
+                package_nodes.setdefault(node["canonical_package_id"], set()).add(node["node_id"])
+        for module in graph.get("modules", []):
+            adjacency = {}
+            for edge in graph.get("edges", []):
+                if edge.get("resolution_status") != "selected":
+                    continue
+                selector = (edge.get("attributes") or {}).get("module_selector")
+                if selector is not None and selector != module.get("module_path"):
+                    continue
+                adjacency.setdefault(edge["from_node_id"], []).append(edge["to_node_id"])
+            for package_id, targets in package_nodes.items():
+                queue = deque((root, [root]) for root in module.get("root_node_ids", []))
+                paths, visited_depth = [], {}
+                while queue and len(paths) < 5:
+                    current, path = queue.popleft()
+                    if current in visited_depth and visited_depth[current] < len(path):
+                        continue
+                    visited_depth[current] = len(path)
+                    if current in targets:
+                        paths.append([graph_nodes[nid].get("package_name") + "@" + str(graph_nodes[nid].get("version") or "") for nid in path])
+                        continue
+                    for nxt in sorted(set(adjacency.get(current, []))):
+                        if nxt not in path:
+                            queue.append((nxt, path + [nxt]))
+                if paths:
+                    normalized_by_package.setdefault(package_id, []).append({"ecosystem": ecosystem, "module_name": module.get("module_name"), "module_path": module.get("module_path"), "paths": paths})
     observation_map = group_by_package(observations)
     association_map = group_by_package(associations)
     finding_map = group_by_package(findings)
@@ -946,6 +983,8 @@ def assessment_inventory(assessment_id: str, q: str = "", outcome: str = "", off
         item["vulnerabilities"] = finding_map.get(pid, [])
         item["vulnerability_count"] = len(item["vulnerabilities"])
         item["module_count"] = len({x.get("module_selector") for x in item["module_associations"]})
+        item["normalized_module_associations"] = normalized_by_package.get(pid, [])
+        item["module_count"] = len({x.get("module_selector") for x in item["module_associations"]} | {x.get("module_path") for x in item["normalized_module_associations"]})
         query_result = outcomes_by_package.get(pid, {})
         item["assessment_status"] = package_outcome(package)
         item["query_status"] = query_result.get("query_status")
@@ -1429,6 +1468,89 @@ async def _read_bounded_json(request: Request, limit: int = 10 * 1024 * 1024):
         raise HTTPException(400, "Expected a JSON object")
     return value
 
+
+@app.post("/api/graphs/normalized/ingest")
+async def ingest_normalized_graph(request: Request):
+    """Persist normalized ecosystem graph evidence for an existing assessment."""
+    _verify_graph_ingest_token(request)
+    graph = await _read_bounded_json(request, 10 * 1024 * 1024)
+    required = ("assessment_id", "source_repository", "source_commit", "product", "ecosystem", "collector", "completeness", "modules", "nodes", "edges")
+    if graph.get("schema_version") != "1.0" or any(key not in graph for key in required):
+        raise HTTPException(400, "Normalized graph is missing required schema 1.0 fields")
+    if graph.get("collection_status") != "complete":
+        raise HTTPException(422, "Only complete normalized graphs can be persisted")
+    assessment_id = str(graph["assessment_id"])
+    ecosystem = str(graph["ecosystem"]).lower()
+    commit = str(graph["source_commit"])
+    modules, nodes, edges = graph["modules"], graph["nodes"], graph["edges"]
+    if not assessment_id or len(assessment_id) > 120 or len(commit) not in (40, 64) or any(c not in "0123456789abcdefABCDEF" for c in commit):
+        raise HTTPException(400, "Invalid assessment ID or source commit")
+    if not all(isinstance(value, list) for value in (modules, nodes, edges)):
+        raise HTTPException(400, "modules, nodes and edges must be arrays")
+    counts = graph["completeness"]
+    if (counts.get("modules_collected") != len(modules) or counts.get("nodes_collected") != len(nodes) or counts.get("edges_collected") != len(edges)):
+        raise HTTPException(422, "Normalized graph completeness counts do not match payload")
+    node_ids = {item.get("node_id") for item in nodes if isinstance(item, dict)}
+    if len(node_ids) != len(nodes) or None in node_ids:
+        raise HTTPException(422, "Normalized graph node IDs must be present and unique")
+    if any(edge.get("from_node_id") not in node_ids or edge.get("to_node_id") not in node_ids for edge in edges):
+        raise HTTPException(422, "A normalized edge references a missing node")
+    document = json.dumps(graph, separators=(",", ":"), ensure_ascii=False)
+    with database() as conn:
+        assessment = conn.execute(text("SELECT source_commit, product FROM assessment_inventory WHERE assessment_id=:id"), {"id": assessment_id}).first()
+        if assessment is None or assessment[0] != commit or assessment[1] != graph["product"]:
+            raise HTTPException(409, "Graph source commit/product does not match an ingested canonical inventory")
+        prior = conn.execute(text("SELECT graph_document FROM normalized_graph_snapshots WHERE assessment_id=:id AND ecosystem=:ecosystem"), {"id": assessment_id, "ecosystem": ecosystem}).first()
+        if prior:
+            if prior[0] == document:
+                return {"assessment_id": assessment_id, "ecosystem": ecosystem, "duplicate": True, "status": "persisted"}
+            raise HTTPException(409, "A different graph already exists for this assessment/ecosystem")
+        conn.execute(text("INSERT INTO normalized_graph_snapshots (assessment_id,ecosystem,source_commit,product,graph_document,module_count,node_count,edge_count) VALUES (:id,:ecosystem,:commit,:product,:document,:modules,:nodes,:edges)"), {"id": assessment_id, "ecosystem": ecosystem, "commit": commit, "product": graph["product"], "document": document, "modules": len(modules), "nodes": len(nodes), "edges": len(edges)})
+    return {"assessment_id": assessment_id, "ecosystem": ecosystem, "duplicate": False, "modules": len(modules), "nodes": len(nodes), "edges": len(edges), "status": "persisted"}
+
+@app.get("/api/assessments/{assessment_id}/dependency-context/{package_id}")
+def normalized_package_context(assessment_id: str, package_id: str, user: str = Depends(current_user)):
+    """Return module membership and selected dependency paths for a canonical package."""
+    from collections import deque
+    with database() as conn:
+        rows = conn.execute(text("SELECT ecosystem,graph_document FROM normalized_graph_snapshots WHERE assessment_id=:id ORDER BY ecosystem"), {"id": assessment_id}).all()
+    contexts = []
+    for ecosystem, raw in rows:
+        graph = json.loads(raw)
+        nodes = {node["node_id"]: node for node in graph.get("nodes", [])}
+        targets = {node["node_id"] for node in graph.get("nodes", []) if node.get("canonical_package_id") == package_id}
+        for module in graph.get("modules", []):
+            adjacency = {}
+            for edge in graph.get("edges", []):
+                if edge.get("resolution_status") != "selected":
+                    continue
+                selector = (edge.get("attributes") or {}).get("module_selector")
+                if selector is not None and selector != module.get("module_path"):
+                    continue
+                adjacency.setdefault(edge["from_node_id"], []).append(edge["to_node_id"])
+            queue = deque((root, [root]) for root in module.get("root_node_ids", []))
+            paths = []
+            best_depth = {}
+            while queue and len(paths) < 5:
+                current, path = queue.popleft()
+                if current in best_depth and best_depth[current] < len(path):
+                    continue
+                best_depth[current] = len(path)
+                if current in targets:
+                    paths.append([{"node_id": nid, "package_name": nodes[nid].get("package_name"), "version": nodes[nid].get("version"), "purl": nodes[nid].get("purl")} for nid in path])
+                    continue
+                for nxt in sorted(set(adjacency.get(current, []))):
+                    if nxt not in path:
+                        queue.append((nxt, path + [nxt]))
+            if paths:
+                contexts.append({"ecosystem": ecosystem, "module_id": module["module_id"], "module_name": module["module_name"], "module_path": module.get("module_path"), "paths": paths})
+    return {"assessment_id": assessment_id, "package_id": package_id, "module_associations": contexts, "semantics": "Selected dependency paths establish dependency presence, not code reachability or exploitability."}
+
+@app.get("/api/assessments/{assessment_id}/normalized-graphs")
+def normalized_graph_inventory(assessment_id: str, user: str = Depends(current_user)):
+    with database() as conn:
+        rows = conn.execute(text("SELECT ecosystem,source_commit,module_count,node_count,edge_count,created_at FROM normalized_graph_snapshots WHERE assessment_id=:id ORDER BY ecosystem"), {"id": assessment_id}).mappings().all()
+    return {"assessment_id": assessment_id, "graphs": [dict(row) for row in rows]}
 
 @app.post("/api/graphs/ingest/github/chunk")
 async def ingest_graph_chunk(request: Request):
