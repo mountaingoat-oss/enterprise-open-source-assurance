@@ -72,6 +72,8 @@ class SameOriginWrites(BaseHTTPMiddleware):
             "/api/graphs/ingest/github",
             "/api/graphs/ingest/github/chunk",
             "/api/graphs/ingest/github/finalize",
+            "/api/graphs/normalized/ingest/chunk",
+            "/api/graphs/normalized/ingest/finalize",
         }
         if request.method in {"POST","PUT","PATCH","DELETE"} and not AUTH_DISABLED and request.url.path not in machine_ingest_paths:
             origin=request.headers.get("origin"); host=request.headers.get("host","").split(":")[0].lower()
