@@ -149,7 +149,7 @@ jobs:
                       archive.add(path, arcname=relative, recursive=False)
           print(json.dumps({'projects_discovered': doc['projects_discovered'], 'ecosystem_project_counts': doc['ecosystem_project_counts'], 'captured_files': len(paths)}, indent=2))
           PY
-          printf '%s\\n' "$EXPECTED_SOURCE_COMMIT" > ecosystem-discovery/source-commit.txt
+          printf '%s\n' "$EXPECTED_SOURCE_COMMIT" > ecosystem-discovery/source-commit.txt
       - name: Upload repository-wide ecosystem discovery evidence
         uses: actions/upload-artifact@v4
         with:
