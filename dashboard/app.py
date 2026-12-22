@@ -1470,6 +1470,44 @@ async def ingest_normalized_graph(request: Request):
         conn.execute(text("INSERT INTO normalized_graph_snapshots (assessment_id,ecosystem,source_commit,product,graph_document,module_count,node_count,edge_count) VALUES (:id,:ecosystem,:commit,:product,:document,:modules,:nodes,:edges)"), {"id": assessment_id, "ecosystem": ecosystem, "commit": commit, "product": graph["product"], "document": document, "modules": len(modules), "nodes": len(nodes), "edges": len(edges)})
     return {"assessment_id": assessment_id, "ecosystem": ecosystem, "duplicate": False, "modules": len(modules), "nodes": len(nodes), "edges": len(edges), "status": "persisted"}
 
+@app.get("/api/assessments/{assessment_id}/dependency-context/{package_id}")
+def normalized_package_context(assessment_id: str, package_id: str, user: str = Depends(current_user)):
+    """Return module membership and selected dependency paths for a canonical package."""
+    from collections import deque
+    with database() as conn:
+        rows = conn.execute(text("SELECT ecosystem,graph_document FROM normalized_graph_snapshots WHERE assessment_id=:id ORDER BY ecosystem"), {"id": assessment_id}).all()
+    contexts = []
+    for ecosystem, raw in rows:
+        graph = json.loads(raw)
+        nodes = {node["node_id"]: node for node in graph.get("nodes", [])}
+        targets = {node["node_id"] for node in graph.get("nodes", []) if node.get("canonical_package_id") == package_id}
+        for module in graph.get("modules", []):
+            adjacency = {}
+            for edge in graph.get("edges", []):
+                if edge.get("resolution_status") != "selected":
+                    continue
+                selector = (edge.get("attributes") or {}).get("module_selector")
+                if selector is not None and selector != module.get("module_path"):
+                    continue
+                adjacency.setdefault(edge["from_node_id"], []).append(edge["to_node_id"])
+            queue = deque((root, [root]) for root in module.get("root_node_ids", []))
+            paths = []
+            best_depth = {}
+            while queue and len(paths) < 5:
+                current, path = queue.popleft()
+                if current in best_depth and best_depth[current] < len(path):
+                    continue
+                best_depth[current] = len(path)
+                if current in targets:
+                    paths.append([{"node_id": nid, "package_name": nodes[nid].get("package_name"), "version": nodes[nid].get("version"), "purl": nodes[nid].get("purl")} for nid in path])
+                    continue
+                for nxt in sorted(set(adjacency.get(current, []))):
+                    if nxt not in path:
+                        queue.append((nxt, path + [nxt]))
+            if paths:
+                contexts.append({"ecosystem": ecosystem, "module_id": module["module_id"], "module_name": module["module_name"], "module_path": module.get("module_path"), "paths": paths})
+    return {"assessment_id": assessment_id, "package_id": package_id, "module_associations": contexts, "semantics": "Selected dependency paths establish dependency presence, not code reachability or exploitability."}
+
 @app.get("/api/assessments/{assessment_id}/normalized-graphs")
 def normalized_graph_inventory(assessment_id: str, user: str = Depends(current_user)):
     with database() as conn:
