@@ -116,6 +116,8 @@ jobs:
     needs: [pin-source, stage-1a-syft, stage-1b-maven]
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      PRODUCT_NAME: ${{ inputs.product_name }}
     steps:
       - name: Checkout EOSA tooling
         uses: actions/checkout@v4
@@ -156,6 +158,35 @@ jobs:
             --source-commit "${{ needs.pin-source.outputs.source_commit }}" \
             --output evidence/canonical-inventory/canonical-inventory.json
           test -s evidence/canonical-inventory/canonical-inventory.json
+      - name: Install normalized graph schema validator
+        run: python -m pip install -r requirements-dev.txt
+      - name: Generate and validate normalized dependency graph
+        env:
+          SOURCE_COMMIT: ${{ needs.pin-source.outputs.source_commit }}
+        run: |
+          set -euo pipefail
+          python scripts/normalize_maven_dependency_graph.py \
+            --graph evidence/maven/transitive-dependency-graph.json \
+            --inventory evidence/canonical-inventory/canonical-inventory.json \
+            --assessment-id "$GITHUB_RUN_ID" \
+            --source-repository "mountaingoat-oss/nifi" \
+            --source-commit "$SOURCE_COMMIT" \
+            --product "$PRODUCT_NAME" \
+            --output evidence/canonical-inventory/normalized-dependency-graph.json
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          from jsonschema import Draft202012Validator
+          schema = json.loads(Path("evidence/schemas/dependency-graph.schema.json").read_text())
+          graph = json.loads(Path("evidence/canonical-inventory/normalized-dependency-graph.json").read_text())
+          errors = sorted(Draft202012Validator(schema).iter_errors(graph), key=lambda error: list(error.absolute_path))
+          if errors:
+              for error in errors[:20]:
+                  path = ".".join(str(part) for part in error.absolute_path) or "<root>"
+                  print(f"{path}: {error.message}")
+              raise SystemExit(f"Normalized graph failed schema validation ({len(errors)} errors)")
+          print(f"Normalized graph schema validation passed: {len(graph['modules'])} modules, {len(graph['nodes'])} nodes, {len(graph['edges'])} edges")
+          PY
       - name: Upload canonical inventory and source evidence
         uses: actions/upload-artifact@v4
         with:
