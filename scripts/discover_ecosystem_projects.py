@@ -21,7 +21,7 @@ MARKERS = {
     "yarn": {"manifests": ["package.json"], "lockfiles": ["yarn.lock"]},
     "pnpm": {"manifests": ["package.json"], "lockfiles": ["pnpm-lock.yaml"]},
     "maven": {"manifests": ["pom.xml"], "lockfiles": []},
-    "python": {"manifests": ["pyproject.toml", "setup.py", "setup.cfg"], "lockfiles": ["poetry.lock", "Pipfile.lock", "uv.lock", "pdm.lock"]},
+    "python": {"manifests": ["pyproject.toml", "setup.py", "setup.cfg", "Pipfile", "requirements.txt"], "lockfiles": ["poetry.lock", "Pipfile.lock", "uv.lock", "pdm.lock"]},
     "go": {"manifests": ["go.mod"], "lockfiles": ["go.sum"]},
     "rust": {"manifests": ["Cargo.toml"], "lockfiles": ["Cargo.lock"]},
 }
@@ -41,7 +41,7 @@ def discover(root: Path) -> dict:
     for current, dirs, names in os.walk(root, followlinks=False):
         dirs[:] = sorted(d for d in dirs if d not in EXCLUDED_DIRS and not (Path(current) / d).is_symlink())
         for name in names:
-            if name in LOCK_TO_ECOSYSTEM or name == "package.json":
+            if name in LOCK_TO_ECOSYSTEM or name == "package.json" or (name.startswith("requirements") and name.endswith(".txt")):
                 path = (Path(current) / name).relative_to(root).as_posix()
                 files.append(path)
 
@@ -49,7 +49,7 @@ def discover(root: Path) -> dict:
     for ecosystem, spec in MARKERS.items():
         lock_names = set(spec["lockfiles"])
         manifest_names = set(spec["manifests"])
-        relevant = [p for p in files if Path(p).name in lock_names | manifest_names]
+        relevant = [p for p in files if Path(p).name in lock_names | manifest_names or (ecosystem == "python" and Path(p).name.startswith("requirements") and Path(p).name.endswith(".txt"))]
         lock_roots = {str(Path(p).parent.as_posix()) if Path(p).parent.as_posix() != "." else "."
                       for p in relevant if Path(p).name in lock_names}
         manifest_roots = {str(Path(p).parent.as_posix()) if Path(p).parent.as_posix() != "." else "."
