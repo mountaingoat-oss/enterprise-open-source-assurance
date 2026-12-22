@@ -1237,6 +1237,7 @@ def assessment_advisory_detail(assessment_id: str, package_id: str,
         "query_reason": outcome.get("reason"),
         "advisory_retrieval_status": outcome.get("advisory_retrieval_status"),
         "advisory_fetch_failures": outcome.get("advisory_fetch_failures", []),
+        "upgrade_guidance": upgrade_guidance,
         "advisories": outcome.get("advisories", []),
         "version_assessments": findings,
     }
