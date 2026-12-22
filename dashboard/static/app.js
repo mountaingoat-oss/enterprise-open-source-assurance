@@ -106,9 +106,9 @@ async function loadInventorySnapshot(reset=true){
    const sources=[...new Set((p.observations||[]).map(x=>x.source))].join(", ");
    const modules=[...new Set((p.module_associations||[]).map(x=>x.module_selector).filter(Boolean))];
    const advisories=(p.vulnerabilities||[]).map(v=>v.advisory_id+" ("+(v.severity||"severity unknown")+")").join("; ");
-   return '<tr><td><b>'+esc(p.name||"Unknown")+'</b><br><small>'+esc(p.namespace||"")+'</small></td><td>'+esc(p.version||"Unknown")+'</td><td>'+esc(p.ecosystem||"—")+'</td><td>'+esc(sources||"—")+'</td><td>'+p.module_count+'</td><td>'+p.vulnerability_count+'</td><td><small>'+esc(advisories||"No OSV match")+'</small></td><td><small>'+esc(p.purl||"No validated PURL")+'</small></td></tr>';
+   return '<tr><td><b>'+esc(p.name||"Unknown")+'</b><br><small>'+esc(p.namespace||"")+'</small></td><td>'+esc(p.version||"Unknown")+'</td><td>'+esc(p.ecosystem||"—")+'</td><td><b>'+esc((p.assessment_status||"assessment_unavailable").replaceAll("_"," "))+'</b></td><td><small>'+esc(p.query_reason||p.advisory_retrieval_status||"—")+'</small></td><td>'+esc(sources||"—")+'</td><td>'+p.module_count+'</td><td>'+p.vulnerability_count+'</td><td><small>'+esc(advisories||"No OSV match")+'</small></td><td><small>'+esc(p.purl||"No validated PURL")+'</small></td></tr>';
   }).join("");
-  $("inventoryRows").insertAdjacentHTML("beforeend",rows?'<table><thead><tr><th>Package</th><th>Version</th><th>Ecosystem</th><th>Evidence</th><th>Modules</th><th>OSV matches</th><th>Advisories</th><th>PURL</th></tr></thead><tbody>'+rows+'</tbody></table>':'<div class="empty">No packages match this search.</div>');
+  $("inventoryRows").insertAdjacentHTML("beforeend",rows?'<table><thead><tr><th>Package</th><th>Version</th><th>Ecosystem</th><th>Assessment status</th><th>Assessment notes</th><th>Evidence</th><th>Modules</th><th>OSV matches</th><th>Advisories</th><th>PURL</th></tr></thead><tbody>'+rows+'</tbody></table>':'<div class="empty">No packages match this search.</div>');
   inventoryOffset+=d.packages.length;
   const old=$("loadMoreInventory");if(old)old.remove();
   if(inventoryOffset<inventoryTotal){const more=document.createElement("button");more.id="loadMoreInventory";more.className="btn ghost";more.textContent="Load 100 more";more.onclick=()=>loadInventorySnapshot(false);$("inventoryRows").appendChild(more)}
