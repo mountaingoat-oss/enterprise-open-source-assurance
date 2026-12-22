@@ -1076,7 +1076,7 @@ def assessment_evidence(assessment_id: str, q: str = "", offset: int = 0, limit:
 
 
 @app.get("/api/assessments/{assessment_id}/advisories")
-def assessment_advisory_packages(assessment_id: str, q: str = "", outcome: str = "all", offset: int = 0, limit: int = 100,
+def assessment_advisory_packages(assessment_id: str, q: str = "", outcome_filter: str = "all", offset: int = 0, limit: int = 100,
                                  user: str = Depends(current_user)):
     """List canonical packages with their retained raw OSV advisory counts."""
     if offset < 0 or limit < 1 or limit > 250:
@@ -1103,7 +1103,7 @@ def assessment_advisory_packages(assessment_id: str, q: str = "", outcome: str =
     outcomes = {item.get("package_id"): item for item in results
                 if isinstance(item, dict) and item.get("package_id")}
     allowed_outcomes = {"all", "no_matching", "advisory_matches", "identity_unresolved", "unsupported", "query_failed"}
-    if outcome not in allowed_outcomes:
+    if outcome_filter not in allowed_outcomes:
         raise HTTPException(400, "Unsupported assessment outcome filter")
     query = q.strip().lower()
     selected = []
@@ -1135,7 +1135,7 @@ def assessment_advisory_packages(assessment_id: str, q: str = "", outcome: str =
                               ("name", "namespace", "version", "purl", "ecosystem"))
         if query and query not in searchable.lower():
             continue
-        if outcome != "all" and category != outcome:
+        if outcome_filter != "all" and category != outcome_filter:
             continue
         selected.append({
             "package_id": package_id, "name": package.get("name"),
@@ -1157,7 +1157,7 @@ def assessment_advisory_packages(assessment_id: str, q: str = "", outcome: str =
     return {
         "assessment_id": assessment_id, "source_commit": evidence_row[0],
         "package_total": len(packages), "filtered_total": len(selected),
-        "outcome_summary": outcome_summary, "outcome_filter": outcome,
+        "outcome_summary": outcome_summary, "outcome_filter": outcome_filter,
         "offset": offset, "limit": limit, "packages": selected[offset:offset + limit],
     }
 
