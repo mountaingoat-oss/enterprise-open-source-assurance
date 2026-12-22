@@ -1,30 +1,28 @@
-name: Maven Dependency Graph Engine CI
+name: Dependency Graph Engine CI
 
 on:
   pull_request:
     paths:
       - "scripts/maven_dependency_graph.py"
       - "scripts/maven_transitive_resolver.py"
-      - "tests/test_maven_transitive_resolver.py"
-      - "scripts/normalize_npm_dependency_graph.py"
-      - "tests/test_normalize_npm_dependency_graph.py"
-      - "tests/test_normalize_maven_dependency_graph.py"
-      - "scripts/normalize_npm_dependency_graph.py"
-      - "tests/test_normalize_npm_dependency_graph.py"
       - "scripts/normalize_maven_dependency_graph.py"
+      - "scripts/normalize_npm_dependency_graph.py"
       - "evidence/schemas/dependency-graph.schema.json"
-      - "tests/test_maven_dependency_graph.py"
+      - "tests/test_maven_*.py"
       - "tests/test_normalize_maven_dependency_graph.py"
-      - "scripts/normalize_maven_dependency_graph.py"
-      - "evidence/schemas/dependency-graph.schema.json"
+      - "tests/test_normalize_npm_dependency_graph.py"
       - ".github/workflows/dependency-graph-ci.yml"
   push:
     branches: [main]
     paths:
       - "scripts/maven_dependency_graph.py"
       - "scripts/maven_transitive_resolver.py"
-      - "tests/test_maven_dependency_graph.py"
-      - "tests/test_maven_transitive_resolver.py"
+      - "scripts/normalize_maven_dependency_graph.py"
+      - "scripts/normalize_npm_dependency_graph.py"
+      - "evidence/schemas/dependency-graph.schema.json"
+      - "tests/test_maven_*.py"
+      - "tests/test_normalize_maven_dependency_graph.py"
+      - "tests/test_normalize_npm_dependency_graph.py"
       - ".github/workflows/dependency-graph-ci.yml"
 
 permissions:
