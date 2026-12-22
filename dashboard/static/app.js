@@ -14,7 +14,7 @@ async function loadAssessmentPriority(){
   $("priorityMatches").textContent=s.advisory_matches??"—";
   $("priorityUnresolved").textContent=s.identity_unresolved??"—";
   $("priorityUnsupported").textContent=s.unsupported??"—";
-  $("priorityFailed").textContent=s.query_failed??0;
+  const failed=s.query_failed??0;$("priorityFailed").textContent=failed?failed+" packages had OSV query failures and were not counted as clean.":"";$("priorityFailed").hidden=failed===0;
   $("priorityPairMeta").textContent=(s.matched_package_advisory_pairs??0)+" package-advisory pairs · "+(v.affected??0)+" affected · "+(v.range_undetermined??0)+" range undetermined";
   host.hidden=false;
  }catch(e){host.hidden=true;console.error("Unable to load assessment outcome summary",e)}
@@ -116,7 +116,7 @@ async function loadInventorySnapshot(reset=true){
   $("unmatchedRows").innerHTML=unmatched.length?'<table><thead><tr><th>Scanner</th><th>Identity</th><th>Version</th><th>Advisories</th><th>Reason</th></tr></thead><tbody>'+unmatched.map(x=>'<tr><td>'+esc(x.source)+'</td><td>'+esc(x.raw_purl||x.raw_identity||"Unknown")+'</td><td>'+esc(x.raw_version||"Unknown")+'</td><td>'+esc((x.advisory_ids||[]).join(", "))+'</td><td>'+esc(x.identity_reason||x.reconciliation_status||x.reason||"Unmatched")+'</td></tr>').join("")+'</tbody></table>':'<div class="empty">No unmatched OSV observations.</div>';
  }catch(e){$("inventoryMessage").textContent=e.message;if(reset)$("inventoryRows").innerHTML='<div class="empty">'+esc(e.message)+'</div>'}
 }
-document.querySelectorAll("[data-outcome]").forEach(btn=>btn.addEventListener("click",()=>{showView("inventory");$("inventoryOutcome").value=btn.dataset.outcome;loadInventorySnapshot(true)}));
+document.querySelectorAll("[data-outcome]").forEach(btn=>btn.addEventListener("click",async()=>{showView("inventory");await loadInventory();$("inventoryOutcome").value=btn.dataset.outcome;await loadInventorySnapshot(true)}));
 $("inventoryOutcome").onchange=()=>loadInventorySnapshot(true);
 let evidenceData=null,evidenceOffset=0,evidenceDebounce;
 async function loadEvidence(){
