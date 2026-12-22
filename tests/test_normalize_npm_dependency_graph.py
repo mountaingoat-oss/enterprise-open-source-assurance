@@ -59,6 +59,15 @@ class NpmNormalizedGraphTests(unittest.TestCase):
         errors = list(Draft202012Validator(schema).iter_errors(graph))
         self.assertEqual([], [e.message for e in errors])
 
+    def test_project_path_namespaces_multiple_independent_npm_projects(self):
+        first = self.normalize()
+        second = normalize_npm_lock(self.lock, self.inventory, self.root,
+                                    self.assessment_id, "org/repo", self.commit, "Demo",
+                                    "nifi-registry/web-ui")
+        self.assertNotEqual(first["nodes"][0]["node_id"], second["nodes"][0]["node_id"])
+        self.assertTrue(all(m["module_path"].startswith("nifi-registry/web-ui") for m in second["modules"]))
+        self.assertTrue(all(e["attributes"]["module_selector"].startswith("nifi-registry/web-ui")
+                            for e in second["edges"]))
     def test_rejects_unsupported_lockfile_version(self):
         self.lock["lockfileVersion"] = 1
         with self.assertRaisesRegex(ValueError, "lockfileVersion 2 and 3"):
