@@ -1155,7 +1155,7 @@ def assessment_advisory_packages(assessment_id: str, q: str = "", outcome_filter
     selected.sort(key=lambda item: (str(item.get("name") or "").lower(),
                                     str(item.get("version") or ""), item["package_id"]))
     return {
-        "assessment_id": assessment_id, "source_commit": source_commit,
+        "assessment_id": assessment_id, "source_commit": evidence_row[0],
         "package_total": len(packages), "filtered_total": len(selected),
         "outcome_summary": outcome_summary, "outcome_filter": outcome_filter,
         "offset": offset, "limit": limit, "packages": selected[offset:offset + limit],
