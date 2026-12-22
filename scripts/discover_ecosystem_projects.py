@@ -53,7 +53,7 @@ def discover(root: Path) -> dict:
         lock_roots = {str(Path(p).parent.as_posix()) if Path(p).parent.as_posix() != "." else "."
                       for p in relevant if Path(p).name in lock_names}
         manifest_roots = {str(Path(p).parent.as_posix()) if Path(p).parent.as_posix() != "." else "."
-                          for p in relevant if Path(p).name in manifest_names}
+                          for p in relevant if Path(p).name in manifest_names or (ecosystem == "python" and Path(p).name.startswith("requirements") and Path(p).name.endswith(".txt"))}
         # A lockfile defines the project root. Descendant manifests belong to that
         # project (often workspaces) and must not be emitted as independent projects.
         roots = set(lock_roots)
@@ -63,7 +63,7 @@ def discover(root: Path) -> dict:
                 roots.add(candidate)
         for project_root in sorted(roots):
             prefix = "" if project_root == "." else project_root + "/"
-            manifests = sorted(p for p in relevant if p.startswith(prefix) and Path(p).name in manifest_names)
+            manifests = sorted(p for p in relevant if p.startswith(prefix) and (Path(p).name in manifest_names or (ecosystem == "python" and Path(p).name.startswith("requirements") and Path(p).name.endswith(".txt"))))
             locks = sorted(p for p in relevant if p.startswith(prefix) and "/" not in p[len(prefix):] and Path(p).name in lock_names)
             if not manifests and not locks:
                 continue
