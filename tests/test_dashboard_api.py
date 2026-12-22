@@ -156,8 +156,20 @@ class DashboardApiTests(unittest.TestCase):
                                      content=b"{}", headers=headers)
             finalize = self.client.post("/api/graphs/ingest/github/finalize",
                                         content=b"{}", headers=headers)
+            normalized_chunk = self.client.post(
+                "/api/graphs/normalized/ingest/chunk", content=b"{}", headers=headers)
+            normalized_finalize = self.client.post(
+                "/api/graphs/normalized/ingest/finalize", content=b"{}", headers=headers)
             self.assertEqual(chunk.status_code, 400, chunk.text)
             self.assertEqual(finalize.status_code, 400, finalize.text)
+            # Normalized graph server-to-server writes must bypass browser Origin
+            # checks and reach route-level bearer-token/payload validation.
+            self.assertEqual(normalized_chunk.status_code, 400, normalized_chunk.text)
+            self.assertEqual(normalized_finalize.status_code, 400, normalized_finalize.text)
+            normalized_denied = self.client.post(
+                "/api/graphs/normalized/ingest/chunk", content=b"{}",
+                headers={"Content-Type": "application/json"})
+            self.assertEqual(normalized_denied.status_code, 401, normalized_denied.text)
             denied = self.client.post("/api/graphs/ingest/github/chunk",
                                       content=b"{}", headers={"Content-Type": "application/json"})
             self.assertEqual(denied.status_code, 401, denied.text)
