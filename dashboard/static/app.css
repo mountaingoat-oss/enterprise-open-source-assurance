@@ -112,3 +112,14 @@
 .osv-range{margin-top:8px;padding:8px;background:#f7f9fc;border-radius:6px}
 .osv-range pre,.osv-json{white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;background:#f5f7fa;padding:12px;border-radius:7px;max-height:360px;overflow:auto;font-size:10px}
 @media(max-width:650px){.assessment-package-row{flex-wrap:wrap}.assessment-package-main{flex-basis:calc(100% - 55px)}.assessment-package-detail{padding-left:14px}.assessment-advisory-link{align-items:flex-start;flex-direction:column}.assessment-advisory-meta{text-align:left}.advisory-modal{padding:8px}.advisory-modal-card{max-height:96vh}.advisory-facts{grid-template-columns:repeat(2,minmax(0,1fr))}.assessment-toolbar{align-items:stretch;flex-direction:column}}
+
+/* Clear separation between package summaries and their matched advisory records. */
+.assessment-advisory-count{display:inline-flex;align-items:center;padding:5px 9px;border:1px solid #dce5f0;border-radius:999px;background:#f5f8fc;color:#40536d;font-weight:650}
+.assessment-package-detail{background:#fcfdff}
+.assessment-advisory-link,.assessment-advisory-missing{display:flex;width:100%;align-items:center;justify-content:space-between;gap:14px;text-align:left;padding:12px 14px;margin:8px 0;border:1px solid var(--line);border-radius:7px;background:#fff}
+.assessment-advisory-missing{border-style:dashed;background:#fffaf4;color:#7d4b2b}
+.assessment-advisory-missing>div{display:flex;flex-direction:column;gap:4px;min-width:0}
+.assessment-advisory-missing b{font-size:11px;overflow-wrap:anywhere}
+.assessment-advisory-missing small{font-size:10px;color:#8b6b50}
+.assessment-no-advisories{padding:10px 12px;margin:8px 0;border-radius:7px;background:#f4f8f5;color:#37674b;font-size:11px}
+@media(max-width:650px){.assessment-advisory-count{margin-left:40px}}
