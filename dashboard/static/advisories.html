@@ -2,6 +2,49 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>EOSA | Advisory remediation</title>
 <style>
 :root{font-family:Inter,ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif;color:#1d2939;background:#f5f7fb;--line:#e3e8f0;--muted:#66758b;--blue:#315da8}*{box-sizing:border-box}body{margin:0}.top{background:#fff;border-bottom:1px solid var(--line);padding:18px max(24px,calc((100% - 1440px)/2));display:flex;justify-content:space-between;align-items:center;gap:16px}.brand{font-weight:800;letter-spacing:.4px}.brand small{display:block;color:#8793a5;font-size:10px;letter-spacing:1.2px}.top a,.link{color:var(--blue);text-decoration:none;font-size:12px}.wrap{max-width:1440px;margin:auto;padding:28px 24px}.intro{display:flex;justify-content:space-between;align-items:end;gap:20px;margin-bottom:20px}.eyebrow{font-size:10px;font-weight:800;letter-spacing:1.2px;color:#6f7f95}.intro h1{font-size:27px;margin:7px 0}.intro p{font-size:13px;color:var(--muted);margin:0}.controls{display:flex;gap:10px;align-items:end}.controls label{font-size:10px;color:var(--muted);display:grid;gap:5px}.controls select,.controls input{border:1px solid #d8e0eb;border-radius:7px;background:#fff;padding:10px 12px;font:inherit;font-size:12px;min-width:210px}.metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:18px 0}.metric,.panel,.package{background:#fff;border:1px solid var(--line);border-radius:10px}.metric{padding:15px}.metric span{font-size:11px;color:var(--muted)}.metric strong{display:block;font-size:25px;margin-top:7px}.panel{padding:16px;margin:14px 0}.panel h2{font-size:14px;margin:0 0 5px}.panel p{font-size:11px;color:var(--muted);margin:0}.filters{display:flex;gap:10px;margin-top:15px;flex-wrap:wrap}.filters input,.filters select{border:1px solid #d8e0eb;border-radius:7px;padding:9px 11px;font:inherit;font-size:11px}.filters input{flex:1;min-width:220px}.package{margin:12px 0;overflow:hidden}.pkghead{display:flex;align-items:center;gap:12px;padding:14px;cursor:pointer}.pkghead .main{flex:1;min-width:0}.pkghead b{font-size:12px;overflow-wrap:anywhere}.pkghead small{display:block;color:var(--muted);font-size:10px;margin-top:4px;overflow-wrap:anywhere}.count,.pill{font-size:10px;border-radius:20px;padding:5px 9px;background:#edf2f8;color:#42536c;white-space:nowrap}.pill.affected{background:#fff0ed;color:#a23c32}.pill.unknown{background:#fff8e8;color:#8a641d}.details{border-top:1px solid var(--line);padding:16px;background:#fcfdff}.fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px}.field{padding:11px;border:1px solid var(--line);border-radius:8px;background:#fff;min-width:0}.field label{display:block;font-size:10px;color:#475467;text-transform:uppercase;letter-spacing:.7px;margin-bottom:6px}.field strong,.field div{font-size:12px;color:#1d2939;overflow-wrap:anywhere;line-height:1.5}.field.wide{grid-column:span 3}.advisory{border:1px solid var(--line);border-radius:8px;padding:12px;margin-top:10px;background:#fff}.advhead{display:flex;justify-content:space-between;gap:12px}.advhead b{font-size:14px;color:#101828;font-weight:750}.advhead small{font-size:12px;line-height:1.55;color:#344054}.advmeta{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-top:12px}.advmeta div{background:#f2f5f9;padding:10px;border-radius:6px}.advmeta small{display:block;font-size:11px;color:#344054;font-weight:600;margin-bottom:4px}.advmeta b{font-size:12px;line-height:1.5;color:#101828;overflow-wrap:anywhere}.muted{color:var(--muted)}.empty{padding:32px;text-align:center;color:var(--muted);font-size:12px}.note{font-size:11px;line-height:1.5;color:#765d27;background:#fff9ec;border:1px solid #f0e3c4;border-radius:8px;padding:12px;margin:14px 0}.status{font-size:10px;font-weight:700;color:#66758b}.loading{padding:22px;color:var(--muted);font-size:12px}@media(max-width:850px){.intro{align-items:flex-start;flex-direction:column}.metrics{grid-template-columns:repeat(2,1fr)}.fields{grid-template-columns:repeat(2,minmax(0,1fr))}.field.wide{grid-column:span 2}.advmeta{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:560px){.wrap{padding:18px 12px}.top{padding:14px}.controls{width:100%}.controls label,.controls select{width:100%}.metrics{grid-template-columns:1fr 1fr}.pkghead{flex-wrap:wrap}.pkghead .main{flex-basis:calc(100% - 45px)}.fields{grid-template-columns:1fr}.field.wide{grid-column:span 1}}
+
+/* Accessibility/readability pass: stronger contrast and larger working text. */
+:root{color:#101828;--muted:#475467}
+.brand small{color:#475467;font-size:11px}
+.top a,.link{font-size:14px;font-weight:600}
+.eyebrow{font-size:12px;color:#475467}
+.intro h1{font-size:30px}
+.intro p{font-size:15px;color:#344054;line-height:1.55}
+.controls label{font-size:12px;color:#344054;font-weight:600}
+.controls select,.controls input{font-size:14px;color:#101828}
+.metric{padding:18px}
+.metric span{font-size:13px;color:#344054;font-weight:600}
+.metric strong{font-size:28px;color:#101828}
+.panel{padding:18px}
+.panel h2{font-size:16px;color:#101828}
+.panel p{font-size:13px;color:#475467;line-height:1.55}
+.filters input,.filters select{font-size:14px;color:#101828;padding:11px 12px}
+.pkghead{padding:16px}
+.pkghead b{font-size:15px;color:#101828;font-weight:750}
+.pkghead small{font-size:13px;color:#475467;line-height:1.5}
+.count,.pill{font-size:12px;font-weight:650;color:#344054;padding:6px 10px}
+.pill.affected{background:#fee4e2;color:#912018}
+.pill.unknown{background:#fef0c7;color:#7a2e0e}
+.details{padding:18px}
+.fields{gap:11px}
+.field{padding:14px}
+.field label{font-size:12px;color:#344054;font-weight:700;letter-spacing:.55px;margin-bottom:8px}
+.field strong,.field div{font-size:14px;color:#101828;line-height:1.65}
+.advisory{padding:16px;margin-top:12px}
+.advhead b{font-size:16px;color:#101828;font-weight:750;line-height:1.5}
+.advhead small{font-size:14px;line-height:1.65;color:#344054}
+.advmeta{gap:10px;margin-top:14px}
+.advmeta div{background:#f2f4f7;padding:12px}
+.advmeta small{font-size:12px;color:#344054;font-weight:700;margin-bottom:5px}
+.advmeta b{font-size:14px;line-height:1.6;color:#101828}
+.muted{color:#475467}
+.empty{font-size:14px;color:#344054}
+.note{font-size:13px;line-height:1.65;color:#69410c}
+.status{font-size:12px;color:#344054}
+.loading{font-size:14px;color:#344054}
+button,select,input{color:#101828}
+@media(max-width:850px){.intro h1{font-size:27px}.field strong,.field div{font-size:14px}}
+
 </style></head><body>
 <header class="top"><div class="brand">EOSA <small>ENTERPRISE OPEN-SOURCE ASSURANCE</small></div><a href="/">← Back to dashboard</a></header>
 <main class="wrap"><div class="intro"><div><div class="eyebrow">REMEDIATION ANALYSIS</div><h1>Advisory matches</h1><p>Package-level remediation records across the matched OSV advisories.</p></div><div class="controls"><label>Assessment<select id="assessment"><option value="">Loading assessments…</option></select></label></div></div>
