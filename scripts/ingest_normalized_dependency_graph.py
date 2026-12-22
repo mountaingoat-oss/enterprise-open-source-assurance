@@ -52,7 +52,11 @@ def make_chunks(graph):
         }
 
     for collection in ("modules", "nodes", "edges"):
-        for item in arrays[collection]:
+        items = arrays[collection]
+        print(f"Chunking {collection}: {len(items)} records", flush=True)
+        for item_index, item in enumerate(items, start=1):
+            if item_index == 1 or item_index % 10000 == 0 or item_index == len(items):
+                print(f"Chunking {collection}: {item_index}/{len(items)} records", flush=True)
             candidate = {key: list(value) for key, value in current.items()}
             candidate[collection].append(item)
             if len(encode(envelope(candidate))) > MAX_CHUNK_BYTES:
