@@ -1155,30 +1155,15 @@ def assessment_advisory_packages(assessment_id: str, q: str = "", outcome_filter
     selected.sort(key=lambda item: (str(item.get("name") or "").lower(),
                                     str(item.get("version") or ""), item["package_id"]))
     return {
-        "assessment_id": assessment_id, "source_commit": evidence_row[0],
+        "assessment_id": assessment_id, "source_commit": source_commit,
         "package_total": len(packages), "filtered_total": len(selected),
         "outcome_summary": outcome_summary, "outcome_filter": outcome_filter,
         "offset": offset, "limit": limit, "packages": selected[offset:offset + limit],
     }
 
 
-@app.get("/api/assessments/{assessment_id}/advisories/detail")
-def assessment_advisory_detail(assessment_id: str, package_id: str,
-                               user: str = Depends(current_user)):
-    """Return original OSV advisory JSON for one canonical package."""
-    with database() as conn:
-        inventory_row = conn.execute(text("""
-            SELECT inventory_document, vulnerability_document
-            FROM assessment_inventory WHERE assessment_id=:id
-        """), {"id": assessment_id}).first()
-        evidence_row = conn.execute(text("""
-            SELECT source_commit, evidence_document FROM assessment_evidence WHERE assessment_id=:id
-        """), {"id": assessment_id}).first()
-    if inventory_row is None or evidence_row is None:
-        raise HTTPException(404, "Assessment inventory or raw OSV evidence is unavailable")
-    inventory = json.loads(inventory_row[0])
-    vulnerabilities = json.loads(inventory_row[1])
-    evidence = json.loads(evidence_row[1])
+def _assessment_advisory_detail_payload(assessment_id: str, package_id: str, inventory: dict, vulnerabilities: dict, evidence: dict, source_commit: str):
+    """Build one package's advisory detail from already-loaded assessment documents."""
     osv = evidence.get("osv_advisory_evidence") or {}
     results = osv.get("package_results") if isinstance(osv, dict) else None
     if not isinstance(results, list):
@@ -1270,7 +1255,7 @@ def assessment_advisory_detail(assessment_id: str, package_id: str,
                         "OSV fixed-event versions could not all be compared reliably.",
                     })
     return {
-        "assessment_id": assessment_id, "source_commit": evidence_row[0],
+        "assessment_id": assessment_id, "source_commit": source_commit,
         "package": package, "query_status": outcome.get("query_status"),
         "query_reason": outcome.get("reason"),
         "advisory_retrieval_status": outcome.get("advisory_retrieval_status"),
@@ -1287,6 +1272,58 @@ def assessment_advisory_detail(assessment_id: str, package_id: str,
         "advisories": outcome.get("advisories", []),
         "version_assessments": findings,
     }
+
+
+
+@app.get("/api/assessments/{assessment_id}/advisories/detail")
+def assessment_advisory_detail(assessment_id: str, package_id: str,
+                               user: str = Depends(current_user)):
+    """Return original OSV advisory JSON for one canonical package."""
+    with database() as conn:
+        inventory_row = conn.execute(text("""
+            SELECT inventory_document, vulnerability_document
+            FROM assessment_inventory WHERE assessment_id=:id
+        """), {"id": assessment_id}).first()
+        evidence_row = conn.execute(text("""
+            SELECT source_commit, evidence_document FROM assessment_evidence WHERE assessment_id=:id
+        """), {"id": assessment_id}).first()
+    if inventory_row is None or evidence_row is None:
+        raise HTTPException(404, "Assessment inventory or raw OSV evidence is unavailable")
+    return _assessment_advisory_detail_payload(
+        assessment_id, package_id, json.loads(inventory_row[0]),
+        json.loads(inventory_row[1]), json.loads(evidence_row[1]), evidence_row[0]
+    )
+
+
+@app.get("/api/assessments/{assessment_id}/advisories/details")
+def assessment_advisory_details(assessment_id: str, package_ids: str,
+                                user: str = Depends(current_user)):
+    """Return multiple package advisory details while loading large evidence documents only once."""
+    ids = list(dict.fromkeys(item.strip() for item in package_ids.split(",") if item.strip()))
+    if not ids or len(ids) > 100:
+        raise HTTPException(400, "Provide between 1 and 100 package_ids")
+    with database() as conn:
+        inventory_row = conn.execute(text("""
+            SELECT inventory_document, vulnerability_document
+            FROM assessment_inventory WHERE assessment_id=:id
+        """), {"id": assessment_id}).first()
+        evidence_row = conn.execute(text("""
+            SELECT source_commit, evidence_document FROM assessment_evidence WHERE assessment_id=:id
+        """), {"id": assessment_id}).first()
+    if inventory_row is None or evidence_row is None:
+        raise HTTPException(404, "Assessment inventory or raw OSV evidence is unavailable")
+    inventory = json.loads(inventory_row[0])
+    vulnerabilities = json.loads(inventory_row[1])
+    evidence = json.loads(evidence_row[1])
+    details = {}
+    for package_id in ids:
+        try:
+            details[package_id] = _assessment_advisory_detail_payload(
+                assessment_id, package_id, inventory, vulnerabilities, evidence, evidence_row[0]
+            )
+        except HTTPException as exc:
+            details[package_id] = {"detail_error": exc.detail}
+    return {"assessment_id": assessment_id, "details": details}
 
 
 @app.post("/api/graphs/ingest/github")
