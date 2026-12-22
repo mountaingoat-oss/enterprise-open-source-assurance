@@ -1,7 +1,24 @@
 const $=id=>document.getElementById(id);let dashboard=null,activeFinding=null,activeGraph=null,activeModule=null,activeModuleData=null,selectedDependency=null,modulesCache=[],moduleRequestId=0,graphRiskIndex={};const esc=v=>String(v??"—").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));const latest=f=>(f.observation_history||[]).slice(-1)[0]||{};async function api(url,options={}){const r=await fetch(url,{...options,headers:{"Content-Type":"application/json",...(options.headers||{})}});if(!r.ok){let m=r.statusText;try{m=(await r.json()).detail||m}catch{}throw new Error(m)}return r.json()}
 function showView(name){document.querySelectorAll(".view").forEach(x=>x.classList.toggle("active",x.id===name));document.querySelectorAll(".nav").forEach(x=>x.classList.toggle("active",x.dataset.view===name));$("pageTitle").textContent=({overview:"Assurance overview",graph:"Dependency graph explorer",remediation:"Remediation workspace",findings:"Findings register",evidence:"Assessment evidence",inventory:"Canonical package inventory"})[name];if(name==="graph")loadGraphs();if(name==="inventory")loadInventory();if(name==="evidence")loadEvidence();if(name==="remediation")loadRemediation();if(name==="findings")renderFindings()}document.querySelectorAll(".nav").forEach(b=>b.onclick=()=>showView(b.dataset.view));document.querySelectorAll("[data-go]").forEach(b=>b.onclick=()=>showView(b.dataset.go));
-async function load(){try{const [d,me]=await Promise.all([api("/api/dashboard"),api("/api/me")]);dashboard=d;$("userLabel").textContent=me.email;$("health").textContent="Connected · "+dashboard.assessment_history.length+" assessments";renderOverview();if($("findings").classList.contains("active"))renderFindings(true)}catch(e){$("health").textContent="API unavailable";console.error(e)}}
+async function load(){try{const [d,me]=await Promise.all([api("/api/dashboard"),api("/api/me")]);dashboard=d;$("userLabel").textContent=me.email;$("health").textContent="Connected · "+dashboard.assessment_history.length+" assessments";renderOverview();loadAssessmentPriority();if($("findings").classList.contains("active"))renderFindings(true)}catch(e){$("health").textContent="API unavailable";console.error(e)}}
 function renderOverview(){const d=dashboard;$("product").textContent=d.product;$("updated").textContent="Register updated "+new Date(d.updated_at).toLocaleString();$("mTotal").textContent=d.total;$("mPriority").textContent=d.critical_high||0;$("mMapped").textContent=d.mapped_count||0;$("mUnresolved").textContent=d.unresolved_count||0;$("assessments").innerHTML=d.assessment_history.slice().reverse().map(a=>'<div class="assessment-item"><div><b>'+esc(a.assessment_id)+'</b><small>'+esc(a.source_commit||"Commit unavailable")+' · '+esc(new Date(a.observed_at).toLocaleString())+'</small></div><span class="tag">'+esc(a.findings_observed)+' findings</span></div>').join("")||'<div class="empty">No assessments ingested.</div>';$("remediationStats").innerHTML=Object.entries(d.remediation||{}).map(([k,v])=>'<div class="stat-row"><span>'+esc(k.replaceAll("_"," "))+'</span><b>'+v+'</b></div>').join("")||'<div class="empty">No remediation events.</div>';$("priorityRows").innerHTML=table(d.priority_findings||[]);bindRows("priorityRows")}
+async function loadAssessmentPriority(){
+ const host=$("assessmentPriority");if(!host||!dashboard)return;
+ const latestAssessment=dashboard.assessment_history.slice().reverse().find(a=>a.assessment_id);
+ if(!latestAssessment){host.hidden=true;return}
+ try{
+  const d=await api("/api/assessments/"+encodeURIComponent(latestAssessment.assessment_id)+"/inventory?limit=1");
+  const s=d.outcome_summary||{},v=s.version_assessment_counts||{};
+  $("priorityAssessmentId").textContent="Assessment "+latestAssessment.assessment_id+" · "+(latestAssessment.source_commit||"").slice(0,10);
+  $("priorityNoMatch").textContent=s.no_matching_advisories??"—";
+  $("priorityMatches").textContent=s.advisory_matches??"—";
+  $("priorityUnresolved").textContent=s.identity_unresolved??"—";
+  $("priorityUnsupported").textContent=s.unsupported??"—";
+  $("priorityFailed").textContent=s.query_failed??0;
+  $("priorityPairMeta").textContent=(s.matched_package_advisory_pairs??0)+" package-advisory pairs · "+(v.affected??0)+" affected · "+(v.range_undetermined??0)+" range undetermined";
+  host.hidden=false;
+ }catch(e){host.hidden=true;console.error("Unable to load assessment outcome summary",e)}
+}
 function table(items){if(!items.length)return'<div class="empty">No matching records.</div>';return'<table><thead><tr><th>Advisory / package</th><th>Version</th><th>Severity</th><th>Impact</th><th>Disposition</th><th>Remediation</th></tr></thead><tbody>'+items.map(f=>'<tr data-id="'+esc(f.finding_id)+'"><td><b>'+esc(f.advisory_id||f.finding_id)+'</b><br>'+esc(f.package_name)+'</td><td>'+esc(f.package_version)+'</td><td><span class="severity">'+esc(latest(f).severity)+'</span></td><td>'+esc(f.latest_module_impact?.status||"not assessed")+'</td><td>'+esc(f.disposition)+'</td><td>'+esc(f.remediation_status)+'</td></tr>').join("")+'</tbody></table>'}function bindRows(id){$(id).querySelectorAll("tbody tr[data-id]").forEach(tr=>tr.onclick=()=>openFinding(tr.dataset.id))}
 let findingOffset=0,findingRequest=0,findingsDebounce;
 async function renderFindings(reset=true){if(!dashboard)return;if(reset)findingOffset=0;const request=++findingRequest,params=new URLSearchParams({q:$("findingSearch").value,disposition:$("disp").value,severity:$("sev").value,impact:$("impact").value,offset:String(findingOffset),limit:"100"});$("findingCount").textContent="Loading findings…";try{const d=await api("/api/findings?"+params);if(request!==findingRequest)return;const old=$("loadMoreFindings");if(old)old.remove();if(reset)$("findingRows").innerHTML=table(d.findings);else $("findingRows").insertAdjacentHTML("beforeend",table(d.findings));findingOffset+=d.findings.length;$("findingCount").textContent=d.total+" matching · "+dashboard.total+" persistent · showing "+findingOffset;bindRows("findingRows");if(findingOffset<d.total){const more=document.createElement("button");more.id="loadMoreFindings";more.className="btn ghost";more.textContent="Load 100 more";more.onclick=()=>renderFindings(false);$("findingRows").appendChild(more)}}catch(e){$("findingRows").textContent=e.message}}
@@ -76,7 +93,7 @@ async function loadInventorySnapshot(reset=true){
  const id=$("inventorySelect").value;if(!id)return;
  if(reset){inventoryOffset=0;$("inventoryRows").innerHTML="";$("inventoryCount").textContent="Loading canonical packages…"}
  try{
-  const params=new URLSearchParams({q:$("inventorySearch").value.trim(),offset:String(inventoryOffset),limit:"100"});
+  const params=new URLSearchParams({q:$("inventorySearch").value.trim(),outcome:$("inventoryOutcome").value,offset:String(inventoryOffset),limit:"100"});
   const d=await api("/api/assessments/"+encodeURIComponent(id)+"/inventory?"+params);
   inventoryAssessment=d;inventoryTotal=d.filtered_total;
   $("inventoryMessage").textContent="Assessment "+d.assessment_id+" · source commit "+d.source_commit+" · generated "+(d.generation?.engine||"canonical inventory");
@@ -99,6 +116,8 @@ async function loadInventorySnapshot(reset=true){
   $("unmatchedRows").innerHTML=unmatched.length?'<table><thead><tr><th>Scanner</th><th>Identity</th><th>Version</th><th>Advisories</th><th>Reason</th></tr></thead><tbody>'+unmatched.map(x=>'<tr><td>'+esc(x.source)+'</td><td>'+esc(x.raw_purl||x.raw_identity||"Unknown")+'</td><td>'+esc(x.raw_version||"Unknown")+'</td><td>'+esc((x.advisory_ids||[]).join(", "))+'</td><td>'+esc(x.identity_reason||x.reconciliation_status||x.reason||"Unmatched")+'</td></tr>').join("")+'</tbody></table>':'<div class="empty">No unmatched OSV observations.</div>';
  }catch(e){$("inventoryMessage").textContent=e.message;if(reset)$("inventoryRows").innerHTML='<div class="empty">'+esc(e.message)+'</div>'}
 }
+document.querySelectorAll("[data-outcome]").forEach(btn=>btn.addEventListener("click",()=>{showView("inventory");$("inventoryOutcome").value=btn.dataset.outcome;loadInventorySnapshot(true)}));
+$("inventoryOutcome").onchange=()=>loadInventorySnapshot(true);
 let evidenceData=null,evidenceOffset=0,evidenceDebounce;
 async function loadEvidence(){
  try{
