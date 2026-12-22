@@ -22,6 +22,35 @@ class DashboardApiTests(unittest.TestCase):
             dashboard_module.write_state(conn, dashboard_module.new_register("Apache NiFi"))
         dashboard_module.EOSA_INGEST_TOKEN = ""
 
+    def test_normalized_graph_ingestion_is_assessment_scoped_and_idempotent(self):
+        dashboard_module.EOSA_INGEST_TOKEN = "test-machine-token"
+        headers = {"Authorization": "Bearer test-machine-token"}
+        assessment_id = "normalized-graph-test"
+        commit = "e" * 40
+        with dashboard_module.database() as conn:
+            conn.execute(dashboard_module.text("INSERT INTO assessment_inventory (assessment_id,source_commit,product,inventory_document,vulnerability_document) VALUES (:id,:commit,:product,:inventory,:vulnerabilities)"), {
+                "id": assessment_id, "commit": commit, "product": "Apache NiFi",
+                "inventory": json.dumps({"canonical_packages": []}), "vulnerabilities": json.dumps({"findings": []})})
+        graph = {
+            "schema_version": "1.0", "assessment_id": assessment_id,
+            "source_repository": "mountaingoat-oss/nifi", "source_commit": commit,
+            "product": "Apache NiFi", "collector": {"name": "test", "version": "1"},
+            "ecosystem": "npm", "collection_status": "complete",
+            "completeness": {"modules_collected": 1, "nodes_collected": 1, "edges_collected": 0},
+            "modules": [{"module_id": "m1", "module_name": "web", "root_node_ids": ["n1"], "source_files": ["package.json"], "collection_status": "complete"}],
+            "nodes": [{"node_id": "n1", "identity_status": "resolved", "package_name": "web", "version": "1.0.0", "purl": "pkg:npm/web@1.0.0", "canonical_package_id": "pkg-1", "source_evidence": [{"file": "package.json", "evidence_type": "manifest"}]}],
+            "edges": [],
+        }
+        first = self.client.post("/api/graphs/normalized/ingest", json=graph, headers=headers)
+        self.assertEqual(first.status_code, 200, first.text)
+        self.assertFalse(first.json()["duplicate"])
+        retry = self.client.post("/api/graphs/normalized/ingest", json=graph, headers=headers)
+        self.assertEqual(retry.status_code, 200, retry.text)
+        self.assertTrue(retry.json()["duplicate"])
+        listed = self.client.get(f"/api/assessments/{assessment_id}/normalized-graphs")
+        self.assertEqual(listed.status_code, 200, listed.text)
+        self.assertEqual(["npm"], [item["ecosystem"] for item in listed.json()["graphs"]])
+
     def test_health_and_local_identity(self):
         health = self.client.get("/api/health")
         self.assertEqual(health.status_code, 200)
