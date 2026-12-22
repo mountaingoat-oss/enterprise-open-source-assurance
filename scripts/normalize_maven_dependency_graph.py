@@ -34,6 +34,17 @@ def parse_coordinate(raw: str) -> dict:
     return result
 
 
+def normalized_scope(scope: str | None) -> str:
+    return {
+        "compile": "production",
+        "runtime": "production",
+        "test": "test",
+        "provided": "provided",
+        "system": "provided",
+        "import": "build",
+    }.get((scope or "").lower(), "unknown")
+
+
 def module_root_id(module_result: dict, node_ids: dict[str, str]) -> str:
     gav = str(module_result.get("module") or "").split(":")
     candidates = []
@@ -101,7 +112,7 @@ def normalize_graph(graph: dict, inventory: dict, assessment_id: str,
         module = {
             "module_id": stable_id("module", selector),
             "module_name": str(result.get("module") or selector),
-            "module_version": None,
+            "module_version": str(result.get("module") or "").split(":")[-1] or None,
             "module_path": module_path or ".",
             "root_node_ids": [root_id],
             "source_files": [f"{module_path + '/' if module_path else ''}pom.xml"],
@@ -168,7 +179,7 @@ def normalize_graph(graph: dict, inventory: dict, assessment_id: str,
                 "from_node_id": node_ids[source],
                 "to_node_id": node_ids[target],
                 "relationship": "depends_on",
-                "scope": target_info.get("scope") or "unknown",
+                "scope": normalized_scope(target_info.get("scope")),
                 "resolution_status": status if status in {"selected", "omitted"} else "unknown",
                 "requested_version": None,
                 "resolved_version": target_info.get("version"),
