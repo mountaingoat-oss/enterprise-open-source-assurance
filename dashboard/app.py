@@ -159,6 +159,7 @@ with database() as conn:
     if conn.execute(text("SELECT 1 FROM register_state WHERE id=1")).fetchone() is None:
         conn.execute(text("INSERT INTO register_state(id,document) VALUES(1,:document)"),{"document":json.dumps(new_register("Apache NiFi"))})
     conn.execute(text("""CREATE TABLE IF NOT EXISTS graph_snapshots (assessment_id VARCHAR(120) PRIMARY KEY, source_commit VARCHAR(64) NOT NULL, product VARCHAR(200) NOT NULL, schema_version VARCHAR(100) NOT NULL, graph_document TEXT NOT NULL, node_count INTEGER NOT NULL, edge_count INTEGER NOT NULL, module_count INTEGER NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)"""))
+    conn.execute(text("""CREATE TABLE IF NOT EXISTS normalized_graph_snapshots (assessment_id VARCHAR(120) NOT NULL, ecosystem VARCHAR(40) NOT NULL, source_commit VARCHAR(64) NOT NULL, product VARCHAR(200) NOT NULL, graph_document TEXT NOT NULL, module_count INTEGER NOT NULL, node_count INTEGER NOT NULL, edge_count INTEGER NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (assessment_id, ecosystem))"""))
     conn.execute(text("""CREATE TABLE IF NOT EXISTS assessment_evidence (
         assessment_id VARCHAR(120) PRIMARY KEY, source_commit VARCHAR(64) NOT NULL,
         product VARCHAR(200) NOT NULL, evidence_document TEXT NOT NULL,
@@ -1429,6 +1430,51 @@ async def _read_bounded_json(request: Request, limit: int = 10 * 1024 * 1024):
         raise HTTPException(400, "Expected a JSON object")
     return value
 
+
+@app.post("/api/graphs/normalized/ingest")
+async def ingest_normalized_graph(request: Request):
+    """Persist normalized ecosystem graph evidence for an existing assessment."""
+    _verify_graph_ingest_token(request)
+    graph = await _read_bounded_json(request, 10 * 1024 * 1024)
+    required = ("assessment_id", "source_repository", "source_commit", "product", "ecosystem", "collector", "completeness", "modules", "nodes", "edges")
+    if graph.get("schema_version") != "1.0" or any(key not in graph for key in required):
+        raise HTTPException(400, "Normalized graph is missing required schema 1.0 fields")
+    if graph.get("collection_status") != "complete":
+        raise HTTPException(422, "Only complete normalized graphs can be persisted")
+    assessment_id = str(graph["assessment_id"])
+    ecosystem = str(graph["ecosystem"]).lower()
+    commit = str(graph["source_commit"])
+    modules, nodes, edges = graph["modules"], graph["nodes"], graph["edges"]
+    if not assessment_id or len(assessment_id) > 120 or len(commit) not in (40, 64) or any(c not in "0123456789abcdefABCDEF" for c in commit):
+        raise HTTPException(400, "Invalid assessment ID or source commit")
+    if not all(isinstance(value, list) for value in (modules, nodes, edges)):
+        raise HTTPException(400, "modules, nodes and edges must be arrays")
+    counts = graph["completeness"]
+    if (counts.get("modules_collected") != len(modules) or counts.get("nodes_collected") != len(nodes) or counts.get("edges_collected") != len(edges)):
+        raise HTTPException(422, "Normalized graph completeness counts do not match payload")
+    node_ids = {item.get("node_id") for item in nodes if isinstance(item, dict)}
+    if len(node_ids) != len(nodes) or None in node_ids:
+        raise HTTPException(422, "Normalized graph node IDs must be present and unique")
+    if any(edge.get("from_node_id") not in node_ids or edge.get("to_node_id") not in node_ids for edge in edges):
+        raise HTTPException(422, "A normalized edge references a missing node")
+    document = json.dumps(graph, separators=(",", ":"), ensure_ascii=False)
+    with database() as conn:
+        assessment = conn.execute(text("SELECT source_commit, product FROM assessment_inventory WHERE assessment_id=:id"), {"id": assessment_id}).first()
+        if assessment is None or assessment[0] != commit or assessment[1] != graph["product"]:
+            raise HTTPException(409, "Graph source commit/product does not match an ingested canonical inventory")
+        prior = conn.execute(text("SELECT graph_document FROM normalized_graph_snapshots WHERE assessment_id=:id AND ecosystem=:ecosystem"), {"id": assessment_id, "ecosystem": ecosystem}).first()
+        if prior:
+            if prior[0] == document:
+                return {"assessment_id": assessment_id, "ecosystem": ecosystem, "duplicate": True, "status": "persisted"}
+            raise HTTPException(409, "A different graph already exists for this assessment/ecosystem")
+        conn.execute(text("INSERT INTO normalized_graph_snapshots (assessment_id,ecosystem,source_commit,product,graph_document,module_count,node_count,edge_count) VALUES (:id,:ecosystem,:commit,:product,:document,:modules,:nodes,:edges)"), {"id": assessment_id, "ecosystem": ecosystem, "commit": commit, "product": graph["product"], "document": document, "modules": len(modules), "nodes": len(nodes), "edges": len(edges)})
+    return {"assessment_id": assessment_id, "ecosystem": ecosystem, "duplicate": False, "modules": len(modules), "nodes": len(nodes), "edges": len(edges), "status": "persisted"}
+
+@app.get("/api/assessments/{assessment_id}/normalized-graphs")
+def normalized_graph_inventory(assessment_id: str, user: str = Depends(current_user)):
+    with database() as conn:
+        rows = conn.execute(text("SELECT ecosystem,source_commit,module_count,node_count,edge_count,created_at FROM normalized_graph_snapshots WHERE assessment_id=:id ORDER BY ecosystem"), {"id": assessment_id}).mappings().all()
+    return {"assessment_id": assessment_id, "graphs": [dict(row) for row in rows]}
 
 @app.post("/api/graphs/ingest/github/chunk")
 async def ingest_graph_chunk(request: Request):
