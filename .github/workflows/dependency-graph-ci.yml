@@ -22,10 +22,13 @@ on:
       - "scripts/maven_transitive_resolver.py"
       - "scripts/normalize_maven_dependency_graph.py"
       - "scripts/normalize_npm_dependency_graph.py"
+      - "scripts/discover_ecosystem_projects.py"
+      - "scripts/merge_normalized_dependency_graphs.py"
       - "evidence/schemas/dependency-graph.schema.json"
       - "tests/test_maven_*.py"
       - "tests/test_normalize_maven_dependency_graph.py"
       - "tests/test_normalize_npm_dependency_graph.py"
+      - "tests/test_discover_ecosystem_projects.py"
       - ".github/workflows/dependency-graph-ci.yml"
 
 permissions:
