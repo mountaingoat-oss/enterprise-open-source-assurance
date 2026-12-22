@@ -41,12 +41,27 @@ class DashboardApiTests(unittest.TestCase):
             "nodes": [{"node_id": "n1", "identity_status": "resolved", "package_name": "web", "version": "1.0.0", "purl": "pkg:npm/web@1.0.0", "canonical_package_id": None, "source_evidence": [{"file": "package.json", "evidence_type": "manifest"}]}, {"node_id": "n2", "identity_status": "resolved", "package_name": "left-pad", "version": "1.3.0", "purl": "pkg:npm/left-pad@1.3.0", "canonical_package_id": "pkg-1", "source_evidence": [{"file": "package-lock.json", "evidence_type": "lockfile"}]}],
             "edges": [{"edge_id": "e1", "from_node_id": "n1", "to_node_id": "n2", "relationship": "depends_on", "scope": "production", "resolution_status": "selected", "source_evidence": [{"file": "package-lock.json", "evidence_type": "lockfile"}], "attributes": {"module_selector": "."}}],
         }
-        first = self.client.post("/api/graphs/normalized/ingest", json=graph, headers=headers)
+        metadata = {key: value for key, value in graph.items() if key not in ("modules", "nodes", "edges")}
+        chunk = {
+            "assessment_id": assessment_id, "ecosystem": "npm", "source_commit": commit,
+            "product": "Apache NiFi", "chunk_index": 0, "total_chunks": 1,
+            "graph_metadata": metadata, "modules": graph["modules"],
+            "nodes": graph["nodes"], "edges": graph["edges"],
+        }
+        first = self.client.post("/api/graphs/normalized/ingest/chunk", json=chunk, headers=headers)
         self.assertEqual(first.status_code, 200, first.text)
         self.assertFalse(first.json()["duplicate"])
-        retry = self.client.post("/api/graphs/normalized/ingest", json=graph, headers=headers)
+        retry = self.client.post("/api/graphs/normalized/ingest/chunk", json=chunk, headers=headers)
         self.assertEqual(retry.status_code, 200, retry.text)
         self.assertTrue(retry.json()["duplicate"])
+        incomplete = self.client.post("/api/graphs/normalized/ingest/finalize", json={
+            "assessment_id": assessment_id, "ecosystem": "npm", "expected_chunks": 2}, headers=headers)
+        self.assertEqual(incomplete.status_code, 409, incomplete.text)
+        finalized = self.client.post("/api/graphs/normalized/ingest/finalize", json={
+            "assessment_id": assessment_id, "ecosystem": "npm", "expected_chunks": 1}, headers=headers)
+        self.assertEqual(finalized.status_code, 200, finalized.text)
+        self.assertEqual(finalized.json()["status"], "persisted")
+        self.assertEqual(finalized.json()["nodes"], 2)
         listed = self.client.get(f"/api/assessments/{assessment_id}/normalized-graphs")
         self.assertEqual(listed.status_code, 200, listed.text)
         self.assertEqual(["npm"], [item["ecosystem"] for item in listed.json()["graphs"]])
