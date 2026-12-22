@@ -79,7 +79,7 @@ function renderDependencyDetail(coordinate){
 $("findPath").onclick=async()=>{try{const d=await api("/api/graphs/"+encodeURIComponent(activeGraph)+"/paths?"+new URLSearchParams({selector:activeModule,source:$("pathSource").value.trim(),target:$("pathTarget").value.trim()}));$("pathResult").textContent=d.paths.length?d.paths.map(p=>p.join("\n ↓\n")).join("\n\n"):"No selected path found. "+d.semantics}catch(e){$("pathResult").textContent=e.message}};
 
 
-let assessmentPackages=[],assessmentDetails=new Map(),assessmentExpanded=new Set(),assessmentOffset=0,assessmentTotal=0,assessmentSearchDebounce,assessmentRequestId=0;
+let assessmentPackages=[],assessmentDetails=new Map(),assessmentExpanded=new Set(),assessmentOffset=0,assessmentTotal=0,assessmentSearchDebounce,assessmentRequestId=0,assessmentOutcomeFilter="all";
 async function loadAssessmentPage(){
  try{
   const d=await api("/api/dashboard"),select=$("assessmentSelect"),old=select.value;
@@ -90,13 +90,20 @@ async function loadAssessmentPage(){
  }catch(e){$("assessmentMessage").textContent=e.message}
 }
 $("assessmentSelect").onchange=()=>loadAssessmentPackages(true);
+$("assessmentOutcomeFilters").onclick=e=>{
+ const card=e.target.closest("[data-outcome]");
+ if(!card)return;
+ const next=card.dataset.outcome;
+ assessmentOutcomeFilter=assessmentOutcomeFilter===next?"all":next;
+ loadAssessmentPackages(true);
+};
 $("assessmentSearch").oninput=()=>{clearTimeout(assessmentSearchDebounce);assessmentSearchDebounce=setTimeout(()=>loadAssessmentPackages(true),250)};
 async function loadAssessmentPackages(reset=true){
  const id=$("assessmentSelect").value,query=$("assessmentSearch").value.trim(),requestId=++assessmentRequestId;
  if(!id)return;
  if(reset){assessmentOffset=0;assessmentPackages=[];assessmentDetails.clear();assessmentExpanded.clear();$("assessmentPackages").innerHTML='<div class="empty">Loading package outcomes…</div>'}
  try{
-  const params=new URLSearchParams({q:query,offset:String(assessmentOffset),limit:"100"});
+  const params=new URLSearchParams({q:query,outcome_filter:assessmentOutcomeFilter,offset:String(assessmentOffset),limit:"100"});
   const d=await api("/api/assessments/"+encodeURIComponent(id)+"/advisories?"+params);
   // Search input and assessment selection can change while requests are in flight.
   // Ignore stale responses so an earlier page cannot append duplicate package rows.
@@ -104,14 +111,29 @@ async function loadAssessmentPackages(reset=true){
   if(reset)$("assessmentPackages").innerHTML="";
   assessmentPackages=reset?(d.packages||[]):assessmentPackages.concat(d.packages||[]);
   assessmentTotal=d.filtered_total;
+  renderAssessmentOutcomeFilters(d.outcome_summary||{});
   $("assessmentMessage").textContent="Assessment "+d.assessment_id+" · source commit "+d.source_commit+" · Original OSV evidence";
-  $("assessmentCount").textContent=d.filtered_total+" matching packages · showing "+assessmentPackages.length+" of "+d.filtered_total+" filtered ("+d.package_total+" total)";
+  const filterLabel=assessmentOutcomeFilter==="all"?"all outcomes":assessmentOutcomeFilter.replaceAll("_"," ");
+  $("assessmentCount").textContent=d.filtered_total+" packages · showing "+assessmentPackages.length+" of "+d.filtered_total+" in "+filterLabel+" ("+d.package_total+" total)";
   renderAssessmentPackages();
  }catch(e){
   if(requestId!==assessmentRequestId)return;
   $("assessmentMessage").textContent=e.message;
   if(reset)$("assessmentPackages").innerHTML='<div class="empty">'+esc(e.message)+'</div>';
  }
+}
+function renderAssessmentOutcomeFilters(summary){
+ const definitions=[
+  ["no_matching","No matching OSV advisories","Queried successfully; no matches","green"],
+  ["advisory_matches","Advisory matches","Packages with one or more matched advisories","red"],
+  ["identity_unresolved","Identity unresolved","Not assessed; package identity needs review","amber"],
+  ["unsupported","Unsupported","Not assessed; ecosystem unsupported","slate"],
+ ];
+ if(Number(summary.query_failed||0)>0)definitions.push(["query_failed","Query failed / incomplete","Not assessed; OSV query did not complete","amber"]);
+ $("assessmentOutcomeFilters").innerHTML=definitions.map(([key,label,description,tone])=>{
+  const active=assessmentOutcomeFilter===key;
+  return '<button type="button" class="assessment-outcome-card '+tone+(active?' active':'')+'" data-outcome="'+key+'" aria-pressed="'+active+'"><span>'+label+'</span><strong>'+Number(summary[key]||0).toLocaleString()+'</strong><small>'+description+'</small></button>';
+ }).join("");
 }
 function renderAssessmentPackages(){
  const host=$("assessmentPackages");

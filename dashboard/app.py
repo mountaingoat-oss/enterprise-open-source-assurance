@@ -1076,7 +1076,7 @@ def assessment_evidence(assessment_id: str, q: str = "", offset: int = 0, limit:
 
 
 @app.get("/api/assessments/{assessment_id}/advisories")
-def assessment_advisory_packages(assessment_id: str, q: str = "", offset: int = 0, limit: int = 100,
+def assessment_advisory_packages(assessment_id: str, q: str = "", outcome_filter: str = "all", offset: int = 0, limit: int = 100,
                                  user: str = Depends(current_user)):
     """List canonical packages with their retained raw OSV advisory counts."""
     if offset < 0 or limit < 1 or limit > 250:
@@ -1102,13 +1102,40 @@ def assessment_advisory_packages(assessment_id: str, q: str = "", offset: int = 
                 if isinstance(item, dict) and item.get("package_id")}
     outcomes = {item.get("package_id"): item for item in results
                 if isinstance(item, dict) and item.get("package_id")}
+    allowed_outcomes = {"all", "no_matching", "advisory_matches", "identity_unresolved", "unsupported", "query_failed"}
+    if outcome_filter not in allowed_outcomes:
+        raise HTTPException(400, "Unsupported assessment outcome filter")
     query = q.strip().lower()
     selected = []
+    outcome_summary = {"no_matching": 0, "advisory_matches": 0, "identity_unresolved": 0, "unsupported": 0, "query_failed": 0}
     for package_id, package in packages.items():
         outcome = outcomes.get(package_id, {})
+        raw_ids = outcome.get("advisory_ids") or []
+        advisory_ids = list(dict.fromkeys(
+            str(item.get("id")) if isinstance(item, dict) else str(item)
+            for item in raw_ids
+            if (item.get("id") if isinstance(item, dict) else item)
+        )) or list(dict.fromkeys(
+            str(item.get("id")) for item in (outcome.get("advisories") or [])
+            if isinstance(item, dict) and item.get("id")
+        ))
+        query_status = outcome.get("query_status", "missing")
+        if advisory_ids:
+            category = "advisory_matches"
+        elif query_status == "queried":
+            category = "no_matching"
+        elif query_status == "identity_unresolved":
+            category = "identity_unresolved"
+        elif query_status == "not_supported":
+            category = "unsupported"
+        else:
+            category = "query_failed"
+        outcome_summary[category] += 1
         searchable = " ".join(str(package.get(key) or "") for key in
                               ("name", "namespace", "version", "purl", "ecosystem"))
         if query and query not in searchable.lower():
+            continue
+        if outcome_filter != "all" and category != outcome_filter:
             continue
         selected.append({
             "package_id": package_id, "name": package.get("name"),
@@ -1117,24 +1144,9 @@ def assessment_advisory_packages(assessment_id: str, q: str = "", offset: int = 
             "query_status": outcome.get("query_status", "missing"),
             "query_reason": outcome.get("reason"),
             "advisory_retrieval_status": outcome.get("advisory_retrieval_status"),
-            # advisory_ids records the OSV matches; advisories contains only the
-            # original documents successfully retrieved for those matches.
-            "advisory_ids": list(dict.fromkeys(
-                str(item.get("id")) if isinstance(item, dict) else str(item)
-                for item in (outcome.get("advisory_ids") or [])
-                if (item.get("id") if isinstance(item, dict) else item)
-            )) or list(dict.fromkeys(
-                str(item.get("id")) for item in (outcome.get("advisories") or [])
-                if isinstance(item, dict) and item.get("id")
-            )),
-            "advisory_count": len(list(dict.fromkeys(
-                str(item.get("id")) if isinstance(item, dict) else str(item)
-                for item in (outcome.get("advisory_ids") or [])
-                if (item.get("id") if isinstance(item, dict) else item)
-            )) or list(dict.fromkeys(
-                str(item.get("id")) for item in (outcome.get("advisories") or [])
-                if isinstance(item, dict) and item.get("id")
-            ))),
+            # Count OSV matches independently from successful document retrieval.
+            "advisory_ids": advisory_ids,
+            "advisory_count": len(advisory_ids),
             "retrieved_advisory_count": len({
                 str(item.get("id")) for item in (outcome.get("advisories") or [])
                 if isinstance(item, dict) and item.get("id")
@@ -1145,6 +1157,7 @@ def assessment_advisory_packages(assessment_id: str, q: str = "", offset: int = 
     return {
         "assessment_id": assessment_id, "source_commit": evidence_row[0],
         "package_total": len(packages), "filtered_total": len(selected),
+        "outcome_summary": outcome_summary, "outcome_filter": outcome_filter,
         "offset": offset, "limit": limit, "packages": selected[offset:offset + limit],
     }
 

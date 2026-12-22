@@ -123,3 +123,18 @@
 .assessment-advisory-missing small{font-size:10px;color:#8b6b50}
 .assessment-no-advisories{padding:10px 12px;margin:8px 0;border-radius:7px;background:#f4f8f5;color:#37674b;font-size:11px}
 @media(max-width:650px){.assessment-advisory-count{margin-left:40px}}
+
+/* Assessment outcome summary cards double as package filters. */
+.assessment-outcome-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:12px 0 14px}
+.assessment-outcome-card{display:flex;flex-direction:column;align-items:flex-start;gap:7px;min-width:0;padding:13px 15px;border:1px solid var(--line);border-radius:9px;text-align:left;cursor:pointer;transition:border-color .15s,box-shadow .15s,transform .15s}
+.assessment-outcome-card>span{font-size:11px;font-weight:650;color:#344256}
+.assessment-outcome-card>strong{font-size:27px;line-height:1.05;color:#1e293b;font-variant-numeric:tabular-nums}
+.assessment-outcome-card>small{font-size:10px;line-height:1.35;color:#66748a}
+.assessment-outcome-card.green{background:#f0faf5;border-color:#cde9d9}
+.assessment-outcome-card.red{background:#fff5f3;border-color:#f0d8d3}
+.assessment-outcome-card.amber{background:#fff9ed;border-color:#f0e2c2}
+.assessment-outcome-card.slate{background:#f5f7fa;border-color:#dfe4eb}
+.assessment-outcome-card.active{border:2px solid #526b91;box-shadow:0 0 0 2px rgba(82,107,145,.12);padding:12px 14px}
+.assessment-outcome-card:hover{transform:translateY(-1px);box-shadow:0 3px 12px rgba(15,23,42,.08)}
+@media(max-width:900px){.assessment-outcome-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:520px){.assessment-outcome-grid{grid-template-columns:1fr}.assessment-outcome-card{padding:11px 13px}.assessment-outcome-card>strong{font-size:23px}}
