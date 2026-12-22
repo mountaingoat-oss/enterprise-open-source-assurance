@@ -46,4 +46,5 @@ jobs:
       - name: Run dependency graph unit tests
         run: |
           python -m unittest discover -s tests -p "test_maven_*.py" -v
-          python -m unittest discover -s tests -p "test_normalize_maven_dependency_graph.py" -v\n          python -m unittest discover -s tests -p "test_normalize_npm_dependency_graph.py" -v
+          python -m unittest discover -s tests -p "test_normalize_maven_dependency_graph.py" -v
+          python -m unittest discover -s tests -p "test_normalize_npm_dependency_graph.py" -v
