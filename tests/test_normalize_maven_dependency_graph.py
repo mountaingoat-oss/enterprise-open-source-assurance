@@ -1,4 +1,7 @@
+import json
 import unittest
+from pathlib import Path
+from jsonschema import Draft202012Validator
 
 from scripts.normalize_maven_dependency_graph import normalize_graph
 
@@ -58,6 +61,12 @@ class NormalizedMavenGraphTests(unittest.TestCase):
             self.graph, self.inventory, self.assessment_id,
             "mountaingoat-oss/nifi", self.commit, "nifi",
         )
+
+    def test_output_conforms_to_normalized_graph_json_schema(self):
+        result = self.normalize()
+        schema = json.loads(Path("evidence/schemas/dependency-graph.schema.json").read_text())
+        errors = list(Draft202012Validator(schema).iter_errors(result))
+        self.assertEqual([], [error.message for error in errors])
 
     def test_maps_module_root_and_canonical_package_identity(self):
         result = self.normalize()
