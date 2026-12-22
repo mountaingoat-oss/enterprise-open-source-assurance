@@ -1644,8 +1644,34 @@ async def ingest_graph_chunk(request: Request):
     metadata_json = json.dumps(metadata, separators=(",", ":"), ensure_ascii=False)
     modules_json = json.dumps({"module_results": modules, "nodes": nodes, "edges": edges}, separators=(",", ":"), ensure_ascii=False)
     with database() as conn:
-        if conn.execute(text("SELECT 1 FROM graph_snapshots WHERE assessment_id=:id"), {"id": assessment_id}).fetchone():
-            raise HTTPException(409, "Assessment graph is already finalized")
+        finalized = conn.execute(text("""SELECT source_commit,product,graph_document,module_count
+            FROM graph_snapshots WHERE assessment_id=:id"""), {"id": assessment_id}).fetchone()
+        if finalized:
+            if finalized[0] != source_commit or finalized[1] != product:
+                raise HTTPException(409, "Finalized assessment graph identity does not match retry")
+            stored_graph = json.loads(finalized[2])
+            stored_metadata = {key: value for key, value in stored_graph.items()
+                               if key not in {"module_results", "nodes", "edges"}}
+            if stored_metadata != metadata:
+                raise HTTPException(409, "Finalized assessment graph metadata differs from retry")
+            expected_modules = {}
+            if IS_POSTGRES:
+                stored_modules = conn.execute(text("""SELECT module_selector,module
+                    FROM graph_module_snapshots WHERE assessment_id=:id"""),
+                    {"id": assessment_id}).all()
+                expected_modules = {row[0]: row[1] for row in stored_modules}
+            else:
+                expected_modules = {
+                    str(item.get("module_selector") or item.get("module") or ""): item
+                    for item in stored_graph.get("module_results", [])
+                }
+            for module in modules:
+                selector = str(module.get("module_selector") or module.get("module") or "")
+                stored_module = expected_modules.get(selector)
+                if stored_module is None or json.dumps(stored_module, sort_keys=True, separators=(",", ":"), ensure_ascii=False) != json.dumps(module, sort_keys=True, separators=(",", ":"), ensure_ascii=False):
+                    raise HTTPException(409, "Finalized assessment graph contains different module content")
+            return {"assessment_id": assessment_id, "chunk_index": index,
+                    "duplicate": True, "status": "already_finalized"}
         prior = conn.execute(text("SELECT total_chunks, metadata, modules FROM graph_upload_chunks WHERE assessment_id=:id AND chunk_index=:idx"),
                              {"id": assessment_id, "idx": index}).fetchone()
         if prior:
@@ -1677,6 +1703,13 @@ async def finalize_graph_upload(request: Request):
         raise HTTPException(400, "assessment_id and positive expected_modules are required")
 
     with database() as conn:
+        finalized = conn.execute(text("""SELECT source_commit,product,module_count
+            FROM graph_snapshots WHERE assessment_id=:id"""), {"id": assessment_id}).fetchone()
+        if finalized:
+            if finalized[2] != expected_modules:
+                raise HTTPException(409, "Finalized assessment graph module count differs from retry")
+            return {"assessment_id": assessment_id, "duplicate": True,
+                    "modules": finalized[2], "status": "already_finalized"}
         first = conn.execute(text("""SELECT total_chunks,metadata
             FROM graph_upload_chunks WHERE assessment_id=:id ORDER BY chunk_index LIMIT 1"""),
             {"id": assessment_id}).fetchone()
@@ -1740,9 +1773,29 @@ async def finalize_graph_upload(request: Request):
             if prior:
                 raise HTTPException(409, "Assessment graph already exists")
 
+            # Validate any rows left by an interrupted finalization before
+            # resuming. ON CONFLICT DO NOTHING alone is unsafe: it can conceal
+            # stale module content from a different attempted graph.
+            expected_by_selector = {}
+            module_offset = 0
+            for index in range(total):
+                row = conn.execute(text("""SELECT modules FROM graph_upload_chunks
+                    WHERE assessment_id=:id AND chunk_index=:idx"""),
+                    {"id": assessment_id, "idx": index}).fetchone()
+                part = json.loads(row[0])
+                for ordinal, module in enumerate(part.get("module_results", []), start=1):
+                    selector = str(module.get("module_selector") or module.get("module") or "")
+                    expected_by_selector[selector] = (module_offset + ordinal, module)
+                module_offset += chunk_module_counts[index]
+            existing_rows = conn.execute(text("""SELECT module_selector,module_order,module
+                FROM graph_module_snapshots WHERE assessment_id=:id"""),
+                {"id": assessment_id}).all()
+            for selector, order, stored_module in existing_rows:
+                expected = expected_by_selector.get(selector)
+                if expected is None or expected[0] != order or expected[1] != stored_module:
+                    raise HTTPException(409, "Partially persisted graph modules conflict with staged graph")
             # Persist each staged chunk in its own transaction. A process or
-            # database restart can resume safely: the staged chunks remain and
-            # module rows are inserted idempotently by their primary key.
+            # database restart can resume safely after the consistency check.
             module_offset = 0
             for index in range(total):
                 with database() as chunk_conn:
