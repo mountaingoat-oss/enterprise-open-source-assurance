@@ -267,6 +267,17 @@ jobs:
             --assessment unified-assessment/vulnerability-assessment/vulnerability-assessment.json \
             --product "$PRODUCT_NAME"
 
+      - name: Attach complete Syft and OSV advisory evidence
+        run: |
+          set -euo pipefail
+          python scripts/ingest_assessment_evidence.py \
+            --sbom unified-assessment/sbom-evidence/sbom.cdx.json \
+            --inventory unified-assessment/canonical-inventory/canonical-inventory.json \
+            --query-results unified-assessment/osv/osv-query-results.json \
+            --assessment unified-assessment/vulnerability-assessment/vulnerability-assessment.json \
+            --product "$PRODUCT_NAME" \
+            --output unified-assessment/retained-evidence/evidence-document.json
+
       - name: Persist complete dependency graph in bounded chunks
         run: |
           set -euo pipefail
