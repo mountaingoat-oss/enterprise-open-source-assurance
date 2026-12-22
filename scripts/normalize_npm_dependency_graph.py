@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import hashlib
 import json
-import re
 from pathlib import Path
 from urllib.parse import quote
 
@@ -61,8 +61,15 @@ def normalize_npm_lock(lock: dict, inventory: dict, root: Path, assessment_id: s
     root_name = str(root_entry.get("name") or root.name)
     root_version = str(root_entry.get("version") or "0.0.0")
     module_specs = [("", root_name, root_version)]
+    root_manifest = root / "package.json"
+    manifest_data = json.loads(root_manifest.read_text(encoding="utf-8")) if root_manifest.is_file() else {}
+    workspace_config = manifest_data.get("workspaces", [])
+    workspace_patterns = workspace_config.get("packages", []) if isinstance(workspace_config, dict) else workspace_config
+    workspace_patterns = [pattern for pattern in workspace_patterns if isinstance(pattern, str) and not pattern.startswith("!")]
     for key, entry in sorted(packages.items()):
         if not key or "node_modules/" in key or not isinstance(entry, dict):
+            continue
+        if not any(fnmatch.fnmatch(key, pattern) for pattern in workspace_patterns):
             continue
         manifest = root / key / "package.json"
         if manifest.is_file():
