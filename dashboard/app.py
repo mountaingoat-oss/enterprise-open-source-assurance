@@ -1524,6 +1524,10 @@ async def finalize_normalized_graph(request: Request):
         raise HTTPException(400, "assessment_id, ecosystem and expected_chunks are required")
     with database() as conn:
         rows = conn.execute(text("SELECT chunk_index,total_chunks,metadata,payload FROM normalized_graph_upload_chunks WHERE assessment_id=:id AND ecosystem=:ecosystem ORDER BY chunk_index"), {"id": assessment_id, "ecosystem": ecosystem}).all()
+        if not rows:
+            prior_graph = conn.execute(text("SELECT module_count,node_count,edge_count FROM normalized_graph_snapshots WHERE assessment_id=:id AND ecosystem=:ecosystem"), {"id": assessment_id, "ecosystem": ecosystem}).first()
+            if prior_graph:
+                return {"assessment_id": assessment_id, "ecosystem": ecosystem, "duplicate": True, "modules": prior_graph[0], "nodes": prior_graph[1], "edges": prior_graph[2], "status": "persisted"}
         if len(rows) != expected_chunks or [row[0] for row in rows] != list(range(expected_chunks)) or any(row[1] != expected_chunks for row in rows):
             raise HTTPException(409, "Normalized graph upload is incomplete; staged chunks retained for retry")
         metadata = json.loads(rows[0][2])
