@@ -1701,13 +1701,8 @@ async def finalize_normalized_graph(request: Request):
             output.write("}")
             output.flush()
 
-            output.seek(0)
-            digest = hashlib.sha256()
-            for block in iter(lambda: output.read(1024 * 1024), ""):
-                digest.update(block.encode("utf-8"))
-            output.seek(0)
-
             if prior_graph:
+                output.seek(0)
                 if IS_POSTGRES:
                     prior_hash = conn.execute(text("""
                         SELECT md5(graph_document) FROM normalized_graph_snapshots
