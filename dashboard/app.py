@@ -1255,7 +1255,7 @@ def _assessment_advisory_detail_payload(assessment_id: str, package_id: str, inv
                         "OSV fixed-event versions could not all be compared reliably.",
                     })
     return {
-        "assessment_id": assessment_id, "source_commit": evidence_row[0],
+        "assessment_id": assessment_id, "source_commit": source_commit,
         "package": package, "query_status": outcome.get("query_status"),
         "query_reason": outcome.get("reason"),
         "advisory_retrieval_status": outcome.get("advisory_retrieval_status"),
