@@ -200,6 +200,30 @@ with database() as conn:
         latest_observation_status VARCHAR(80) NOT NULL DEFAULT '',
         package_name TEXT NOT NULL DEFAULT '', advisory_id TEXT NOT NULL DEFAULT '', package_version TEXT NOT NULL DEFAULT ''
     )"""))
+    conn.execute(text("""CREATE TABLE IF NOT EXISTS dashboard_inventory_packages (
+        assessment_id VARCHAR(120) NOT NULL, package_id TEXT NOT NULL,
+        package_name TEXT NOT NULL DEFAULT '', package_namespace TEXT NOT NULL DEFAULT '',
+        package_version TEXT NOT NULL DEFAULT '', package_purl TEXT NOT NULL DEFAULT '',
+        package_ecosystem TEXT NOT NULL DEFAULT '', package_document JSONB NOT NULL,
+        PRIMARY KEY (assessment_id,package_id))"""))
+    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_dashboard_inventory_packages_name ON dashboard_inventory_packages (assessment_id, lower(package_name))"))
+    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_dashboard_inventory_packages_purl ON dashboard_inventory_packages (assessment_id, package_purl)"))
+    conn.execute(text("""CREATE TABLE IF NOT EXISTS dashboard_inventory_associations (
+        assessment_id VARCHAR(120) NOT NULL, package_id TEXT NOT NULL,
+        module_selector TEXT NOT NULL DEFAULT '', record_document JSONB NOT NULL)"""))
+    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_dashboard_inventory_associations_package ON dashboard_inventory_associations (assessment_id,package_id)"))
+    conn.execute(text("""CREATE TABLE IF NOT EXISTS dashboard_inventory_observations (
+        assessment_id VARCHAR(120) NOT NULL, package_id TEXT NOT NULL, record_document JSONB NOT NULL)"""))
+    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_dashboard_inventory_observations_package ON dashboard_inventory_observations (assessment_id,package_id)"))
+    conn.execute(text("""CREATE TABLE IF NOT EXISTS dashboard_inventory_findings (
+        assessment_id VARCHAR(120) NOT NULL, package_id TEXT NOT NULL,
+        advisory_id TEXT NOT NULL DEFAULT '', record_document JSONB NOT NULL)"""))
+    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_dashboard_inventory_findings_package ON dashboard_inventory_findings (assessment_id,package_id)"))
+    conn.execute(text("""CREATE TABLE IF NOT EXISTS dashboard_inventory_outcomes (
+        assessment_id VARCHAR(120) NOT NULL, package_id TEXT NOT NULL,
+        query_status TEXT NOT NULL DEFAULT '', record_document JSONB NOT NULL,
+        PRIMARY KEY (assessment_id,package_id))"""))
+    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_dashboard_inventory_outcomes_status ON dashboard_inventory_outcomes (assessment_id,query_status)"))
     conn.execute(text("CREATE INDEX IF NOT EXISTS ix_finding_records_severity ON finding_records(severity)"))
     conn.execute(text("CREATE INDEX IF NOT EXISTS ix_finding_records_disposition ON finding_records(disposition)"))
     conn.execute(text("CREATE INDEX IF NOT EXISTS ix_finding_records_remediation ON finding_records(remediation_status)"))
