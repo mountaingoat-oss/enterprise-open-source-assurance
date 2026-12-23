@@ -97,9 +97,29 @@ function showDetail(packageId){
  '<div class="ri-detail-item wide"><label>Application modules</label><span>'+esc(r.modules.join(", ")||"No module associations recorded")+'</span></div>'+
  '<div class="ri-detail-item wide"><label>Dependency paths</label><span>'+pathText+'</span></div>'+
  '<div class="ri-detail-item wide"><label>Advisory evidence</label><div class="ri-detail-grid">'+(advisoryHtml||'<span>No original advisory documents retrieved.</span>')+'</div></div>'+
- '<div class="ri-detail-item wide"><label>Next step</label><b>Engineering review required</b><span>This sample page displays existing assessment evidence and current upgrade guidance. Candidate ranking, registry intelligence and build/test execution are not implemented by this page.</span></div></div>';
+ '<div class="ri-detail-item wide"><label>Version intelligence</label><b>Registry-backed candidate discovery</b><span>Find published Maven Central or npm releases and compare each candidate against affected OSV advisory ranges. Compatibility is assessed separately.</span><p><button class="ri-action" id="discoverVersions">Discover upgrade candidates</button></p><div id="candidateResults"></div></div></div>';
 }
-async function loadAssessment(){
+
+async function discoverVersions(){
+ const target=$("candidateResults"),button=$("discoverVersions");
+ if(!target||!button||!selected)return;
+ button.disabled=true;button.textContent="Checking registry…";
+ target.innerHTML='<div class="ri-empty">Retrieving published versions and checking advisory ranges…</div>';
+ try{
+  const result=await api("/api/assessments/"+encodeURIComponent(assessmentId)+"/packages/"+encodeURIComponent(selected)+"/version-intelligence");
+  if(!result.candidates||!result.candidates.length){
+   target.innerHTML='<div class="ri-note">'+esc(result.reason||"No candidates returned.")+'</div>';
+  }else{
+   target.innerHTML='<div class="ri-note"><b>Preferred candidate: '+esc(result.preferred_version||"None")+'</b> · '+esc(result.preferred_version_status||"no selection")+'<br>'+esc(result.selection_rationale||result.reason||"No selection rationale returned.")+'</div>'+
+    '<p class="muted">Registry: '+esc(result.registry_status)+' · '+esc(result.registry_release_count)+' release records examined. Preference is provisional; it is not a validated recommendation.</p>'+
+    '<table class="ri-table"><thead><tr><th>Rank</th><th>Version</th><th>Published</th><th>Security evidence</th><th>Release</th><th>Compatibility</th><th>Selection rationale</th></tr></thead><tbody>'+
+    result.candidates.map(c=>'<tr><td>'+esc(c.rank)+'</td><td><b>'+esc(c.version)+'</b></td><td>'+(c.published?'<span class="ri-pill ready">Confirmed</span>':'<span class="ri-pill review">Unconfirmed</span>')+'</td><td>'+esc(c.security_status)+'</td><td><span class="ri-pill undetermined">Not assessed</span></td><td>'+esc(c.registry_source)+'</td></tr>').join('')+
+    '</tbody></table><div class="ri-note">EOSA has selected a provisional preferred candidate using the displayed evidence. Dependency constraints, release compatibility, application build and tests are still required before it can become a recommendation.</div>';
+  }
+ }catch(e){target.innerHTML='<div class="ri-note">Version discovery failed: '+esc(e.message)+'</div>'}
+ finally{button.disabled=false;button.textContent="Refresh candidate discovery"}
+}
+\nasync function loadAssessment(){
  assessmentId=$("assessment").value;if(!assessmentId)return;
  $("queue").innerHTML='<div class="ri-empty">Loading packages and advisory evidence…</div>';
  try{
@@ -136,6 +156,6 @@ async function load(){
  try{const d=await api("/api/dashboard"),sel=$("assessment");sel.innerHTML=(d.assessment_history||[]).slice().reverse().map(a=>'<option value="'+esc(a.assessment_id)+'">'+esc(a.assessment_id)+' · '+esc((a.source_commit||"").slice(0,10))+'</option>').join("");$("userLabel").textContent=d.user||"Signed in";if(sel.value)await loadAssessment();else $("queue").innerHTML='<div class="ri-empty">No assessment history is available.</div>'}
  catch(e){$("queue").innerHTML='<div class="ri-empty">'+esc(e.message)+'</div>';$("health").textContent="Connection failed"}
 }
-$("assessment").onchange=loadAssessment;$("search").oninput=renderQueue;$("status").onchange=renderQueue;$("ecosystem").onchange=renderQueue;$("refresh").onclick=load;load();
+$("detail").addEventListener("click",e=>{if(e.target&&e.target.id==="discoverVersions")discoverVersions()});\n$("assessment").onchange=loadAssessment;$("search").oninput=renderQueue;$("status").onchange=renderQueue;$("ecosystem").onchange=renderQueue;$("refresh").onclick=load;load();
 </script>
 </body></html>
