@@ -14,6 +14,7 @@ from sqlalchemy import create_engine, text
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 from scripts.finding_register import new_register, ingest_observations, stable_finding_id, record_decision, record_remediation, render_report, DISPOSITIONS, REMEDIATION_STATES
+from dashboard.inventory_read_model import inventory_page
 
 STATIC_DIR=Path(__file__).parent/"static"
 DATABASE_URL=os.environ.get("DATABASE_URL","")
@@ -983,6 +984,9 @@ def assessment_inventory(assessment_id: str, q: str = "", outcome: str = "", off
     """Return a bounded canonical package page with attached OSV and Maven evidence."""
     if offset < 0 or limit < 1 or limit > 250:
         raise HTTPException(400, "Use offset >= 0 and limit between 1 and 250")
+    if IS_POSTGRES:
+        with database() as conn:
+            return inventory_page(conn, assessment_id, q, outcome, offset, limit)
     with database() as conn:
         row = conn.execute(text("""
             SELECT source_commit, product, inventory_document, vulnerability_document, created_at
