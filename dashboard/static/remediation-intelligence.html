@@ -175,6 +175,7 @@ function initRiTooltips(){
  function show(el){
   const message=el.getAttribute("aria-label")||el.getAttribute("title")||"";
   if(!message)return;
+  el.removeAttribute("title");
   active=el;portal.textContent=message;portal.style.display="block";
   const r=el.getBoundingClientRect(),p=portal.getBoundingClientRect();
   const left=Math.min(Math.max(8,r.left+(r.width-p.width)/2),window.innerWidth-p.width-8);
