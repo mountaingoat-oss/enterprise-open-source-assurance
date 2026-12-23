@@ -14,6 +14,7 @@ from sqlalchemy import create_engine, text
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 from scripts.finding_register import new_register, ingest_observations, stable_finding_id, record_decision, record_remediation, render_report, DISPOSITIONS, REMEDIATION_STATES
+from dashboard.inventory_read_model import inventory_page, advisory_page
 
 STATIC_DIR=Path(__file__).parent/"static"
 DATABASE_URL=os.environ.get("DATABASE_URL","")
@@ -200,6 +201,40 @@ with database() as conn:
         latest_observation_status VARCHAR(80) NOT NULL DEFAULT '',
         package_name TEXT NOT NULL DEFAULT '', advisory_id TEXT NOT NULL DEFAULT '', package_version TEXT NOT NULL DEFAULT ''
     )"""))
+    if IS_POSTGRES:
+        conn.execute(text("""CREATE TABLE IF NOT EXISTS dashboard_inventory_packages (
+            assessment_id VARCHAR(120) NOT NULL, package_id TEXT NOT NULL,
+            package_name TEXT NOT NULL DEFAULT '', package_namespace TEXT NOT NULL DEFAULT '',
+            package_version TEXT NOT NULL DEFAULT '', package_purl TEXT NOT NULL DEFAULT '',
+            package_ecosystem TEXT NOT NULL DEFAULT '', package_document JSONB NOT NULL,
+            PRIMARY KEY (assessment_id,package_id))"""))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_dashboard_inventory_packages_name ON dashboard_inventory_packages (assessment_id, lower(package_name))"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_dashboard_inventory_packages_purl ON dashboard_inventory_packages (assessment_id, package_purl)"))
+        conn.execute(text("""CREATE TABLE IF NOT EXISTS dashboard_inventory_associations (
+            assessment_id VARCHAR(120) NOT NULL, package_id TEXT NOT NULL,
+            module_selector TEXT NOT NULL DEFAULT '', record_document JSONB NOT NULL)"""))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_dashboard_inventory_associations_package ON dashboard_inventory_associations (assessment_id,package_id)"))
+        conn.execute(text("""CREATE TABLE IF NOT EXISTS dashboard_inventory_observations (
+            assessment_id VARCHAR(120) NOT NULL, package_id TEXT NOT NULL, record_document JSONB NOT NULL)"""))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_dashboard_inventory_observations_package ON dashboard_inventory_observations (assessment_id,package_id)"))
+        conn.execute(text("""CREATE TABLE IF NOT EXISTS dashboard_inventory_findings (
+            assessment_id VARCHAR(120) NOT NULL, package_id TEXT NOT NULL,
+            advisory_id TEXT NOT NULL DEFAULT '', record_document JSONB NOT NULL)"""))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_dashboard_inventory_findings_package ON dashboard_inventory_findings (assessment_id,package_id)"))
+        conn.execute(text("""CREATE TABLE IF NOT EXISTS dashboard_inventory_outcomes (
+            assessment_id VARCHAR(120) NOT NULL, package_id TEXT NOT NULL,
+            query_status TEXT NOT NULL DEFAULT '', record_document JSONB NOT NULL,
+            PRIMARY KEY (assessment_id,package_id))"""))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_dashboard_inventory_outcomes_status ON dashboard_inventory_outcomes (assessment_id,query_status)"))
+        conn.execute(text("""CREATE TABLE IF NOT EXISTS dashboard_inventory_meta (
+            assessment_id VARCHAR(120) PRIMARY KEY, generation JSONB NOT NULL DEFAULT '{}'::jsonb,
+            inventory_summary JSONB NOT NULL DEFAULT '{}'::jsonb,
+            vulnerability_summary JSONB NOT NULL DEFAULT '{}'::jsonb,
+            semantics JSONB NOT NULL DEFAULT '{}'::jsonb,
+            package_total INTEGER NOT NULL DEFAULT 0,
+            unmatched_observations JSONB NOT NULL DEFAULT '[]'::jsonb
+        )"""))
+    
     conn.execute(text("CREATE INDEX IF NOT EXISTS ix_finding_records_severity ON finding_records(severity)"))
     conn.execute(text("CREATE INDEX IF NOT EXISTS ix_finding_records_disposition ON finding_records(disposition)"))
     conn.execute(text("CREATE INDEX IF NOT EXISTS ix_finding_records_remediation ON finding_records(remediation_status)"))
@@ -232,6 +267,92 @@ with database() as conn:
                 WHERE state.id=1
                 ON CONFLICT (finding_id) DO NOTHING
             """))
+
+def refresh_dashboard_inventory_read_model(conn, assessment_id: str, array_fields: dict, inv_meta: dict, assess_meta: dict):
+    """Populate indexed rows from staged JSON fragments without casting whole TEXT documents to JSONB."""
+    if not IS_POSTGRES:
+        return
+    tables = ("dashboard_inventory_packages", "dashboard_inventory_associations",
+              "dashboard_inventory_observations", "dashboard_inventory_findings",
+              "dashboard_inventory_outcomes")
+    for table in tables:
+        conn.execute(text("DELETE FROM " + table + " WHERE assessment_id=:id"), {"id": assessment_id})
+
+    package_sql = text("""INSERT INTO dashboard_inventory_packages
+        (assessment_id,package_id,package_name,package_namespace,package_version,package_purl,package_ecosystem,package_document)
+        VALUES (:assessment_id,:package_id,:name,:namespace,:version,:purl,:ecosystem,CAST(:document AS jsonb))
+        ON CONFLICT (assessment_id,package_id) DO UPDATE SET
+          package_name=EXCLUDED.package_name,package_namespace=EXCLUDED.package_namespace,
+          package_version=EXCLUDED.package_version,package_purl=EXCLUDED.package_purl,
+          package_ecosystem=EXCLUDED.package_ecosystem,package_document=EXCLUDED.package_document""")
+    association_sql = text("""INSERT INTO dashboard_inventory_associations
+        (assessment_id,package_id,module_selector,record_document)
+        VALUES (:assessment_id,:package_id,:module_selector,CAST(:document AS jsonb))""")
+    observation_sql = text("""INSERT INTO dashboard_inventory_observations
+        (assessment_id,package_id,record_document)
+        VALUES (:assessment_id,:package_id,CAST(:document AS jsonb))""")
+    finding_sql = text("""INSERT INTO dashboard_inventory_findings
+        (assessment_id,package_id,advisory_id,record_document)
+        VALUES (:assessment_id,:package_id,:advisory_id,CAST(:document AS jsonb))""")
+    outcome_sql = text("""INSERT INTO dashboard_inventory_outcomes
+        (assessment_id,package_id,query_status,record_document)
+        VALUES (:assessment_id,:package_id,:query_status,CAST(:document AS jsonb))
+        ON CONFLICT (assessment_id,package_id) DO UPDATE SET
+          query_status=EXCLUDED.query_status,record_document=EXCLUDED.record_document""")
+
+    def batches(field, mapper, statement):
+        pending = []
+        for raw in array_fields.get(field, []):
+            item = json.loads(raw)
+            pending.append(mapper(item))
+            if len(pending) >= 500:
+                conn.execute(statement, pending)
+                pending.clear()
+        if pending:
+            conn.execute(statement, pending)
+
+    batches("canonical_packages", lambda x: {
+        "assessment_id": assessment_id, "package_id": x["package_id"],
+        "name": str(x.get("name") or ""), "namespace": str(x.get("namespace") or ""),
+        "version": str(x.get("version") or ""), "purl": str(x.get("purl") or ""),
+        "ecosystem": str(x.get("ecosystem") or ""),
+        "document": json.dumps(x, separators=(",", ":"), ensure_ascii=False)}, package_sql)
+    batches("package_module_associations", lambda x: {
+        "assessment_id": assessment_id, "package_id": x["package_id"],
+        "module_selector": str(x.get("module_selector") or x.get("module_path") or ""),
+        "document": json.dumps(x, separators=(",", ":"), ensure_ascii=False)}, association_sql)
+    batches("package_observations", lambda x: {
+        "assessment_id": assessment_id, "package_id": x["package_id"],
+        "document": json.dumps(x, separators=(",", ":"), ensure_ascii=False)}, observation_sql)
+    batches("findings", lambda x: {
+        "assessment_id": assessment_id, "package_id": x["package_id"],
+        "advisory_id": str(x.get("advisory_id") or ""),
+        "document": json.dumps(x, separators=(",", ":"), ensure_ascii=False)}, finding_sql)
+    batches("package_query_outcomes", lambda x: {
+        "assessment_id": assessment_id, "package_id": x["package_id"],
+        "query_status": str(x.get("query_status") or ""),
+        "document": json.dumps(x, separators=(",", ":"), ensure_ascii=False)}, outcome_sql)
+
+    conn.execute(text("""INSERT INTO dashboard_inventory_meta
+        (assessment_id,generation,inventory_summary,vulnerability_summary,semantics,package_total,unmatched_observations)
+        VALUES (:id,CAST(:generation AS jsonb),CAST(:inventory_summary AS jsonb),
+                CAST(:vulnerability_summary AS jsonb),CAST(:semantics AS jsonb),:package_total,
+                CAST(:unmatched AS jsonb))
+        ON CONFLICT (assessment_id) DO UPDATE SET generation=EXCLUDED.generation,
+          inventory_summary=EXCLUDED.inventory_summary,vulnerability_summary=EXCLUDED.vulnerability_summary,
+          semantics=EXCLUDED.semantics,package_total=EXCLUDED.package_total,
+          unmatched_observations=EXCLUDED.unmatched_observations"""), {
+        "id": assessment_id,
+        "generation": json.dumps(inv_meta.get("generation") or {}),
+        "inventory_summary": json.dumps(inv_meta.get("summary") or {}),
+        "vulnerability_summary": json.dumps(assess_meta.get("summary") or {}),
+        "semantics": json.dumps(assess_meta.get("semantics") or {}),
+        "package_total": len(array_fields.get("canonical_packages", [])),
+        "unmatched": "[" + ",".join(array_fields.get("unmatched_observations", [])) + "]",
+    })
+
+
+
 
 def current_user(request:Request):
     if AUTH_DISABLED: return "local-development"
@@ -633,6 +754,15 @@ async def ingest_from_github(request:Request):
                 "inventory": json.dumps(inventory_document, separators=(",", ":"), ensure_ascii=False),
                 "vulnerabilities": json.dumps(vulnerability_document, separators=(",", ":"), ensure_ascii=False),
             })
+            read_model_arrays = {
+                "canonical_packages": [json.dumps(item, separators=(",", ":"), ensure_ascii=False) for item in inventory_document.get("canonical_packages", [])],
+                "package_module_associations": [json.dumps(item, separators=(",", ":"), ensure_ascii=False) for item in inventory_document.get("package_module_associations", [])],
+                "package_observations": [json.dumps(item, separators=(",", ":"), ensure_ascii=False) for item in inventory_document.get("package_observations", [])],
+                "findings": [json.dumps(item, separators=(",", ":"), ensure_ascii=False) for item in vulnerability_document.get("findings", [])],
+                "package_query_outcomes": [json.dumps(item, separators=(",", ":"), ensure_ascii=False) for item in vulnerability_document.get("package_query_outcomes", [])],
+                "unmatched_observations": [json.dumps(item, separators=(",", ":"), ensure_ascii=False) for item in vulnerability_document.get("unmatched_observations", [])],
+            }
+            refresh_dashboard_inventory_read_model(conn, assessment_id, read_model_arrays, inventory_document, vulnerability_document)
     return {"assessment_id":assessment_id,"findings_ingested":len(findings),
             "canonical_packages": len(inventory_document["canonical_packages"]) if inventory_document else 0,
             "vulnerability_matches": len(vulnerability_document["findings"]) if vulnerability_document else 0,
@@ -866,6 +996,7 @@ async def finalize_assessment_upload(request: Request):
             VALUES (:id,:commit,:product,:inventory,:vulnerabilities)"""),
             {"id": assessment_id, "commit": source_commit, "product": product,
              "inventory": inventory_json, "vulnerabilities": assessment_json})
+        refresh_dashboard_inventory_read_model(conn, assessment_id, array_fields, inv_meta, assess_meta)
         conn.execute(text("DELETE FROM assessment_upload_chunks WHERE assessment_id=:id"), {"id": assessment_id})
 
     return {
@@ -878,12 +1009,60 @@ async def finalize_assessment_upload(request: Request):
     }
 
 
+@app.get("/api/assessments/{assessment_id}/inventory/summary")
+def assessment_inventory_summary(assessment_id: str, user: str = Depends(current_user)):
+    """Return overview counts without loading package arrays or dependency graphs."""
+    with database() as conn:
+        if not IS_POSTGRES:
+            # SQLite is retained for lightweight development/test fixtures.
+            row = conn.execute(text("SELECT source_commit,product,inventory_document,vulnerability_document,created_at FROM assessment_inventory WHERE assessment_id=:id"), {"id": assessment_id}).first()
+            if row is None:
+                raise HTTPException(404, "Canonical inventory is unavailable for this assessment.")
+            inventory, vulnerabilities = json.loads(row[2]), json.loads(row[3])
+            packages = inventory.get("canonical_packages", [])
+            vsummary = vulnerabilities.get("summary", {})
+            counts = vsummary.get("query_status_counts", {})
+            matched = vsummary.get("packages_with_matches", 0)
+            summary = {"no_matching_advisories": max(0, counts.get("queried", 0)-matched), "advisory_matches": matched, "identity_unresolved": counts.get("identity_unresolved", 0), "unsupported": counts.get("not_supported", 0), "query_failed": counts.get("query_failed", 0), "assessment_unavailable": max(0, len(packages)-sum(counts.values())), "matched_package_advisory_pairs": vsummary.get("matched_package_advisory_pairs", 0), "version_assessment_counts": vsummary.get("version_assessment_counts", {})}
+            return {
+                "assessment_id": assessment_id, "source_commit": row[0], "product": row[1],
+                "created_at": str(row[4]), "summary": inventory.get("summary", {}),
+                "vulnerability_summary": vsummary, "semantics": vulnerabilities.get("semantics", {}),
+                "package_total": len(packages),
+                "unmatched_observation_total": len(vulnerabilities.get("unmatched_observations", [])),
+                "outcome_summary": summary,
+            }
+        row = conn.execute(text("""
+            SELECT a.source_commit,a.product,a.created_at,m.inventory_summary,
+                   m.vulnerability_summary,m.semantics,m.package_total,
+                   jsonb_array_length(m.unmatched_observations)
+            FROM assessment_inventory a
+            JOIN dashboard_inventory_meta m USING (assessment_id)
+            WHERE a.assessment_id=:id
+        """), {"id": assessment_id}).first()
+        if row is None:
+            exists = conn.execute(text("SELECT 1 FROM assessment_inventory WHERE assessment_id=:id"),
+                                  {"id": assessment_id}).first()
+            if exists:
+                raise HTTPException(503, "Inventory read model has not been backfilled for this assessment.")
+            raise HTTPException(404, "Canonical inventory is unavailable for this assessment.")
+    inventory_summary = row[3] if isinstance(row[3], dict) else json.loads(row[3] or "{}")
+    vulnerability_summary = row[4] if isinstance(row[4], dict) else json.loads(row[4] or "{}")
+    semantics = row[5] if isinstance(row[5], dict) else json.loads(row[5] or "{}")
+    counts = vulnerability_summary.get("query_status_counts", {})
+    matched = vulnerability_summary.get("packages_with_matches", 0)
+    outcome_summary = {"no_matching_advisories": max(0, counts.get("queried", 0)-matched), "advisory_matches": matched, "identity_unresolved": counts.get("identity_unresolved", 0), "unsupported": counts.get("not_supported", 0), "query_failed": counts.get("query_failed", 0), "assessment_unavailable": max(0, row[7] and row[6]-sum(counts.values()) or row[6]-sum(counts.values())), "matched_package_advisory_pairs": vulnerability_summary.get("matched_package_advisory_pairs", 0), "version_assessment_counts": vulnerability_summary.get("version_assessment_counts", {})}
+    return {"assessment_id": assessment_id, "source_commit": row[0], "product": row[1], "created_at": str(row[2]), "summary": inventory_summary, "vulnerability_summary": vulnerability_summary, "semantics": semantics, "package_total": row[6], "unmatched_observation_total": row[7], "outcome_summary": outcome_summary}
+
 @app.get("/api/assessments/{assessment_id}/inventory")
 def assessment_inventory(assessment_id: str, q: str = "", outcome: str = "", offset: int = 0, limit: int = 100,
                          user: str = Depends(current_user)):
     """Return a bounded canonical package page with attached OSV and Maven evidence."""
     if offset < 0 or limit < 1 or limit > 250:
         raise HTTPException(400, "Use offset >= 0 and limit between 1 and 250")
+    if IS_POSTGRES:
+        with database() as conn:
+            return inventory_page(conn, assessment_id, q, outcome, offset, limit)
     with database() as conn:
         row = conn.execute(text("""
             SELECT source_commit, product, inventory_document, vulnerability_document, created_at
@@ -1123,6 +1302,9 @@ def assessment_advisory_packages(assessment_id: str, q: str = "", outcome_filter
     """List canonical packages with their retained raw OSV advisory counts."""
     if offset < 0 or limit < 1 or limit > 250:
         raise HTTPException(400, "Use offset >= 0 and limit between 1 and 250")
+    if IS_POSTGRES:
+        with database() as conn:
+            return advisory_page(conn, assessment_id, q, outcome_filter, offset, limit)
     with database() as conn:
         inventory_row = conn.execute(text("""
             SELECT inventory_document FROM assessment_inventory WHERE assessment_id=:id
