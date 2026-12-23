@@ -1,0 +1,51 @@
+import unittest
+
+from scripts.remediation.compatibility import evaluate_compatibility
+
+
+class CompatibilityEvaluationTests(unittest.TestCase):
+    def setUp(self):
+        self.commit = "a" * 40
+        self.checks = {
+            "dependency_resolution": {"status": "passed"},
+            "dependency_conflicts": {"status": "passed"},
+            "build": {"status": "passed"},
+            "unit_tests": {"status": "passed"},
+            "security_reassessment": {"status": "passed"},
+        }
+
+    def test_all_required_checks_pass(self):
+        result = evaluate_compatibility(self.checks, source_commit=self.commit, candidate_version="1.2.3")
+        self.assertEqual(result["status"], "passed_with_warnings")
+        self.assertFalse(result["recommendation_eligible"])
+        self.assertIsNone(result["recommendation"])
+
+    def test_failed_required_check_fails(self):
+        self.checks["build"] = {"status": "failed", "summary": "Compilation failed"}
+        result = evaluate_compatibility(self.checks, source_commit=self.commit, candidate_version="1.2.3")
+        self.assertEqual(result["status"], "failed")
+        self.assertFalse(result["recommendation_eligible"])
+
+    def test_missing_required_check_is_inconclusive(self):
+        del self.checks["unit_tests"]
+        result = evaluate_compatibility(self.checks, source_commit=self.commit, candidate_version="1.2.3")
+        self.assertEqual(result["status"], "inconclusive")
+        self.assertFalse(result["recommendation_eligible"])
+
+    def test_optional_missing_check_is_warning(self):
+        result = evaluate_compatibility(self.checks, source_commit=self.commit, candidate_version="1.2.3")
+        self.assertEqual(result["status"], "passed_with_warnings")
+        self.assertFalse(result["recommendation_eligible"])
+
+    def test_invalid_status_rejected(self):
+        self.checks["build"] = {"status": "green"}
+        with self.assertRaises(ValueError):
+            evaluate_compatibility(self.checks, source_commit=self.commit, candidate_version="1.2.3")
+
+    def test_invalid_commit_rejected(self):
+        with self.assertRaises(ValueError):
+            evaluate_compatibility(self.checks, source_commit="main", candidate_version="1.2.3")
+
+
+if __name__ == "__main__":
+    unittest.main()
