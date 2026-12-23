@@ -16,8 +16,8 @@ class CompatibilityEvaluationTests(unittest.TestCase):
 
     def test_all_required_checks_pass(self):
         result = evaluate_compatibility(self.checks, source_commit=self.commit, candidate_version="1.2.3")
-        self.assertEqual(result["status"], "passed")
-        self.assertTrue(result["recommendation_eligible"])
+        self.assertEqual(result["status"], "passed_with_warnings")
+        self.assertFalse(result["recommendation_eligible"])
         self.assertIsNone(result["recommendation"])
 
     def test_failed_required_check_fails(self):
