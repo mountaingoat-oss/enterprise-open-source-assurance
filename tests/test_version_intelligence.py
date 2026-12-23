@@ -1,6 +1,6 @@
 import unittest
 
-from scripts.remediation.version_intelligence import analyze_version_candidates
+from scripts.remediation.version_intelligence import RegistryLookupError, analyze_version_candidates
 
 
 class VersionIntelligenceTests(unittest.TestCase):
@@ -79,7 +79,7 @@ class VersionIntelligenceTests(unittest.TestCase):
 
     def test_registry_failure_fails_closed(self):
         def fetch(url):
-            raise RuntimeError("network unavailable")
+            raise RegistryLookupError("network unavailable")
 
         result = analyze_version_candidates(self.package, [self.advisory], fetch_json=fetch)
         self.assertEqual(result["status"], "registry_unavailable")
