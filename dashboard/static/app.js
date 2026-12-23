@@ -7,7 +7,7 @@ async function loadAssessmentPriority(){
  const latestAssessment=dashboard.assessment_history.slice().reverse().find(a=>a.assessment_id);
  if(!latestAssessment){host.hidden=true;return}
  try{
-  const d=await api("/api/assessments/"+encodeURIComponent(latestAssessment.assessment_id)+"/inventory?limit=1");
+  const d=await api("/api/assessments/"+encodeURIComponent(latestAssessment.assessment_id)+"/inventory/summary");
   const s=d.outcome_summary||{},v=s.version_assessment_counts||{};
   $("priorityAssessmentId").textContent="Assessment "+latestAssessment.assessment_id+" · "+(latestAssessment.source_commit||"").slice(0,10);
   $("priorityNoMatch").textContent=s.no_matching_advisories??"—";
