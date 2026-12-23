@@ -1553,6 +1553,70 @@ def assessment_advisory_details(assessment_id: str, package_ids: str,
     return {"assessment_id": assessment_id, "details": details}
 
 
+@app.get("/api/assessments/{assessment_id}/packages/{package_id}/version-intelligence")
+def assessment_package_version_intelligence(assessment_id: str, package_id: str,
+                                            user: str = Depends(current_user)):
+    """Discover registry-published upgrade candidates for an affected canonical package."""
+    with database() as conn:
+        inventory_row = conn.execute(text("""
+            SELECT inventory_document, vulnerability_document
+            FROM assessment_inventory WHERE assessment_id=:id
+        """), {"id": assessment_id}).first()
+        evidence_row = conn.execute(text("""
+            SELECT source_commit, evidence_document FROM assessment_evidence WHERE assessment_id=:id
+        """), {"id": assessment_id}).first()
+    if inventory_row is None or evidence_row is None:
+        raise HTTPException(404, "Assessment inventory or raw OSV evidence is unavailable")
+
+    inventory = json.loads(inventory_row[0])
+    vulnerabilities = json.loads(inventory_row[1])
+    evidence = json.loads(evidence_row[1])
+    detail = _assessment_advisory_detail_payload(
+        assessment_id, package_id, inventory, vulnerabilities, evidence, evidence_row[0]
+    )
+    findings = detail.get("version_assessments") or []
+    affected_ids = {
+        str(item.get("advisory_id")) for item in findings
+        if item.get("version_status") == "affected" and item.get("advisory_id")
+    }
+    uncertain = [
+        item for item in findings
+        if item.get("version_status") in {"range_undetermined", "identity_unresolved"}
+    ]
+    if detail.get("query_status") != "queried" or detail.get("advisory_retrieval_status") in {"partial", "failed"}:
+        return {
+            "assessment_id": assessment_id, "source_commit": evidence_row[0],
+            "package_id": package_id, "status": "requires_complete_assessment",
+            "candidates": [], "reason": "OSV query or advisory retrieval is incomplete.",
+        }
+    if uncertain:
+        return {
+            "assessment_id": assessment_id, "source_commit": evidence_row[0],
+            "package_id": package_id, "status": "requires_version_assessment",
+            "candidates": [], "reason": "At least one matching advisory has an undetermined or unresolved version assessment.",
+        }
+    if not affected_ids:
+        return {
+            "assessment_id": assessment_id, "source_commit": evidence_row[0],
+            "package_id": package_id, "status": "no_affected_advisories",
+            "candidates": [], "reason": "No advisory is currently assessed as affecting the installed version.",
+        }
+
+    advisories = [
+        item for item in detail.get("advisories") or []
+        if isinstance(item, dict) and str(item.get("id")) in affected_ids
+    ]
+    from scripts.remediation.version_intelligence import analyze_version_candidates
+    result = analyze_version_candidates(detail["package"], advisories)
+    result.update({
+        "assessment_id": assessment_id,
+        "source_commit": evidence_row[0],
+        "package_id": package_id,
+        "advisory_ids": sorted(affected_ids),
+    })
+    return result
+
+
 @app.post("/api/graphs/ingest/github")
 async def ingest_graph_from_github(request: Request):
     """Persist an immutable, complete dependency-graph snapshot separately from findings."""
