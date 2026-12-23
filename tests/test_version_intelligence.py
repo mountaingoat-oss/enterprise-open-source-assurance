@@ -82,7 +82,10 @@ class VersionIntelligenceTests(unittest.TestCase):
         result = analyze_version_candidates(package, [advisory], fetch_json=fetch)
         self.assertEqual(result["status"], "completed")
         self.assertEqual(result["candidates"][0]["version"], "1.5.0")
+        self.assertTrue(result["candidates"][0]["published"])
         self.assertEqual(result["candidates"][0]["registry_source"], "maven_central")
+        self.assertEqual(result["registry_release_count"], 2)
+        self.assertIsNone(result["recommended_version"])
 
     def test_ranking_prefers_stable_non_deprecated_same_major_release(self):
         def fetch(url):
@@ -105,6 +108,36 @@ class VersionIntelligenceTests(unittest.TestCase):
         result = analyze_version_candidates(package, [self.advisory], fetch_json=lambda _: {})
         self.assertEqual(result["status"], "unsupported_ecosystem")
         self.assertEqual(result["candidates"], [])
+
+    def test_maven_registry_paginates_and_confirms_exact_release_versions(self):
+        package = {
+            "package_id": "rabbitmq", "ecosystem": "maven", "namespace": "com.rabbitmq",
+            "name": "amqp-client", "version": "5.35.0",
+            "purl": "pkg:maven/com.rabbitmq/amqp-client@5.35.0",
+        }
+        advisories = [
+            {"id": "GHSA-ONE", "affected": [{"package": {"ecosystem": "Maven", "name": "com.rabbitmq:amqp-client"},
+             "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "5.36.0"}]}]}]},
+            {"id": "GHSA-TWO", "affected": [{"package": {"ecosystem": "Maven", "name": "com.rabbitmq:amqp-client"},
+             "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "5.36.1"}]}]}]},
+        ]
+        calls = []
+        def fetch(url):
+            calls.append(url)
+            if "start=0" in url:
+                return {"response": {"numFound": 201, "docs": [
+                    {"v": f"5.{n}.0", "timestamp": 1767225600000} for n in range(1, 201)
+                ]}}
+            return {"response": {"numFound": 201, "docs": [{"v": "5.36.0", "timestamp": 1767225600000}]}}
+        result = analyze_version_candidates(package, advisories, fetch_json=fetch)
+        by_version = {item["version"]: item for item in result["candidates"]}
+        self.assertGreaterEqual(len(calls), 2)
+        self.assertIn("5.36.0", by_version)
+        self.assertTrue(by_version["5.36.0"]["published"])
+        self.assertEqual(by_version["5.36.0"]["registry_source"], "maven_central")
+        self.assertEqual(len(by_version["5.36.0"]["advisory_assessments"]), 2)
+        self.assertEqual(by_version["5.36.0"]["compatibility_status"], "not_assessed")
+        self.assertIsNone(result["recommended_version"])
 
 
 if __name__ == "__main__":
