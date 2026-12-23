@@ -234,9 +234,20 @@ async function loadInventorySnapshot(reset=true){
    const modules=[...new Set([...(p.module_associations||[]).map(x=>x.module_selector),...(p.normalized_module_associations||[]).map(x=>x.module_path)].filter(Boolean))];
    const paths=(p.normalized_module_associations||[]).flatMap(x=>(x.paths||[]).map(path=>x.module_name+": "+path.join(" → "))).join("; ");
    const advisories=(p.vulnerabilities||[]).map(v=>v.advisory_id+" ("+(v.severity||"severity unknown")+")").join("; ");
-   return '<tr><td><b>'+esc(p.name||"Unknown")+'</b><br><small>'+esc(p.namespace||"")+'</small></td><td>'+esc(p.version||"Unknown")+'</td><td>'+esc(p.ecosystem||"—")+'</td><td><b>'+esc((p.assessment_status||"assessment_unavailable").replaceAll("_"," "))+'</b></td><td><small>'+esc(p.query_reason||p.advisory_retrieval_status||"—")+'</small></td><td>'+esc(sources||"—")+'</td><td>'+p.module_count+'</td><td><small>'+esc(paths||"—")+'</small></td><td>'+p.vulnerability_count+'</td><td><small>'+esc(advisories||"No OSV match")+'</small></td><td><small>'+esc(p.purl||"No validated PURL")+'</small></td></tr>';
+   return '<tr><td><b>'+esc(p.name||"Unknown")+'</b><br><small>'+esc(p.namespace||"")+'</small></td><td>'+esc(p.version||"Unknown")+'</td><td>'+esc(p.ecosystem||"—")+'</td><td><b>'+esc((p.assessment_status||"assessment_unavailable").replaceAll("_"," "))+'</b></td><td><small>'+esc(p.query_reason||p.advisory_retrieval_status||"—")+'</small></td><td>'+esc(sources||"—")+'</td><td>'+p.module_count+'</td><td><small>'+esc(paths||"—")+'</small> '+(paths?"":'<button class="btn ghost" data-package-context="'+esc(p.package_id)+'">Load paths</button>')+'</td><td>'+p.vulnerability_count+'</td><td><small>'+esc(advisories||"No OSV match")+'</small></td><td><small>'+esc(p.purl||"No validated PURL")+'</small></td></tr>';
   }).join("");
   $("inventoryRows").insertAdjacentHTML("beforeend",rows?'<table><thead><tr><th>Package</th><th>Version</th><th>Ecosystem</th><th>Assessment status</th><th>Assessment notes</th><th>Evidence</th><th>Modules</th><th>Dependency paths</th><th>OSV matches</th><th>Advisories</th><th>PURL</th></tr></thead><tbody>'+rows+'</tbody></table>':'<div class="empty">No packages match this search.</div>');
+  $("inventoryRows").querySelectorAll("[data-package-context]").forEach(button=>{
+   button.onclick=async()=>{
+    const packageId=button.dataset.packageContext;
+    button.disabled=true;button.textContent="Loading…";
+    try{
+     const context=await api("/api/assessments/"+encodeURIComponent(id)+"/dependency-context/"+encodeURIComponent(packageId));
+     const paths=(context.module_associations||[]).flatMap(x=>(x.paths||[]).map(path=>x.module_name+": "+path.map(n=>(n.package_name||"Unknown")+"@"+(n.version||"")).join(" → ")));
+     button.parentElement.innerHTML=paths.length?'<small>'+paths.map(esc).join("; ")+'</small>':'<small>No selected dependency path found.</small>';
+    }catch(error){button.disabled=false;button.textContent="Retry paths";$("inventoryMessage").textContent=error.message}
+   };
+  });
   inventoryOffset+=d.packages.length;
   const old=$("loadMoreInventory");if(old)old.remove();
   if(inventoryOffset<inventoryTotal){const more=document.createElement("button");more.id="loadMoreInventory";more.className="btn ghost";more.textContent="Load 100 more";more.onclick=()=>loadInventorySnapshot(false);$("inventoryRows").appendChild(more)}
