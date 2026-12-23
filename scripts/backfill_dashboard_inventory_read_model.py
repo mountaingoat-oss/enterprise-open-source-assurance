@@ -1,9 +1,7 @@
-"""Bounded PostgreSQL backfill using database-chunked TEXT JSON streaming."""
+"""Bounded PostgreSQL backfill using one JSONB parse and server-side cursors."""
 import argparse
 import json
 import sys
-
-import ijson
 from sqlalchemy import text
 
 ARRAY_SPECS = {
@@ -206,12 +204,9 @@ def main():
     group.add_argument("--assessment-id", action="append", dest="assessment_ids")
     group.add_argument("--all", action="store_true")
     parser.add_argument("--batch-size", type=int, default=100)
-    parser.add_argument("--chunk-size", type=int, default=32768)
     args = parser.parse_args()
     if not 1 <= args.batch_size <= 500:
         parser.error("--batch-size must be between 1 and 500")
-    if not 4096 <= args.chunk_size <= 65536:
-        parser.error("--chunk-size must be between 4096 and 65536")
 
     from dashboard.app import IS_POSTGRES, database
     if not IS_POSTGRES:
