@@ -56,7 +56,7 @@ INSERT_SQL = {
 }
 
 
-def _stream_array(conn, assessment_id, field, batch_size):
+def _stream_array(reader_conn, writer_conn, assessment_id, field, batch_size):
     """Stream JSONB array elements from a transaction-local parsed source document.
 
     The source TEXT columns are cast to JSONB once per assessment. A server-side
@@ -74,7 +74,7 @@ def _stream_array(conn, assessment_id, field, batch_size):
     )
     source_records = inserted_records = skipped = 0
     pending = []
-    result = conn.execution_options(stream_results=True, max_row_buffer=batch_size).execute(query)
+    result = reader_conn.execution_options(stream_results=True, max_row_buffer=batch_size).execute(query)
     try:
         while True:
             records = result.fetchmany(batch_size)
@@ -88,7 +88,7 @@ def _stream_array(conn, assessment_id, field, batch_size):
                     continue
                 pending.append(row)
             if pending:
-                conn.execute(INSERT_SQL[field], pending)
+                writer_conn.execute(INSERT_SQL[field], pending)
                 inserted_records += len(pending)
                 pending.clear()
     finally:
@@ -137,66 +137,70 @@ def backfill_one(conn, assessment_id, batch_size):
     if exists is None:
         raise ValueError("Assessment " + assessment_id + " was not found")
 
-    # Parse each authoritative TEXT document once inside PostgreSQL. The
-    # transaction-local table is dropped automatically on commit/rollback.
-    conn.execute(text("""
-        CREATE TEMP TABLE eosa_backfill_source ON COMMIT DROP AS
-        SELECT inventory_document::jsonb AS inventory_doc,
-               vulnerability_document::jsonb AS vulnerability_doc
-        FROM assessment_inventory
-        WHERE assessment_id=:id
-    """), {"id": assessment_id})
+    # Psycopg server-side cursors cannot execute executemany. Stream on a
+    # dedicated reader connection; keep all inserts in the writer transaction.
+    reader_conn = conn.engine.connect()
+    try:
+        reader_conn.execute(text("""
+            CREATE TEMP TABLE eosa_backfill_source ON COMMIT PRESERVE ROWS AS
+            SELECT inventory_document::jsonb AS inventory_doc,
+                   vulnerability_document::jsonb AS vulnerability_doc
+            FROM assessment_inventory
+            WHERE assessment_id=:id
+        """), {"id": assessment_id})
 
-    metadata = conn.execute(text("""
-        SELECT inventory_doc->'generation',
-               inventory_doc->'summary',
-               vulnerability_doc->'summary',
-               vulnerability_doc->'semantics',
-               COALESCE(vulnerability_doc->'unmatched_observations','[]'::jsonb)
-        FROM eosa_backfill_source
-    """)).one()
-    generation, inventory_summary, vulnerability_summary, semantics, unmatched = metadata
+        metadata = reader_conn.execute(text("""
+            SELECT inventory_doc->'generation',
+                   inventory_doc->'summary',
+                   vulnerability_doc->'summary',
+                   vulnerability_doc->'semantics',
+                   COALESCE(vulnerability_doc->'unmatched_observations','[]'::jsonb)
+            FROM eosa_backfill_source
+        """)).one()
+        generation, inventory_summary, vulnerability_summary, semantics, unmatched = metadata
 
-    for table in DELETE_TABLES:
-        conn.execute(text("DELETE FROM " + table + " WHERE assessment_id=:id"),
-                     {"id": assessment_id})
+        for table in DELETE_TABLES:
+            conn.execute(text("DELETE FROM " + table + " WHERE assessment_id=:id"),
+                         {"id": assessment_id})
 
-    report = {}
-    for field in ARRAY_SPECS:
-        report[field] = _stream_array(conn, assessment_id, field, batch_size)
+        report = {}
+        for field in ARRAY_SPECS:
+            report[field] = _stream_array(reader_conn, conn, assessment_id, field, batch_size)
 
-    package_total = report["canonical_packages"]["inserted_records"]
-    conn.execute(text("""
-        INSERT INTO dashboard_inventory_meta
-        (assessment_id,generation,inventory_summary,vulnerability_summary,
-         semantics,package_total,unmatched_observations)
-        VALUES (:id,CAST(:generation AS jsonb),CAST(:inventory_summary AS jsonb),
-                CAST(:vulnerability_summary AS jsonb),CAST(:semantics AS jsonb),
-                :package_total,CAST(:unmatched AS jsonb))
-        ON CONFLICT (assessment_id) DO UPDATE SET
-          generation=EXCLUDED.generation,inventory_summary=EXCLUDED.inventory_summary,
-          vulnerability_summary=EXCLUDED.vulnerability_summary,semantics=EXCLUDED.semantics,
-          package_total=EXCLUDED.package_total,unmatched_observations=EXCLUDED.unmatched_observations
-    """), {
-        "id": assessment_id,
-        "generation": json.dumps(generation or {}),
-        "inventory_summary": json.dumps(inventory_summary or {}),
-        "vulnerability_summary": json.dumps(vulnerability_summary or {}),
-        "semantics": json.dumps(semantics or {}),
-        "package_total": package_total,
-        "unmatched": json.dumps(unmatched or []),
-    })
+        package_total = report["canonical_packages"]["inserted_records"]
+        conn.execute(text("""
+            INSERT INTO dashboard_inventory_meta
+            (assessment_id,generation,inventory_summary,vulnerability_summary,
+             semantics,package_total,unmatched_observations)
+            VALUES (:id,CAST(:generation AS jsonb),CAST(:inventory_summary AS jsonb),
+                    CAST(:vulnerability_summary AS jsonb),CAST(:semantics AS jsonb),
+                    :package_total,CAST(:unmatched AS jsonb))
+            ON CONFLICT (assessment_id) DO UPDATE SET
+              generation=EXCLUDED.generation,inventory_summary=EXCLUDED.inventory_summary,
+              vulnerability_summary=EXCLUDED.vulnerability_summary,semantics=EXCLUDED.semantics,
+              package_total=EXCLUDED.package_total,unmatched_observations=EXCLUDED.unmatched_observations
+        """), {
+            "id": assessment_id,
+            "generation": json.dumps(generation or {}),
+            "inventory_summary": json.dumps(inventory_summary or {}),
+            "vulnerability_summary": json.dumps(vulnerability_summary or {}),
+            "semantics": json.dumps(semantics or {}),
+            "package_total": package_total,
+            "unmatched": json.dumps(unmatched or []),
+        })
 
-    verified = {}
-    for field, table in TABLE_FOR.items():
-        count = conn.execute(text(
-            "SELECT count(*) FROM " + table + " WHERE assessment_id=:id"
-        ), {"id": assessment_id}).scalar_one()
-        expected = report[field]["inserted_records"]
-        if count != expected:
-            raise RuntimeError(f"{field}: expected {expected} rows, found {count}")
-        verified[field] = count
-    return {"arrays": report, "verified_rows": verified, "package_total": package_total}
+        verified = {}
+        for field, table in TABLE_FOR.items():
+            count = conn.execute(text(
+                "SELECT count(*) FROM " + table + " WHERE assessment_id=:id"
+            ), {"id": assessment_id}).scalar_one()
+            expected = report[field]["inserted_records"]
+            if count != expected:
+                raise RuntimeError(f"{field}: expected {expected} rows, found {count}")
+            verified[field] = count
+        return {"arrays": report, "verified_rows": verified, "package_total": package_total}
+    finally:
+        reader_conn.close()
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
