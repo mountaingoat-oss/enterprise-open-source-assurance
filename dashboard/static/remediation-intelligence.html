@@ -119,7 +119,8 @@ async function discoverVersions(){
  }catch(e){target.innerHTML='<div class="ri-note">Version discovery failed: '+esc(e.message)+'</div>'}
  finally{button.disabled=false;button.textContent="Refresh candidate discovery"}
 }
-\nasync function loadAssessment(){
+
+async function loadAssessment(){
  assessmentId=$("assessment").value;if(!assessmentId)return;
  $("queue").innerHTML='<div class="ri-empty">Loading packages and advisory evidence…</div>';
  try{
@@ -156,6 +157,7 @@ async function load(){
  try{const d=await api("/api/dashboard"),sel=$("assessment");sel.innerHTML=(d.assessment_history||[]).slice().reverse().map(a=>'<option value="'+esc(a.assessment_id)+'">'+esc(a.assessment_id)+' · '+esc((a.source_commit||"").slice(0,10))+'</option>').join("");$("userLabel").textContent=d.user||"Signed in";if(sel.value)await loadAssessment();else $("queue").innerHTML='<div class="ri-empty">No assessment history is available.</div>'}
  catch(e){$("queue").innerHTML='<div class="ri-empty">'+esc(e.message)+'</div>';$("health").textContent="Connection failed"}
 }
-$("detail").addEventListener("click",e=>{if(e.target&&e.target.id==="discoverVersions")discoverVersions()});\n$("assessment").onchange=loadAssessment;$("search").oninput=renderQueue;$("status").onchange=renderQueue;$("ecosystem").onchange=renderQueue;$("refresh").onclick=load;load();
+$("detail").addEventListener("click",e=>{if(e.target&&e.target.id==="discoverVersions")discoverVersions()});
+$("assessment").onchange=loadAssessment;$("search").oninput=renderQueue;$("status").onchange=renderQueue;$("ecosystem").onchange=renderQueue;$("refresh").onclick=load;load();
 </script>
 </body></html>
