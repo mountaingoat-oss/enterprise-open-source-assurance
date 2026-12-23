@@ -1024,7 +1024,14 @@ def assessment_inventory_summary(assessment_id: str, user: str = Depends(current
             counts = vsummary.get("query_status_counts", {})
             matched = vsummary.get("packages_with_matches", 0)
             summary = {"no_matching_advisories": max(0, counts.get("queried", 0)-matched), "advisory_matches": matched, "identity_unresolved": counts.get("identity_unresolved", 0), "unsupported": counts.get("not_supported", 0), "query_failed": counts.get("query_failed", 0), "assessment_unavailable": max(0, len(packages)-sum(counts.values())), "matched_package_advisory_pairs": vsummary.get("matched_package_advisory_pairs", 0), "version_assessment_counts": vsummary.get("version_assessment_counts", {})}
-            return {"assessment_id": assessment_id, "source_commit": row[0], "product": row[1], "created_at": str(row[4]), "summary": summary}
+            return {
+                "assessment_id": assessment_id, "source_commit": row[0], "product": row[1],
+                "created_at": str(row[4]), "summary": inventory.get("summary", {}),
+                "vulnerability_summary": vsummary, "semantics": vulnerabilities.get("semantics", {}),
+                "package_total": len(packages),
+                "unmatched_observation_total": len(vulnerabilities.get("unmatched_observations", [])),
+                "outcome_summary": summary,
+            }
         row = conn.execute(text("""
             SELECT a.source_commit,a.product,a.created_at,m.inventory_summary,
                    m.vulnerability_summary,m.semantics,m.package_total,
