@@ -10,7 +10,6 @@ import sys
 
 from sqlalchemy import text
 
-from dashboard.app import IS_POSTGRES, database
 
 
 ARRAY_SPECS = {
@@ -244,6 +243,12 @@ def main():
     args = parser.parse_args()
     if not 1 <= args.batch_size <= 2000:
         parser.error("--batch-size must be between 1 and 2000")
+
+    # Import the application runtime only when executing the CLI. Keeping this
+    # import out of module scope lets unit tests exercise mapping/stream logic
+    # without requiring production OIDC secrets merely to import this module.
+    from dashboard.app import IS_POSTGRES, database
+
     if not IS_POSTGRES:
         raise SystemExit("This backfill requires PostgreSQL.")
 
