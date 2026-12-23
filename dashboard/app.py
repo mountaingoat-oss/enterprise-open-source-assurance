@@ -1018,16 +1018,19 @@ def assessment_inventory_summary(assessment_id: str, user: str = Depends(current
             summary = {"no_matching_advisories": max(0, counts.get("queried", 0)-matched), "advisory_matches": matched, "identity_unresolved": counts.get("identity_unresolved", 0), "unsupported": counts.get("not_supported", 0), "query_failed": counts.get("query_failed", 0), "assessment_unavailable": max(0, len(packages)-sum(counts.values())), "matched_package_advisory_pairs": vsummary.get("matched_package_advisory_pairs", 0), "version_assessment_counts": vsummary.get("version_assessment_counts", {})}
             return {"assessment_id": assessment_id, "source_commit": row[0], "product": row[1], "created_at": str(row[4]), "summary": summary}
         row = conn.execute(text("""
-            SELECT source_commit, product, created_at,
-                   inventory_document::jsonb->'summary' AS inventory_summary,
-                   vulnerability_document::jsonb->'summary' AS vulnerability_summary,
-                   vulnerability_document::jsonb->'semantics' AS semantics,
-                   jsonb_array_length(COALESCE(inventory_document::jsonb->'canonical_packages','[]'::jsonb)) AS package_total,
-                   jsonb_array_length(COALESCE(vulnerability_document::jsonb->'unmatched_observations','[]'::jsonb)) AS unmatched_total
-            FROM assessment_inventory WHERE assessment_id=:id
+            SELECT a.source_commit,a.product,a.created_at,m.inventory_summary,
+                   m.vulnerability_summary,m.semantics,m.package_total,
+                   jsonb_array_length(m.unmatched_observations)
+            FROM assessment_inventory a
+            JOIN dashboard_inventory_meta m USING (assessment_id)
+            WHERE a.assessment_id=:id
         """), {"id": assessment_id}).first()
-    if row is None:
-        raise HTTPException(404, "Canonical inventory is unavailable for this assessment.")
+        if row is None:
+            exists = conn.execute(text("SELECT 1 FROM assessment_inventory WHERE assessment_id=:id"),
+                                  {"id": assessment_id}).first()
+            if exists:
+                raise HTTPException(503, "Inventory read model has not been backfilled for this assessment.")
+            raise HTTPException(404, "Canonical inventory is unavailable for this assessment.")
     inventory_summary = row[3] if isinstance(row[3], dict) else json.loads(row[3] or "{}")
     vulnerability_summary = row[4] if isinstance(row[4], dict) else json.loads(row[4] or "{}")
     semantics = row[5] if isinstance(row[5], dict) else json.loads(row[5] or "{}")
