@@ -1,6 +1,8 @@
 import unittest
 
-from scripts.backfill_dashboard_inventory_read_model import _mapped
+from scripts.backfill_dashboard_inventory_read_model import (
+    _iter_array, _mapped, _top_level_value,
+)
 
 
 class BackfillMappingTests(unittest.TestCase):
@@ -45,6 +47,21 @@ class BackfillMappingTests(unittest.TestCase):
         row = _mapped("package_query_outcomes", "assessment-1",
                       '{"package_id":"pkg-1","query_status":"queried"}')
         self.assertEqual(row["query_status"], "queried")
+
+    def test_large_top_level_array_is_iterated_incrementally(self):
+        source = '{"package_module_associations":[' + ",".join(
+            '{"package_id":"pkg-{}","module_path":"module-{}"}'.format(i, i)
+            for i in range(2500)
+        ) + '],"summary":{"packages":2500}}'
+        records = _iter_array(source, "package_module_associations")
+        first = next(records)
+        self.assertEqual(first["package_id"], "pkg-0")
+        self.assertEqual(sum(1 for _ in records), 2499)
+
+    def test_metadata_is_read_without_jsonb_database_cast(self):
+        source = '{"generation":{"id":"g1"},"summary":{"packages":2}}'
+        self.assertEqual(_top_level_value(source, "generation", {}), {"id": "g1"})
+        self.assertEqual(_top_level_value(source, "summary", {}), {"packages": 2})
 
 
 if __name__ == "__main__":
