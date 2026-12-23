@@ -169,7 +169,7 @@ async function load(){
  try{const d=await api("/api/dashboard"),sel=$("assessment");sel.innerHTML=(d.assessment_history||[]).slice().reverse().map(a=>'<option value="'+esc(a.assessment_id)+'">'+esc(a.assessment_id)+' · '+esc((a.source_commit||"").slice(0,10))+'</option>').join("");$("userLabel").textContent=d.user||"Signed in";if(sel.value)await loadAssessment();else $("queue").innerHTML='<div class="ri-empty">No assessment history is available.</div>'}
  catch(e){$("queue").innerHTML='<div class="ri-empty">'+esc(e.message)+'</div>';$("health").textContent="Connection failed"}
 }
-$("queue").addEventListener("click",e=>{const button=e.target.closest("#discoverVersions");if(!button)return;const container=button.parentElement.querySelector("#candidateResults");discoverVersions(button.dataset.packageId,button,container)});
+$("queue").addEventListener("click",e=>{const button=e.target.closest("#discoverVersions");if(!button)return;const container=button.closest(".ri-detail-item")?.querySelector("#candidateResults");discoverVersions(button.dataset.packageId,button,container)});
 $("assessment").onchange=loadAssessment;$("search").oninput=renderQueue;$("status").onchange=renderQueue;$("ecosystem").onchange=renderQueue;$("refresh").onclick=load;load();
 </script>
 </body></html>
