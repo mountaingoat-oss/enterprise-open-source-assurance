@@ -6,3 +6,4 @@ psycopg[binary]==3.2.10
 Authlib==1.6.0
 itsdangerous==2.2.0
 httpx==0.28.1
+ijson==3.4.0
