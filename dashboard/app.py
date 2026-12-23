@@ -754,7 +754,15 @@ async def ingest_from_github(request:Request):
                 "inventory": json.dumps(inventory_document, separators=(",", ":"), ensure_ascii=False),
                 "vulnerabilities": json.dumps(vulnerability_document, separators=(",", ":"), ensure_ascii=False),
             })
-            refresh_dashboard_inventory_read_model(conn, assessment_id, array_fields, inv_meta, assess_meta)
+            read_model_arrays = {
+                "canonical_packages": [json.dumps(item, separators=(",", ":"), ensure_ascii=False) for item in inventory_document.get("canonical_packages", [])],
+                "package_module_associations": [json.dumps(item, separators=(",", ":"), ensure_ascii=False) for item in inventory_document.get("package_module_associations", [])],
+                "package_observations": [json.dumps(item, separators=(",", ":"), ensure_ascii=False) for item in inventory_document.get("package_observations", [])],
+                "findings": [json.dumps(item, separators=(",", ":"), ensure_ascii=False) for item in vulnerability_document.get("findings", [])],
+                "package_query_outcomes": [json.dumps(item, separators=(",", ":"), ensure_ascii=False) for item in vulnerability_document.get("package_query_outcomes", [])],
+                "unmatched_observations": [json.dumps(item, separators=(",", ":"), ensure_ascii=False) for item in vulnerability_document.get("unmatched_observations", [])],
+            }
+            refresh_dashboard_inventory_read_model(conn, assessment_id, read_model_arrays, inventory_document, vulnerability_document)
     return {"assessment_id":assessment_id,"findings_ingested":len(findings),
             "canonical_packages": len(inventory_document["canonical_packages"]) if inventory_document else 0,
             "vulnerability_matches": len(vulnerability_document["findings"]) if vulnerability_document else 0,
