@@ -116,7 +116,11 @@ async function discoverVersions(packageId,button,target){
  try{
   const result=await api("/api/assessments/"+encodeURIComponent(assessmentId)+"/packages/"+encodeURIComponent(packageId)+"/version-intelligence");
   if(!result.candidates||!result.candidates.length){
-   target.innerHTML='<div class="ri-note">'+esc(result.reason||"No candidates returned.")+'</div>';
+   const assessments=(result.version_assessments||[]).map(a=>'<li><b>'+esc(a.advisory_id)+'</b>: '+esc(a.version_status)+' — '+esc(a.assessment_reason||a.reason||"No assessment explanation supplied")+'</li>').join("");
+   target.innerHTML='<div class="ri-note"><b>Discovery status: '+esc(result.status||"no_candidates")+'</b><br>'+esc(result.reason||"No upgrade candidates returned.")+'</div>'+
+    '<p class="muted">Package: '+esc(result.package?.purl||result.package_id||packageId)+' · Ecosystem: '+esc(result.ecosystem||r?.p?.ecosystem||"unknown")+' · Registry: '+esc(result.registry_status||"not queried")+'</p>'+
+    (assessments?'<div class="ri-detail-item wide"><b>Advisory assessment details</b><ul>'+assessments+'</ul></div>':'')+
+    (result.advisory_ids?.length?'<p class="muted">Affected advisories: '+esc(result.advisory_ids.join(", "))+'</p>':'');
   }else{
    target.innerHTML='<div class="ri-note"><b>Preferred candidate: '+esc(result.preferred_version||"None")+'</b> · '+esc(result.preferred_version_status||"no selection")+'<br>'+esc(result.selection_rationale||result.reason||"No selection rationale returned.")+'</div>'+
     '<p class="muted">Registry: '+esc(result.registry_status)+' · '+esc(result.registry_release_count)+' published release records examined · '+result.candidates.filter(c=>c.published).length+' confirmed candidates · '+result.candidates.filter(c=>!c.published).length+' OSV-only boundaries. Maven Central artifact metadata is the publication authority; OSV fixed events alone are not publication proof.</p>'+
