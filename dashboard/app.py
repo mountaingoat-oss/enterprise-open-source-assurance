@@ -1242,12 +1242,15 @@ async def ingest_historical_evidence_from_github(request: Request):
     if any(not isinstance(item, dict) for item in components):
         raise HTTPException(400, "SBOM components must contain JSON objects")
     with database() as conn:
-        state = read_state(conn, lock=True)
-        existing = next((item for item in state["assessment_history"]
-                         if str(item.get("assessment_id")) == assessment_id), None)
+        # The canonical inventory row is written by assessment finalization.
+        # Avoid loading/locking the legacy register_state JSON document (which
+        # can be large) just to verify this assessment before attaching evidence.
+        existing = conn.execute(text("""
+            SELECT source_commit FROM assessment_inventory WHERE assessment_id=:id
+        """), {"id": assessment_id}).first()
         if existing is None:
             raise HTTPException(404, "Assessment ID does not exist; historical evidence cannot create an assessment")
-        if str(existing.get("source_commit") or "").lower() != source_commit.lower():
+        if str(existing[0] or "").lower() != source_commit.lower():
             raise HTTPException(409, "Evidence source commit does not match the existing assessment")
         prior = conn.execute(text(
             "SELECT source_commit, evidence_document FROM assessment_evidence WHERE assessment_id=:id"
