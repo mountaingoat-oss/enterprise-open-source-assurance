@@ -42,6 +42,9 @@ class VersionIntelligenceTests(unittest.TestCase):
         self.assertEqual(result["candidates"][0]["security_status"], "clears_known_advisory_ranges")
         self.assertEqual(result["candidates"][0]["compatibility_status"], "not_assessed")
         self.assertIsNone(result["recommended_version"])
+        self.assertEqual(result["preferred_version"], "1.5.0")
+        self.assertEqual(result["preferred_version_status"], "provisional")
+        self.assertEqual(result["candidates"][0]["rank"], 1)
 
     def test_fixed_candidate_missing_from_registry_is_not_recommended(self):
         def fetch(url):
@@ -51,6 +54,7 @@ class VersionIntelligenceTests(unittest.TestCase):
         fixed = next(item for item in result["candidates"] if item["version"] == "1.5.0")
         self.assertFalse(fixed["published"])
         self.assertEqual(fixed["recommendation_status"], "requires_review")
+        self.assertIsNone(result["preferred_version"])
 
     def test_maven_registry_metadata_is_supported(self):
         package = {
@@ -76,6 +80,14 @@ class VersionIntelligenceTests(unittest.TestCase):
         self.assertEqual(result["status"], "completed")
         self.assertEqual(result["candidates"][0]["version"], "1.5.0")
         self.assertEqual(result["candidates"][0]["registry_source"], "maven_central")
+
+    def test_ranking_prefers_stable_non_deprecated_same_major_release(self):
+        def fetch(url):
+            return {"versions": {"1.5.0-beta.1": {}, "1.5.0": {}, "2.0.0": {"deprecated": "Use 2.0.1"}}, "time": {}}
+        result = analyze_version_candidates(self.package, [self.advisory], fetch_json=fetch)
+        self.assertEqual(result["preferred_version"], "1.5.0")
+        self.assertEqual(result["candidates"][0]["release_channel"], "stable")
+        self.assertFalse(result["candidates"][0]["selection_factors"]["major_upgrade"])
 
     def test_registry_failure_fails_closed(self):
         def fetch(url):
