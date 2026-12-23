@@ -46,7 +46,7 @@ class VersionIntelligenceTests(unittest.TestCase):
         self.assertEqual(result["preferred_version_status"], "provisional")
         self.assertEqual(result["candidates"][0]["rank"], 1)
 
-    def test_fixed_candidate_missing_from_registry_is_not_recommended(self):
+    def test_unpublished_fixed_boundary_is_excluded_but_published_safe_release_is_preferred(self):
         def fetch(url):
             return {"versions": {"1.6.0": {}}, "time": {}}
 
@@ -54,7 +54,10 @@ class VersionIntelligenceTests(unittest.TestCase):
         fixed = next(item for item in result["candidates"] if item["version"] == "1.5.0")
         self.assertFalse(fixed["published"])
         self.assertEqual(fixed["recommendation_status"], "requires_review")
-        self.assertIsNone(result["preferred_version"])
+        self.assertEqual(result["preferred_version"], "1.6.0")
+        preferred = next(item for item in result["candidates"] if item["version"] == result["preferred_version"])
+        self.assertTrue(preferred["published"])
+        self.assertEqual(preferred["security_status"], "clears_known_advisory_ranges")
 
     def test_maven_registry_metadata_is_supported(self):
         package = {
