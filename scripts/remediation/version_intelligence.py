@@ -67,31 +67,46 @@ def _maven_versions(package: dict[str, Any], fetch_json: Callable[[str], dict[st
     artifact = str(package.get("name") or "").strip()
     if not group or not artifact:
         raise RegistryLookupError("Maven groupId or artifactId is missing")
-    query = urlencode({
-        "q": f'g:"{group}" AND a:"{artifact}"',
-        "core": "gav",
-        "rows": "200",
-        "wt": "json",
-    })
-    metadata = fetch_json("https://search.maven.org/solrsearch/select?" + query)
-    docs = ((metadata.get("response") or {}).get("docs") or [])
-    if not isinstance(docs, list):
-        raise RegistryLookupError("Maven Central response has no version documents")
-    output = []
-    for document in docs:
-        if not isinstance(document, dict) or not document.get("v"):
-            continue
-        timestamp = document.get("timestamp")
-        published_at = None
-        if isinstance(timestamp, (int, float)):
-            published_at = datetime.fromtimestamp(timestamp / 1000, tz=timezone.utc).isoformat()
-        output.append({
-            "version": str(document["v"]),
-            "published_at": published_at,
-            "deprecated": None,
-            "source": "maven_central",
+    base_url = "https://search.maven.org/solrsearch/select?"
+    output_by_version: dict[str, dict[str, Any]] = {}
+    start = 0
+    page_size = 200
+    # Solr can return a partial page for large artifacts. Follow numFound/start
+    # rather than treating the first page as the complete release catalogue.
+    while start < 2000:
+        query = urlencode({
+            "q": f'g:"{group}" AND a:"{artifact}"',
+            "core": "gav",
+            "rows": str(page_size),
+            "start": str(start),
+            "wt": "json",
         })
-    return output
+        metadata = fetch_json(base_url + query)
+        response = metadata.get("response") or {}
+        docs = response.get("docs") or []
+        if not isinstance(docs, list):
+            raise RegistryLookupError("Maven Central response has no version documents")
+        for document in docs:
+            if not isinstance(document, dict) or not document.get("v"):
+                continue
+            version = str(document["v"]).strip()
+            timestamp = document.get("timestamp")
+            published_at = None
+            if isinstance(timestamp, (int, float)):
+                published_at = datetime.fromtimestamp(timestamp / 1000, tz=timezone.utc).isoformat()
+            output_by_version[version] = {
+                "version": version,
+                "published_at": published_at,
+                "deprecated": None,
+                "source": "maven_central",
+            }
+        num_found = response.get("numFound")
+        start += len(docs)
+        if not docs or len(docs) < page_size or not isinstance(num_found, int) or start >= num_found:
+            break
+    if not output_by_version:
+        raise RegistryLookupError("Maven Central returned no releases for the exact groupId/artifactId")
+    return list(output_by_version.values())
 
 
 def _compare(ecosystem: str, left: str, right: str) -> int | None:
