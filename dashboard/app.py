@@ -1428,7 +1428,7 @@ def _assessment_advisory_detail_payload(assessment_id: str, package_id: str, inv
         if ecosystem != "maven":
             upgrade_guidance.update({
                 "status": "requires_validation", "reason":
-                "Automatic candidate comparison is currently implemented only for Maven packages.",
+                "Registry-backed candidate discovery is available for Maven and npm; use Version Intelligence to validate published releases and compare all affected advisory ranges.",
             })
         else:
             from scripts.vulnerability_applicability import maven_compare
