@@ -988,7 +988,7 @@ async def finalize_assessment_upload(request: Request):
             VALUES (:id,:commit,:product,:inventory,:vulnerabilities)"""),
             {"id": assessment_id, "commit": source_commit, "product": product,
              "inventory": inventory_json, "vulnerabilities": assessment_json})
-        refresh_dashboard_inventory_read_model(conn, assessment_id)
+        refresh_dashboard_inventory_read_model(conn, assessment_id, array_fields, inv_meta, assess_meta)
         conn.execute(text("DELETE FROM assessment_upload_chunks WHERE assessment_id=:id"), {"id": assessment_id})
 
     return {
