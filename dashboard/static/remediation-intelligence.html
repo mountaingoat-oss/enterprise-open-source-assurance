@@ -31,6 +31,31 @@
 .ri-grid{display:block}
 @media(max-width:1050px){.ri-grid{grid-template-columns:1fr}.ri-side-stack{position:static;max-height:none;overflow:visible}.ri-selected-panel #detail{max-height:none;overflow:visible}}
 
+
+.ri-table{font-size:14px}
+.ri-table th{font-size:13px;color:#26364d;font-weight:800}
+.ri-table td{font-size:14px;color:#25344a;padding:15px 13px}
+.ri-table .pkg{font-size:15px;font-weight:800}
+.ri-table small{font-size:12px;color:#526178}
+.ri-pill{font-size:12px;padding:6px 10px}
+.ri-action{font-size:13px;padding:9px 14px;font-weight:750}
+.ri-detail{background:#edf3fb;border:2px solid #315fd4;border-radius:10px;padding:18px;box-shadow:0 8px 24px rgba(26,54,93,.12)}
+.ri-expanded-row>td{background:#e9f0fa!important}
+.ri-inline-detail{padding:20px;background:#edf3fb;border-top:3px solid #315fd4}
+.ri-detail-grid{gap:12px}
+.ri-detail-item{border:1px solid #c8d5e6;box-shadow:0 1px 3px rgba(20,40,70,.05);padding:14px}
+.ri-detail-item label{font-size:12px;color:#344a68}
+.ri-detail-item b,.ri-detail-item span{font-size:14px;line-height:1.65;color:#24364d}
+.ri-selected-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:13px 16px;margin:-20px -20px 16px;background:#1d3557;color:#fff;border-radius:8px 8px 0 0}
+.ri-selected-heading strong{font-size:17px}
+.ri-selected-heading span{font-size:12px;color:#dce8f8}
+.ri-module-count{display:inline-flex;align-items:center;justify-content:center;min-width:30px;height:28px;padding:0 9px;border-radius:16px;background:#e3edff;color:#1d4ed8;font-size:14px;font-weight:850}
+.ri-tooltip-portal{position:fixed;z-index:2147483000;display:none;max-width:320px;padding:10px 12px;border-radius:8px;background:#14263f;color:#fff;font-size:13px;line-height:1.5;font-weight:550;box-shadow:0 8px 28px rgba(0,0,0,.28);pointer-events:none;white-space:normal}
+.ri-help{z-index:auto;width:18px;height:18px;font-size:12px;color:#173b70;border-color:#54749f;background:#eef4ff}
+.ri-help::after,.ri-help::before{display:none!important}
+.ri-note{font-size:13px;line-height:1.65}
+.ri-empty{font-size:14px}
+
 </style>
 </head>
 <body>
@@ -72,17 +97,28 @@
  </section>
 </main>
 </div>
+<div id="riTooltipPortal" class="ri-tooltip-portal" role="tooltip"></div>
 <script>
 const $=id=>document.getElementById(id), esc=v=>String(v??"—").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 async function api(url){const r=await fetch(url);if(!r.ok){let m=r.statusText;try{m=(await r.json()).detail||m}catch{}throw Error(m)}return r.json()}
 let records=[],selected=null,assessmentId="";
 function statusClass(s){return s==="affected"?"affected":s==="range_undetermined"?"undetermined":""}
+function assessmentReason(a){
+ const direct=a?.assessment_reason||a?.reason||a?.message;
+ if(direct)return direct;
+ const evidence=a?.assessment_evidence||{};
+ const reasons=evidence.range_reasons||evidence.reasons||[];
+ if(reasons.length)return reasons.join("; ");
+ if(a?.version_status==="range_undetermined")return "The retained assessment did not include a usable explanation. Inspect the original OSV range and rerun the assessment with the updated applicability engine.";
+ if(a?.version_status==="identity_unresolved")return "The OSV affected-package identity did not match the canonical package identity.";
+ return "No explanation was retained with this assessment.";
+}
 function candidateLabel(g){if(g?.candidate_version)return g.candidate_version+" ";if(g?.status==="no_fixed_version")return "No fixed version supplied";if(g?.status==="requires_validation")return "Requires validation";return "No candidate identified"}
 function renderQueue(){
  const q=$("search").value.trim().toLowerCase(),state=$("status").value,eco=$("ecosystem").value.toLowerCase();
  const rows=records.filter(r=>(!state||r.statuses.includes(state))&&(!eco||String(r.p.ecosystem||"").toLowerCase().includes(eco))&&(!q||r.search.includes(q)));
  $("riCount").textContent=rows.length+" of "+records.length+" matched packages · expand a row to inspect evidence";
- $("queue").innerHTML=rows.length?'<table class="ri-table"><thead><tr><th title="Canonical package identity and PURL.">Package<span class="ri-help" tabindex="0" role="img" aria-label="Package name and canonical Package URL (PURL), used to identify the dependency unambiguously." title="Package name and canonical Package URL (PURL), used to identify the dependency unambiguously.">?</span></th><th title="Version found in the assessment inventory.">Installed<span class="ri-help" tabindex="0" role="img" aria-label="The installed version observed in the selected assessment." title="The installed version observed in the selected assessment.">?</span></th><th title="Aggregate version applicability across matched advisories.">Assessment<span class="ri-help" tabindex="0" role="img" aria-label="The package-level summary of per-advisory version assessments." title="The package-level summary of per-advisory version assessments.">?</span></th><th title="Number of matched OSV advisory records.">Advisories<span class="ri-help" tabindex="0" role="img" aria-label="Count of OSV advisories matched to this package." title="Count of OSV advisories matched to this package.">?</span></th><th title="OSV fixed-version guidance; not a compatibility-approved recommendation.">Candidate guidance<span class="ri-help" tabindex="0" role="img" aria-label="OSV fixed-version guidance is an initial candidate boundary, not a validated upgrade recommendation." title="OSV fixed-version guidance is an initial candidate boundary, not a validated upgrade recommendation.">?</span></th><th title="Application modules associated with this package.">Module impact<span class="ri-help" tabindex="0" role="img" aria-label="Application modules in which the package is observed or referenced by the dependency graph." title="Application modules in which the package is observed or referenced by the dependency graph.">?</span></th><th></th></tr></thead><tbody>'+rows.map(r=>{const idx=records.indexOf(r);return '<tr><td><span class="pkg">'+esc(r.p.name)+'</span><small>'+esc(r.p.purl||r.p.package_id)+'</small></td><td>'+esc(r.p.version)+'</td><td><span class="ri-pill '+statusClass(r.primaryStatus)+'">'+esc(r.primaryStatus.replaceAll("_"," "))+'</span></td><td>'+esc(r.p.advisory_count??r.d.advisory_ids?.length??0)+'</td><td>'+esc(candidateLabel(r.d.upgrade_guidance))+'<small>'+esc(r.d.upgrade_guidance?.reason||"Candidate evidence not available")+'</small></td><td>'+esc(r.modules.length)+" module(s)"+'<small>'+esc(r.modules.slice(0,2).join(", ")||"No module association")+'</small></td><td><button class="ri-action" data-open="'+esc(r.p.package_id)+'" data-index="'+idx+'">Review</button></td></tr><tr class="ri-expanded-row" data-detail-row="'+idx+'" hidden><td colspan="7"><div class="ri-inline-detail"><div id="detail-'+idx+'"></div></div></td></tr>'}).join("")+'</tbody></table>':'<div class="ri-empty">No packages match the selected filters.</div>';
+ $("queue").innerHTML=rows.length?'<table class="ri-table"><thead><tr><th title="Canonical package identity and PURL.">Package<span class="ri-help" tabindex="0" role="img" aria-label="Package name and canonical Package URL (PURL), used to identify the dependency unambiguously." title="Package name and canonical Package URL (PURL), used to identify the dependency unambiguously.">?</span></th><th title="Version found in the assessment inventory.">Installed<span class="ri-help" tabindex="0" role="img" aria-label="The installed version observed in the selected assessment." title="The installed version observed in the selected assessment.">?</span></th><th title="Aggregate version applicability across matched advisories.">Assessment<span class="ri-help" tabindex="0" role="img" aria-label="The package-level summary of per-advisory version assessments." title="The package-level summary of per-advisory version assessments.">?</span></th><th title="Number of matched OSV advisory records.">Advisories<span class="ri-help" tabindex="0" role="img" aria-label="Count of OSV advisories matched to this package." title="Count of OSV advisories matched to this package.">?</span></th><th title="OSV fixed-version guidance; not a compatibility-approved recommendation.">Candidate guidance<span class="ri-help" tabindex="0" role="img" aria-label="OSV fixed-version guidance is an initial candidate boundary, not a validated upgrade recommendation." title="OSV fixed-version guidance is an initial candidate boundary, not a validated upgrade recommendation.">?</span></th><th title="Application modules associated with this package.">Module impact<span class="ri-help" tabindex="0" role="img" aria-label="Application modules in which the package is observed or referenced by the dependency graph." title="Application modules in which the package is observed or referenced by the dependency graph.">?</span></th><th></th></tr></thead><tbody>'+rows.map(r=>{const idx=records.indexOf(r);return '<tr><td><span class="pkg">'+esc(r.p.name)+'</span><small>'+esc(r.p.purl||r.p.package_id)+'</small></td><td>'+esc(r.p.version)+'</td><td><span class="ri-pill '+statusClass(r.primaryStatus)+'">'+esc(r.primaryStatus.replaceAll("_"," "))+'</span></td><td>'+esc(r.p.advisory_count??r.d.advisory_ids?.length??0)+'</td><td>'+esc(candidateLabel(r.d.upgrade_guidance))+'<small>'+esc(r.d.upgrade_guidance?.reason||"Candidate evidence not available")+'</small></td><td>'+'<span class="ri-module-count">'+esc(r.modules.length)+'</span> <b>modules</b>'+'<small>'+esc(r.modules.slice(0,2).join(", ")||"No module association")+'</small></td><td><button class="ri-action" data-open="'+esc(r.p.package_id)+'" data-index="'+idx+'">Review</button></td></tr><tr class="ri-expanded-row" data-detail-row="'+idx+'" hidden><td colspan="7"><div class="ri-inline-detail"><div id="detail-'+idx+'"></div></div></td></tr>'}).join("")+'</tbody></table>':'<div class="ri-empty">No packages match the selected filters.</div>';
  $("queue").querySelectorAll("[data-open]").forEach(b=>b.onclick=()=>{
   const idx=b.dataset.index,row=$("queue").querySelector('[data-detail-row="'+idx+'"]'),opening=row.hidden;
   $("queue").querySelectorAll("[data-detail-row]").forEach(x=>x.hidden=true);
@@ -96,14 +132,14 @@ function showDetail(packageId){
  const g=r.d.upgrade_guidance||{},advs=r.d.advisories||[],assessments=r.d.version_assessments||[];
  const advisoryHtml=advs.map(a=>{const v=assessments.find(x=>x.advisory_id===a.id)||{};const fixed=[...new Set((a.affected||[]).flatMap(x=>(x.ranges||[]).flatMap(z=>(z.events||[]).filter(e=>e.fixed).map(e=>e.fixed))))];return '<div class="ri-detail-item"><label>'+esc(a.id)+'</label><b>'+esc(a.summary||"Original advisory details unavailable")+'</b><span><br>Assessment: '+esc(v.version_status||"undetermined")+' · Fixed: '+esc(fixed.join(", ")||"Not supplied")+'</span></div>'}).join("");
  const pathText=r.paths.length?r.paths.map(x=>x.module+": "+x.nodes.join(" → ")).join("<br>"):"No complete dependency path resolved from the stored graph.";
- detail.className="ri-detail";detail.innerHTML='<div class="ri-detail-grid">'+
+ detail.className="ri-detail";detail.innerHTML='<div class="ri-selected-heading"><strong>Package review · '+esc(r.p.name)+'</strong><span>'+esc(r.p.ecosystem)+' · '+esc(r.p.version)+'</span></div><div class="ri-detail-grid">'+
  '<div class="ri-detail-item"><label title="Canonical PURL identifying the package, ecosystem, namespace, name and version.">Package identity<span class="ri-help" tabindex="0" role="img" aria-label="Canonical PURL identifying the package, ecosystem, namespace, name and version." title="Canonical PURL identifying the package, ecosystem, namespace, name and version.">?</span></label><b>'+esc(r.p.purl||"No validated PURL")+'</b></div>'+
  '<div class="ri-detail-item"><label title="Package ecosystem used for version comparison and registry lookup.">Ecosystem<span class="ri-help" tabindex="0" role="img" aria-label="Package ecosystem used for version comparison and registry lookup." title="Package ecosystem used for version comparison and registry lookup.">?</span></label><b>'+esc(r.p.ecosystem)+'</b></div>'+
  '<div class="ri-detail-item"><label title="Version observed in the selected assessment inventory.">Installed version<span class="ri-help" tabindex="0" role="img" aria-label="Version observed in the selected assessment inventory." title="Version observed in the selected assessment inventory.">?</span></label><b>'+esc(r.p.version)+'</b></div>'+
  '<div class="ri-detail-item"><label title="Per-advisory applicability result for the installed version.">Version assessment<span class="ri-help" tabindex="0" role="img" aria-label="Per-advisory applicability result for the installed version." title="Per-advisory applicability result for the installed version.">?</span></label><b>'+esc([...new Set(assessments.map(x=>x.version_status))].join(", ")||"Not assessed")+'</b></div>'+
  '<div class="ri-detail-item"><label title="OSV fixed-version boundary or preliminary upgrade guidance. Compatibility is not assessed here.">Candidate guidance<span class="ri-help" tabindex="0" role="img" aria-label="OSV fixed-version boundary or preliminary upgrade guidance. Compatibility is not assessed here." title="OSV fixed-version boundary or preliminary upgrade guidance. Compatibility is not assessed here.">?</span></label><b>'+esc(candidateLabel(g))+'</b><span>'+esc(g.reason||"No guidance available")+'</span></div>'+
  '<div class="ri-detail-item"><label title="Current status from the existing remediation workspace.">Existing remediation status<span class="ri-help" tabindex="0" role="img" aria-label="Current status from the existing remediation workspace." title="Current status from the existing remediation workspace.">?</span></label><b>'+esc(r.remediationStatus)+'</b></div>'+
- '<div class="ri-detail-item wide"><label title="Modules associated with this package in the assessment evidence.">Application modules<span class="ri-help" tabindex="0" role="img" aria-label="Modules associated with this package in the assessment evidence." title="Modules associated with this package in the assessment evidence.">?</span></label><span>'+esc(r.modules.join(", ")||"No module associations recorded")+'</span></div>'+
+ '<div class="ri-detail-item wide"><label title="Number of distinct application modules associated with this package.">Application modules <span class="ri-module-count">'+esc(r.modules.length)+'</span><span class="ri-help" tabindex="0" role="img" aria-label="Number of distinct application modules associated with this package." title="Number of distinct application modules associated with this package.">?</span></label><div class="ri-module-list">'+(r.modules.map(m=>'<span class="ri-module-chip">'+esc(m)+'</span>').join("")||"<span>No module associations recorded</span>")+'</div></div>'+
  '<div class="ri-detail-item wide"><label title="Resolved dependency routes from module roots to this package. Missing paths indicate incomplete graph evidence.">Dependency paths<span class="ri-help" tabindex="0" role="img" aria-label="Resolved dependency routes from module roots to this package. Missing paths indicate incomplete graph evidence." title="Resolved dependency routes from module roots to this package. Missing paths indicate incomplete graph evidence.">?</span></label><span>'+pathText+'</span></div>'+
  '<div class="ri-detail-item wide"><label title="Matched OSV advisory summaries and their installed-version assessments.">Advisory evidence<span class="ri-help" tabindex="0" role="img" aria-label="Matched OSV advisory summaries and their installed-version assessments." title="Matched OSV advisory summaries and their installed-version assessments.">?</span></label><div class="ri-detail-grid">'+(advisoryHtml||'<span>No original advisory documents retrieved.</span>')+'</div></div>'+
  '<div class="ri-detail-item wide"><label title="Registry-backed releases evaluated against all supplied advisory ranges. Candidates still require engineering compatibility validation.">Version intelligence<span class="ri-help" tabindex="0" role="img" aria-label="Registry-backed releases evaluated against all supplied advisory ranges. Candidates still require engineering compatibility validation." title="Registry-backed releases evaluated against all supplied advisory ranges. Candidates still require engineering compatibility validation.">?</span></label><b>Registry-backed candidate discovery</b><span>Find published Maven Central or npm releases and compare each candidate against affected OSV advisory ranges. Compatibility is assessed separately.</span><p><button class="ri-action" id="discoverVersions" data-package-id="'+esc(packageId)+'">Discover upgrade candidates</button></p><div id="candidateResults"></div></div></div>';
@@ -116,7 +152,7 @@ async function discoverVersions(packageId,button,target){
  try{
   const result=await api("/api/assessments/"+encodeURIComponent(assessmentId)+"/packages/"+encodeURIComponent(packageId)+"/version-intelligence");
   if(!result.candidates||!result.candidates.length){
-   const assessments=(result.version_assessments||[]).map(a=>'<li><b>'+esc(a.advisory_id)+'</b>: '+esc(a.version_status)+' — '+esc(a.assessment_reason||a.reason||"No assessment explanation supplied")+'</li>').join("");
+   const assessments=(result.version_assessments||[]).map(a=>'<li><b>'+esc(a.advisory_id)+'</b>: '+esc(a.version_status)+' — '+esc(assessmentReason(a))+'</li>').join("");
    target.innerHTML='<div class="ri-note"><b>Discovery status: '+esc(result.status||"no_candidates")+'</b><br>'+esc(result.reason||"No upgrade candidates returned.")+'</div>'+
     '<p class="muted">Package: '+esc(result.package?.purl||result.package_id||packageId)+' · Ecosystem: '+esc(result.ecosystem||"unknown")+' · Registry: '+esc(result.registry_status||"not queried")+'</p>'+
     (assessments?'<div class="ri-detail-item wide"><b>Advisory assessment details</b><ul>'+assessments+'</ul></div>':'')+
@@ -132,6 +168,27 @@ async function discoverVersions(packageId,button,target){
  finally{if(button.isConnected){button.disabled=false;button.textContent="Refresh candidate discovery"}}
 }
 
+
+function initRiTooltips(){
+ const portal=$("riTooltipPortal");let active=null;
+ function hide(){portal.style.display="none";active=null;}
+ function show(el){
+  const message=el.getAttribute("aria-label")||el.getAttribute("title")||"";
+  if(!message)return;
+  el.removeAttribute("title");
+  active=el;portal.textContent=message;portal.style.display="block";
+  const r=el.getBoundingClientRect(),p=portal.getBoundingClientRect();
+  const left=Math.min(Math.max(8,r.left+(r.width-p.width)/2),window.innerWidth-p.width-8);
+  let top=r.top-p.height-10;
+  if(top<8)top=Math.min(window.innerHeight-p.height-8,r.bottom+10);
+  portal.style.left=left+"px";portal.style.top=top+"px";
+ }
+ document.addEventListener("pointerover",e=>{const el=e.target.closest(".ri-help");if(el)show(el)});
+ document.addEventListener("pointerout",e=>{if(active&&e.target.closest(".ri-help")===active)hide()});
+ document.addEventListener("focusin",e=>{const el=e.target.closest(".ri-help");if(el)show(el)});
+ document.addEventListener("focusout",e=>{if(active&&e.target===active)hide()});
+ window.addEventListener("scroll",hide,true);window.addEventListener("resize",hide);
+}
 async function loadAssessment(){
  assessmentId=$("assessment").value;if(!assessmentId)return;
  $("queue").innerHTML='<div class="ri-empty">Loading packages and advisory evidence…</div>';
@@ -170,6 +227,6 @@ async function load(){
  catch(e){$("queue").innerHTML='<div class="ri-empty">'+esc(e.message)+'</div>';$("health").textContent="Connection failed"}
 }
 $("queue").addEventListener("click",e=>{const button=e.target.closest("#discoverVersions");if(!button)return;const container=button.closest(".ri-detail-item")?.querySelector("#candidateResults");discoverVersions(button.dataset.packageId,button,container)});
-$("assessment").onchange=loadAssessment;$("search").oninput=renderQueue;$("status").onchange=renderQueue;$("ecosystem").onchange=renderQueue;$("refresh").onclick=load;load();
+$("assessment").onchange=loadAssessment;$("search").oninput=renderQueue;$("status").onchange=renderQueue;$("ecosystem").onchange=renderQueue;$("refresh").onclick=load;initRiTooltips();load();
 </script>
 </body></html>
