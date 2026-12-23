@@ -122,13 +122,13 @@ class VersionIntelligenceTests(unittest.TestCase):
                 return {"response": {"numFound": 201, "docs": [
                     {"v": f"5.{n}.0", "timestamp": 1767225600000} for n in range(1, 201)
                 ]}}
-            return {"response": {"numFound": 201, "docs": [{"v": "5.36.0", "timestamp": 1767225600000}]}}
+            return {"response": {"numFound": 201, "docs": [{"v": "5.201.0", "timestamp": 1767225600000}]}}
         releases = _maven_versions(package, fetch)
         by_version = {item["version"]: item for item in releases}
         self.assertGreaterEqual(len(calls), 2)
-        self.assertIn("5.36.0", by_version)
-        self.assertEqual(by_version["5.36.0"]["source"], "maven_central")
-        self.assertIsNotNone(by_version["5.36.0"]["published_at"])
+        self.assertIn("5.201.0", by_version)
+        self.assertEqual(by_version["5.201.0"]["source"], "maven_central")
+        self.assertIsNotNone(by_version["5.201.0"]["published_at"])
         self.assertEqual(len(by_version), 201)
 
 
