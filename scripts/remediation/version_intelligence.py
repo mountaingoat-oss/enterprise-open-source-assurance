@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import re
+import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from typing import Any, Callable
 from urllib.error import HTTPError, URLError
@@ -36,6 +37,15 @@ def _http_json(url: str, timeout: int = DEFAULT_TIMEOUT) -> dict[str, Any]:
     return payload
 
 
+def _http_text(url: str, timeout: int = DEFAULT_TIMEOUT) -> str:
+    request = Request(url, headers={"Accept": "application/xml,text/plain,*/*", "User-Agent": USER_AGENT})
+    try:
+        with urlopen(request, timeout=timeout) as response:
+            return response.read().decode("utf-8")
+    except (HTTPError, URLError, TimeoutError, OSError, UnicodeDecodeError) as exc:
+        raise RegistryLookupError(str(exc)) from exc
+
+
 def _npm_versions(package: dict[str, Any], fetch_json: Callable[[str], dict[str, Any]]) -> list[dict[str, Any]]:
     name = str(package.get("name") or "").strip()
     if not name:
@@ -62,51 +72,49 @@ def _npm_versions(package: dict[str, Any], fetch_json: Callable[[str], dict[str,
     return output
 
 
-def _maven_versions(package: dict[str, Any], fetch_json: Callable[[str], dict[str, Any]]) -> list[dict[str, Any]]:
+def _maven_versions(
+    package: dict[str, Any],
+    fetch_json: Callable[[str], dict[str, Any]],
+    fetch_text: Callable[[str], str] = _http_text,
+) -> list[dict[str, Any]]:
+    """Use Maven Central artifact metadata as authoritative version evidence."""
     group = str(package.get("namespace") or "").strip()
     artifact = str(package.get("name") or "").strip()
     if not group or not artifact:
         raise RegistryLookupError("Maven groupId or artifactId is missing")
-    base_url = "https://search.maven.org/solrsearch/select?"
-    output_by_version: dict[str, dict[str, Any]] = {}
-    start = 0
-    page_size = 200
-    # Solr can return a partial page for large artifacts. Follow numFound/start
-    # rather than treating the first page as the complete release catalogue.
-    while start < 2000:
-        query = urlencode({
-            "q": f'g:"{group}" AND a:"{artifact}"',
-            "core": "gav",
-            "rows": str(page_size),
-            "start": str(start),
-            "wt": "json",
-        })
-        metadata = fetch_json(base_url + query)
-        response = metadata.get("response") or {}
-        docs = response.get("docs") or []
-        if not isinstance(docs, list):
-            raise RegistryLookupError("Maven Central response has no version documents")
-        for document in docs:
-            if not isinstance(document, dict) or not document.get("v"):
-                continue
-            version = str(document["v"]).strip()
-            timestamp = document.get("timestamp")
-            published_at = None
-            if isinstance(timestamp, (int, float)):
-                published_at = datetime.fromtimestamp(timestamp / 1000, tz=timezone.utc).isoformat()
-            output_by_version[version] = {
-                "version": version,
-                "published_at": published_at,
-                "deprecated": None,
-                "source": "maven_central",
-            }
-        num_found = response.get("numFound")
-        start += len(docs)
-        if not docs or len(docs) < page_size or not isinstance(num_found, int) or start >= num_found:
-            break
-    if not output_by_version:
-        raise RegistryLookupError("Maven Central returned no releases for the exact groupId/artifactId")
-    return list(output_by_version.values())
+    metadata_url = (
+        "https://repo.maven.apache.org/maven2/"
+        + "/".join(quote(part, safe="") for part in group.split("."))
+        + "/" + quote(artifact, safe="") + "/maven-metadata.xml"
+    )
+    try:
+        root = ET.fromstring(fetch_text(metadata_url))
+    except (ET.ParseError, RegistryLookupError, ValueError) as exc:
+        raise RegistryLookupError(f"Maven Central artifact metadata unavailable: {exc}") from exc
+    versions_node = root.find("./versioning/versions")
+    if versions_node is None:
+        raise RegistryLookupError("Maven Central metadata contains no version list")
+    versions = [node.text.strip() for node in versions_node.findall("./version") if node.text and node.text.strip()]
+    if not versions:
+        raise RegistryLookupError("Maven Central metadata contains no published versions")
+
+    # Solr adds publication timestamps only. Its failure cannot invalidate the XML version list.
+    timestamps: dict[str, str] = {}
+    try:
+        query = urlencode({"q": f'g:"{group}" AND a:"{artifact}"', "core": "gav", "rows": "200", "start": "0", "wt": "json"})
+        metadata = fetch_json("https://search.maven.org/solrsearch/select?" + query)
+        docs = ((metadata.get("response") or {}).get("docs") or [])
+        for document in docs if isinstance(docs, list) else []:
+            if isinstance(document, dict) and document.get("v") and isinstance(document.get("timestamp"), (int, float)):
+                timestamps[str(document["v"]).strip()] = datetime.fromtimestamp(document["timestamp"] / 1000, tz=timezone.utc).isoformat()
+    except RegistryLookupError:
+        pass
+    return [{
+        "version": version,
+        "published_at": timestamps.get(version),
+        "deprecated": None,
+        "source": "maven_central",
+    } for version in versions]
 
 
 def _compare(ecosystem: str, left: str, right: str) -> int | None:
@@ -160,6 +168,7 @@ def analyze_version_candidates(
     advisories: list[dict[str, Any]],
     *,
     fetch_json: Callable[[str], dict[str, Any]] = _http_json,
+    fetch_text: Callable[[str], str] = _http_text,
     max_candidates: int = MAX_CANDIDATES,
 ) -> dict[str, Any]:
     """Discover published versions and assess candidates against all supplied advisories."""
@@ -177,7 +186,7 @@ def analyze_version_candidates(
                 "reason": "Installed package version is missing."}
     fixed_by_advisory = _matching_fixed_versions(package, advisories)
     try:
-        releases = _maven_versions(package, fetch_json) if ecosystem == "maven" else _npm_versions(package, fetch_json)
+        releases = _maven_versions(package, fetch_json, fetch_text) if ecosystem == "maven" else _npm_versions(package, fetch_json)
     except RegistryLookupError as exc:
         return {
             "status": "registry_unavailable",
