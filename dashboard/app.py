@@ -878,6 +878,41 @@ async def finalize_assessment_upload(request: Request):
     }
 
 
+@app.get("/api/assessments/{assessment_id}/inventory/summary")
+def assessment_inventory_summary(assessment_id: str, user: str = Depends(current_user)):
+    """Return overview counts without loading package arrays or dependency graphs."""
+    with database() as conn:
+        if not IS_POSTGRES:
+            # SQLite is retained for lightweight development/test fixtures.
+            row = conn.execute(text("SELECT source_commit,product,inventory_document,vulnerability_document,created_at FROM assessment_inventory WHERE assessment_id=:id"), {"id": assessment_id}).first()
+            if row is None:
+                raise HTTPException(404, "Canonical inventory is unavailable for this assessment.")
+            inventory, vulnerabilities = json.loads(row[2]), json.loads(row[3])
+            packages = inventory.get("canonical_packages", [])
+            vsummary = vulnerabilities.get("summary", {})
+            counts = vsummary.get("query_status_counts", {})
+            matched = vsummary.get("packages_with_matches", 0)
+            summary = {"no_matching_advisories": max(0, counts.get("queried", 0)-matched), "advisory_matches": matched, "identity_unresolved": counts.get("identity_unresolved", 0), "unsupported": counts.get("not_supported", 0), "query_failed": counts.get("query_failed", 0), "assessment_unavailable": max(0, len(packages)-sum(counts.values())), "matched_package_advisory_pairs": vsummary.get("matched_package_advisory_pairs", 0), "version_assessment_counts": vsummary.get("version_assessment_counts", {})}
+            return {"assessment_id": assessment_id, "source_commit": row[0], "product": row[1], "created_at": str(row[4]), "summary": summary}
+        row = conn.execute(text("""
+            SELECT source_commit, product, created_at,
+                   inventory_document::jsonb->'summary' AS inventory_summary,
+                   vulnerability_document::jsonb->'summary' AS vulnerability_summary,
+                   vulnerability_document::jsonb->'semantics' AS semantics,
+                   jsonb_array_length(COALESCE(inventory_document::jsonb->'canonical_packages','[]'::jsonb)) AS package_total,
+                   jsonb_array_length(COALESCE(vulnerability_document::jsonb->'unmatched_observations','[]'::jsonb)) AS unmatched_total
+            FROM assessment_inventory WHERE assessment_id=:id
+        """), {"id": assessment_id}).first()
+    if row is None:
+        raise HTTPException(404, "Canonical inventory is unavailable for this assessment.")
+    inventory_summary = row[3] if isinstance(row[3], dict) else json.loads(row[3] or "{}")
+    vulnerability_summary = row[4] if isinstance(row[4], dict) else json.loads(row[4] or "{}")
+    semantics = row[5] if isinstance(row[5], dict) else json.loads(row[5] or "{}")
+    counts = vulnerability_summary.get("query_status_counts", {})
+    matched = vulnerability_summary.get("packages_with_matches", 0)
+    outcome_summary = {"no_matching_advisories": max(0, counts.get("queried", 0)-matched), "advisory_matches": matched, "identity_unresolved": counts.get("identity_unresolved", 0), "unsupported": counts.get("not_supported", 0), "query_failed": counts.get("query_failed", 0), "assessment_unavailable": max(0, row[7] and row[6]-sum(counts.values()) or row[6]-sum(counts.values())), "matched_package_advisory_pairs": vulnerability_summary.get("matched_package_advisory_pairs", 0), "version_assessment_counts": vulnerability_summary.get("version_assessment_counts", {})}
+    return {"assessment_id": assessment_id, "source_commit": row[0], "product": row[1], "created_at": str(row[2]), "summary": inventory_summary, "vulnerability_summary": vulnerability_summary, "semantics": semantics, "package_total": row[6], "unmatched_observation_total": row[7], "outcome_summary": outcome_summary}
+
 @app.get("/api/assessments/{assessment_id}/inventory")
 def assessment_inventory(assessment_id: str, q: str = "", outcome: str = "", offset: int = 0, limit: int = 100,
                          user: str = Depends(current_user)):
