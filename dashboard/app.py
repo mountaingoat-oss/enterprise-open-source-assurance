@@ -1428,7 +1428,7 @@ def _assessment_advisory_detail_payload(assessment_id: str, package_id: str, inv
         if ecosystem != "maven":
             upgrade_guidance.update({
                 "status": "requires_validation", "reason":
-                "Automatic candidate comparison is currently implemented only for Maven packages.",
+                "Registry-backed candidate discovery is available for Maven and npm; use Version Intelligence to validate published releases and compare all affected advisory ranges.",
             })
         else:
             from scripts.vulnerability_applicability import maven_compare
@@ -1587,19 +1587,25 @@ def assessment_package_version_intelligence(assessment_id: str, package_id: str,
         return {
             "assessment_id": assessment_id, "source_commit": evidence_row[0],
             "package_id": package_id, "status": "requires_complete_assessment",
-            "candidates": [], "reason": "OSV query or advisory retrieval is incomplete.",
+            "candidates": [], "package": detail.get("package"), "ecosystem": detail.get("package", {}).get("ecosystem"),
+            "version_assessments": findings, "advisory_ids": sorted(affected_ids),
+            "registry_status": "not_queried", "reason": "OSV query or advisory retrieval is incomplete.",
         }
     if uncertain:
         return {
             "assessment_id": assessment_id, "source_commit": evidence_row[0],
             "package_id": package_id, "status": "requires_version_assessment",
-            "candidates": [], "reason": "At least one matching advisory has an undetermined or unresolved version assessment.",
+            "candidates": [], "package": detail.get("package"), "ecosystem": detail.get("package", {}).get("ecosystem"),
+            "version_assessments": findings, "advisory_ids": sorted(affected_ids),
+            "registry_status": "not_queried", "reason": "At least one matching advisory has an undetermined or unresolved version assessment. Candidate comparison is held until every matched advisory can be evaluated.",
         }
     if not affected_ids:
         return {
             "assessment_id": assessment_id, "source_commit": evidence_row[0],
             "package_id": package_id, "status": "no_affected_advisories",
-            "candidates": [], "reason": "No advisory is currently assessed as affecting the installed version.",
+            "candidates": [], "package": detail.get("package"), "ecosystem": detail.get("package", {}).get("ecosystem"),
+            "version_assessments": findings, "advisory_ids": sorted(affected_ids),
+            "registry_status": "not_queried", "reason": "No advisory is currently assessed as affecting the installed version.",
         }
 
     advisories = [

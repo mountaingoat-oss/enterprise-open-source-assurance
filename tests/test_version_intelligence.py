@@ -131,6 +131,26 @@ class VersionIntelligenceTests(unittest.TestCase):
         self.assertEqual(by_version["5.36.0"]["source"], "maven_central")
         self.assertEqual(len(by_version), 4)
 
+    def test_npm_scoped_package_uses_complete_registry_identity(self):
+        package = dict(self.package, namespace="@example", name="widget")
+        requested = []
+        def fetch(url):
+            requested.append(url)
+            return {"versions": {"1.5.0": {}, "1.6.0": {}}, "time": {}}
+        result = analyze_version_candidates(package, [self.advisory], fetch_json=fetch)
+        self.assertEqual(requested[0], "https://registry.npmjs.org/@example%2Fwidget")
+        self.assertEqual(result["status"], "completed")
+        self.assertTrue(result["candidates"][0]["published"])
+
+    def test_npm_package_name_already_scoped_is_not_double_prefixed(self):
+        package = dict(self.package, namespace="@example", name="@example/widget")
+        requested = []
+        def fetch(url):
+            requested.append(url)
+            return {"versions": {"1.5.0": {}, "1.6.0": {}}, "time": {}}
+        analyze_version_candidates(package, [self.advisory], fetch_json=fetch)
+        self.assertEqual(requested[0], "https://registry.npmjs.org/@example%2Fwidget")
+
 
 if __name__ == "__main__":
     unittest.main()

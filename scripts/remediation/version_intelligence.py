@@ -48,9 +48,17 @@ def _http_text(url: str, timeout: int = DEFAULT_TIMEOUT) -> str:
 
 def _npm_versions(package: dict[str, Any], fetch_json: Callable[[str], dict[str, Any]]) -> list[dict[str, Any]]:
     name = str(package.get("name") or "").strip()
-    if not name:
-        raise RegistryLookupError("npm package name is missing")
-    metadata = fetch_json("https://registry.npmjs.org/" + quote(name, safe="@/"))
+    namespace = str(package.get("namespace") or "").strip()
+    if name.startswith("@") and "/" in name:
+        registry_name = name
+    elif namespace.startswith("@"):
+        registry_name = namespace.rstrip("/") + "/" + name.lstrip("/")
+    else:
+        registry_name = name
+    if not registry_name or registry_name.endswith("/"):
+        raise RegistryLookupError("npm package name is missing or incomplete")
+    # npm's scoped-package endpoint expects the slash encoded in the package name.
+    metadata = fetch_json("https://registry.npmjs.org/" + quote(registry_name, safe="@"))
     versions = metadata.get("versions")
     if not isinstance(versions, dict):
         raise RegistryLookupError("npm registry response has no versions map")
@@ -137,6 +145,8 @@ def _matching_fixed_versions(package: dict[str, Any], advisories: list[dict[str,
     name = str(package.get("name") or "")
     namespace = str(package.get("namespace") or "")
     full_name = f"{namespace}:{name}" if namespace else name
+    npm_name = (name if name.startswith("@") and "/" in name else
+                f"{namespace.rstrip('/')}/{name.lstrip('/')}" if ecosystem == "npm" and namespace.startswith("@") else name)
     result: dict[str, list[str]] = {}
     for advisory in advisories:
         if not isinstance(advisory, dict) or not advisory.get("id"):
@@ -148,7 +158,7 @@ def _matching_fixed_versions(package: dict[str, Any], advisories: list[dict[str,
             affected_ecosystem = str(identity.get("ecosystem") or "").lower()
             purl = str(identity.get("purl") or "")
             identity_matches = (
-                (affected_ecosystem == ecosystem and affected_name in {name, full_name})
+                (affected_ecosystem == ecosystem and affected_name in {name, full_name, npm_name})
                 or (package.get("purl") and purl == str(package["purl"]).split("@", 1)[0])
             )
             if not identity_matches:
