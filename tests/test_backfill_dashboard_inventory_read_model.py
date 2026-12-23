@@ -27,33 +27,38 @@ class StreamArrayTests(unittest.TestCase):
             def __init__(self):
                 self.result = FakeResult()
                 self.query = None
-                self.inserted = []
+                self.options = {}
 
             def execution_options(self, **kwargs):
-                self.options = kwargs
+                self.options.update(kwargs)
                 return self
 
             def execute(self, statement, parameters=None):
-                if parameters is not None:
-                    self.inserted.extend(parameters)
-                    return None
                 self.query = str(statement)
                 return self.result
 
-        conn = FakeConnection()
-        report = _stream_array(conn, "assessment-1", "canonical_packages", 2)
+        class FakeWriter:
+            def __init__(self):
+                self.inserted = []
 
-        self.assertIn("jsonb_array_elements", conn.query)
-        self.assertNotIn("substring(", conn.query.lower())
-        self.assertEqual(conn.options["stream_results"], True)
-        self.assertEqual(len(conn.inserted), 3)
+            def execute(self, statement, parameters=None):
+                self.inserted.extend(parameters)
+
+        reader = FakeConnection()
+        writer = FakeWriter()
+        report = _stream_array(reader, writer, "assessment-1", "canonical_packages", 2)
+
+        self.assertIn("jsonb_array_elements", reader.query)
+        self.assertNotIn("substring(", reader.query.lower())
+        self.assertEqual(reader.options["stream_results"], True)
+        self.assertEqual(len(writer.inserted), 3)
         self.assertEqual(report["source_records"], 3)
         self.assertEqual(report["inserted_records"], 3)
-        self.assertTrue(conn.result.closed)
+        self.assertTrue(reader.result.closed)
 
     def test_stream_rejects_unknown_array(self):
         with self.assertRaises(ValueError):
-            _stream_array(None, "assessment-1", "unknown", 10)
+            _stream_array(None, None, "assessment-1", "unknown", 10)
 
 
 class BackfillMappingTests(unittest.TestCase):
