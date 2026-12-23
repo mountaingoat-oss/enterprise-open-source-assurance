@@ -115,3 +115,93 @@ def inventory_page(conn, assessment_id, q, outcome, offset, limit):
         "offset": offset, "limit": limit, "packages": packages,
         "unmatched_observations": _json(meta[8]),
     }
+
+
+def advisory_page(conn, assessment_id, q, outcome_filter, offset, limit):
+    allowed = {"all", "no_matching", "advisory_matches", "identity_unresolved", "unsupported", "query_failed"}
+    if outcome_filter not in allowed:
+        raise HTTPException(400, "Unsupported assessment outcome filter")
+    exists = conn.execute(text("SELECT 1 FROM assessment_inventory WHERE assessment_id=:id"),
+                          {"id": assessment_id}).first()
+    if not exists:
+        raise HTTPException(404, "Canonical inventory is unavailable for this assessment")
+    meta = conn.execute(text("""
+        SELECT source_commit FROM assessment_inventory WHERE assessment_id=:id
+    """), {"id": assessment_id}).first()
+    ready = conn.execute(text("SELECT 1 FROM dashboard_inventory_meta WHERE assessment_id=:id"),
+                         {"id": assessment_id}).first()
+    if not ready:
+        raise HTTPException(503, "Inventory read model has not been backfilled for this assessment.")
+
+    category = """CASE
+      WHEN jsonb_array_length(COALESCE(o.record_document->'advisory_ids','[]'::jsonb)) > 0 THEN 'advisory_matches'
+      WHEN o.query_status='queried' THEN 'no_matching'
+      WHEN o.query_status='identity_unresolved' THEN 'identity_unresolved'
+      WHEN o.query_status='not_supported' THEN 'unsupported'
+      ELSE 'query_failed' END"""
+    params = {"id": assessment_id, "offset": offset, "limit": limit}
+    where = "p.assessment_id=:id"
+    if q.strip():
+        where += """ AND (p.package_name ILIKE :q OR p.package_namespace ILIKE :q
+                      OR p.package_version ILIKE :q OR p.package_purl ILIKE :q
+                      OR p.package_ecosystem ILIKE :q)"""
+        params["q"] = "%" + q.strip() + "%"
+    summary_rows = conn.execute(text("""
+        SELECT """ + category + """ AS category,count(*)
+        FROM dashboard_inventory_packages p
+        LEFT JOIN dashboard_inventory_outcomes o
+          ON o.assessment_id=p.assessment_id AND o.package_id=p.package_id
+        WHERE p.assessment_id=:id
+        GROUP BY category
+    """), {"id": assessment_id}).all()
+    summary = {"no_matching": 0, "advisory_matches": 0, "identity_unresolved": 0,
+               "unsupported": 0, "query_failed": 0}
+    for name, count in summary_rows:
+        summary[name] = count
+    if outcome_filter != "all":
+        where += " AND (" + category + ")=:category"
+        params["category"] = outcome_filter
+    total = conn.execute(text("""
+        SELECT count(*) FROM dashboard_inventory_packages p
+        LEFT JOIN dashboard_inventory_outcomes o
+          ON o.assessment_id=p.assessment_id AND o.package_id=p.package_id
+        WHERE """ + where), params).scalar_one()
+    rows = conn.execute(text("""
+        SELECT p.package_id,p.package_name,p.package_namespace,p.package_version,
+               p.package_ecosystem,p.package_purl,o.record_document,o.query_status,
+               """ + category + """ AS category
+        FROM dashboard_inventory_packages p
+        LEFT JOIN dashboard_inventory_outcomes o
+          ON o.assessment_id=p.assessment_id AND o.package_id=p.package_id
+        WHERE """ + where + """
+        ORDER BY lower(p.package_name),p.package_version,p.package_id
+        OFFSET :offset LIMIT :limit
+    """), params).all()
+    packages = []
+    for pid,name,namespace,version,ecosystem,purl,raw,status,cat in rows:
+        outcome = _json(raw)
+        ids = outcome.get("advisory_ids") or []
+        advisory_ids = list(dict.fromkeys(
+            str(item.get("id")) if isinstance(item, dict) else str(item)
+            for item in ids if (item.get("id") if isinstance(item, dict) else item)
+        ))
+        advisories = outcome.get("advisories") or []
+        retrieved = len({str(item.get("id")) for item in advisories
+                         if isinstance(item, dict) and item.get("id")})
+        packages.append({
+            "package_id": pid, "name": name, "namespace": namespace, "version": version,
+            "ecosystem": ecosystem, "purl": purl, "query_status": status or "missing",
+            "query_reason": outcome.get("reason"),
+            "advisory_retrieval_status": outcome.get("advisory_retrieval_status"),
+            "advisory_ids": advisory_ids, "advisory_count": len(advisory_ids),
+            "retrieved_advisory_count": retrieved,
+        })
+    return {
+        "assessment_id": assessment_id, "source_commit": meta[0],
+        "package_total": conn.execute(text(
+            "SELECT count(*) FROM dashboard_inventory_packages WHERE assessment_id=:id"
+        ), {"id": assessment_id}).scalar_one(),
+        "filtered_total": total, "outcome_summary": summary,
+        "outcome_filter": outcome_filter, "offset": offset, "limit": limit,
+        "packages": packages,
+    }
