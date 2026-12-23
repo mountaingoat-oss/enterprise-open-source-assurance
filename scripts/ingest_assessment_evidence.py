@@ -6,11 +6,16 @@ import argparse
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
 
 MAX_EVIDENCE_BYTES = 24 * 1024 * 1024
+MAX_HTTP_ATTEMPTS = 5
+RETRYABLE_HTTP_STATUSES = {408, 425, 429, 500, 502, 503, 504}
+RETRY_BASE_DELAY_SECONDS = 2
+RETRY_MAX_DELAY_SECONDS = 20
 ASSESSMENT_SUFFIX = "/api/assessments/ingest/github"
 EVIDENCE_PATH = "/api/assessments/ingest/evidence/github"
 
@@ -29,22 +34,53 @@ def post_json(url: str, token: str, payload: dict) -> dict:
             f"Evidence payload is {len(body)} bytes; API safety limit is "
             f"{MAX_EVIDENCE_BYTES}. Refusing to truncate retained evidence."
         )
-    request = urllib.request.Request(
-        url, data=body,
-        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=300) as response:
-            result = json.loads(response.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"Evidence ingestion returned HTTP {exc.code}: {detail}") from exc
-    except (urllib.error.URLError, TimeoutError) as exc:
-        raise RuntimeError(f"Evidence ingestion request failed: {exc}") from exc
-    if result.get("status") != "evidence_attached":
-        raise RuntimeError(f"Dashboard did not confirm evidence persistence: {result!r}")
-    return result
+
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    for attempt in range(1, MAX_HTTP_ATTEMPTS + 1):
+        request = urllib.request.Request(url, data=body, headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(request, timeout=300) as response:
+                result = json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")
+            if exc.code not in RETRYABLE_HTTP_STATUSES or attempt == MAX_HTTP_ATTEMPTS:
+                raise RuntimeError(f"Evidence ingestion returned HTTP {exc.code}: {detail}") from exc
+
+            retry_after = None
+            if exc.headers:
+                try:
+                    retry_after = float(exc.headers.get("Retry-After", ""))
+                except (TypeError, ValueError):
+                    pass
+            delay = min(
+                RETRY_MAX_DELAY_SECONDS,
+                max(0.0, retry_after) if retry_after is not None
+                else RETRY_BASE_DELAY_SECONDS * (2 ** (attempt - 1)),
+            )
+            print(
+                f"Evidence endpoint returned HTTP {exc.code}; retrying "
+                f"attempt {attempt + 1}/{MAX_HTTP_ATTEMPTS} in {delay:g}s.",
+                file=sys.stderr,
+            )
+            time.sleep(delay)
+            continue
+        except (urllib.error.URLError, TimeoutError) as exc:
+            if attempt == MAX_HTTP_ATTEMPTS:
+                raise RuntimeError(f"Evidence ingestion request failed after {attempt} attempts: {exc}") from exc
+            delay = min(RETRY_MAX_DELAY_SECONDS, RETRY_BASE_DELAY_SECONDS * (2 ** (attempt - 1)))
+            print(
+                f"Evidence endpoint request failed; retrying "
+                f"attempt {attempt + 1}/{MAX_HTTP_ATTEMPTS} in {delay:g}s: {exc}",
+                file=sys.stderr,
+            )
+            time.sleep(delay)
+            continue
+
+        if not isinstance(result, dict) or result.get("status") != "evidence_attached":
+            raise RuntimeError(f"Dashboard did not confirm evidence persistence: {result!r}")
+        return result
+
+    raise RuntimeError("Evidence ingestion exhausted retry attempts without a response")
 
 
 def main() -> int:
