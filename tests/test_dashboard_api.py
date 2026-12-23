@@ -101,6 +101,34 @@ class DashboardApiTests(unittest.TestCase):
         self.assertEqual("web", context.json()["module_associations"][0]["module_name"])
         self.assertEqual(["web", "left-pad"], [node["package_name"] for node in context.json()["module_associations"][0]["paths"][0]])
 
+    def test_inventory_summary_endpoint_returns_counts_without_package_page(self):
+        assessment_id = "inventory-summary-test"
+        inventory = {
+            "generation": {"engine": "test"},
+            "summary": {"canonical_packages": 2},
+            "canonical_packages": [{"package_id": "p1"}, {"package_id": "p2"}],
+        }
+        vulnerabilities = {
+            "summary": {"query_status_counts": {"queried": 1, "identity_unresolved": 1},
+                        "packages_with_matches": 0, "matched_package_advisory_pairs": 0,
+                        "version_assessment_counts": {}},
+            "semantics": {}, "findings": [], "package_query_outcomes": [],
+            "unmatched_observations": [],
+        }
+        with dashboard_module.database() as conn:
+            conn.execute(dashboard_module.text("""
+                INSERT INTO assessment_inventory
+                (assessment_id,source_commit,product,inventory_document,vulnerability_document)
+                VALUES (:id,:commit,:product,:inventory,:vulnerabilities)
+            """), {"id": assessment_id, "commit": "a" * 40, "product": "test",
+                  "inventory": json.dumps(inventory), "vulnerabilities": json.dumps(vulnerabilities)})
+        response = self.client.get(f"/api/assessments/{assessment_id}/inventory/summary")
+        self.assertEqual(response.status_code, 200, response.text)
+        payload = response.json()
+        self.assertEqual(payload["package_total"], 2)
+        self.assertEqual(payload["outcome_summary"]["no_matching_advisories"], 1)
+        self.assertEqual(payload["outcome_summary"]["identity_unresolved"], 1)
+        self.assertNotIn("packages", payload)
     def test_health_and_local_identity(self):
         health = self.client.get("/api/health")
         self.assertEqual(health.status_code, 200)
