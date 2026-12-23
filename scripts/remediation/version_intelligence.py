@@ -212,14 +212,35 @@ def analyze_version_candidates(
             "advisory_assessments": advisory_results,
             "compatibility_status": "not_assessed",
             "recommendation_status": "candidate_only" if fixed_clear and release else "requires_review",
+            "release_channel": _release_channel(version, ecosystem) if release else "unknown",
+            "compatibility_evidence": "not_available",
         })
 
-    # Prefer the lowest published version that clears every supplied advisory range.
+    # Rank using observable security, publication, stability and upgrade-impact evidence.
     candidates.sort(key=lambda item: (
-        item["recommendation_status"] != "candidate_only",
+        *_rank_candidate(item, installed),
         _VersionSortKey(item["version"], ecosystem),
     ))
-    candidates = candidates[:max(1, min(int(max_candidates), MAX_CANDIDATES))]
+    ranked = []
+    for index, candidate in enumerate(candidates, start=1):
+        item = dict(candidate)
+        item["rank"] = index
+        item["selection_factors"] = {
+            "security": item["security_status"],
+            "publication": "registry_confirmed" if item["published"] else "osv_fixed_event_only",
+            "release_channel": item["release_channel"],
+            "deprecated": bool(item.get("deprecated")),
+            "major_upgrade": _major_version(installed) != _major_version(item["version"]),
+            "compatibility": "not_assessed",
+        }
+        item["selection_rationale"] = (
+            "Ranked by advisory clearance, registry publication, release stability, deprecation metadata and upgrade impact; compatibility remains unassessed."
+            if item["recommendation_status"] == "candidate_only"
+            else "Requires review because security clearance or registry publication is unconfirmed."
+        )
+        ranked.append(item)
+    candidates = ranked[:max(1, min(int(max_candidates), MAX_CANDIDATES))]
+    preferred = next((item for item in candidates if item["recommendation_status"] == "candidate_only"), None)
     return {
         "status": "completed" if candidates else "no_upgrade_candidates",
         "ecosystem": ecosystem,
@@ -228,10 +249,39 @@ def analyze_version_candidates(
         "registry_release_count": len(releases),
         "fixed_versions_by_advisory": fixed_by_advisory,
         "candidates": candidates,
+        "preferred_version": preferred["version"] if preferred else None,
+        "preferred_version_status": "provisional" if preferred else "none",
+        "selection_rationale": preferred["selection_rationale"] if preferred else "No published candidate has proven clearance across all supplied advisory ranges.",
         "recommended_version": None,
-        "reason": "Candidates are discovery results only. Compatibility and application validation are still required.",
+        "reason": "Preferred version is a provisional evidence-based ranking. Compatibility and application validation are still required before recommendation.",
     }
 
+
+def _release_channel(version: str, ecosystem: str) -> str:
+    """Classify obvious prerelease versions without guessing unknown vendor semantics."""
+    if ecosystem == "npm":
+        try:
+            from semantic_version import Version
+            parsed = Version.coerce(version.lstrip("vV"))
+            return "prerelease" if parsed.prerelease else "stable"
+        except (TypeError, ValueError):
+            return "unknown"
+    if re.search(r"(?i)(snapshot|alpha|beta|milestone|\\brc\\d*\\b|\\bcr\\d*\\b)", version):
+        return "prerelease"
+    return "stable"
+
+def _major_version(version: str) -> int | None:
+    match = re.match(r"^[vV]?(\\d+)", version)
+    return int(match.group(1)) if match else None
+
+def _rank_candidate(candidate: dict[str, Any], installed: str) -> tuple[int, int, int, int]:
+    security_rank = 0 if candidate["security_status"] == "clears_known_advisory_ranges" else 1
+    publication_rank = 0 if candidate["published"] else 1
+    stability_rank = 0 if candidate["release_channel"] == "stable" else (1 if candidate["release_channel"] == "unknown" else 2)
+    deprecated_rank = 1 if candidate.get("deprecated") else 0
+    old_major, new_major = _major_version(installed), _major_version(candidate["version"])
+    upgrade_impact = 0 if old_major is not None and new_major == old_major else (1 if old_major is not None and new_major is not None else 2)
+    return security_rank, publication_rank, stability_rank + deprecated_rank, upgrade_impact
 
 class _VersionSortKey:
     """Comparable wrapper using ecosystem-aware version ordering."""
