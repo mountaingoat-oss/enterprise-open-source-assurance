@@ -14,7 +14,7 @@ from sqlalchemy import create_engine, text
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 from scripts.finding_register import new_register, ingest_observations, stable_finding_id, record_decision, record_remediation, render_report, DISPOSITIONS, REMEDIATION_STATES
-from dashboard.inventory_read_model import inventory_page
+from dashboard.inventory_read_model import inventory_page, advisory_page
 
 STATIC_DIR=Path(__file__).parent/"static"
 DATABASE_URL=os.environ.get("DATABASE_URL","")
@@ -1287,6 +1287,9 @@ def assessment_advisory_packages(assessment_id: str, q: str = "", outcome_filter
     """List canonical packages with their retained raw OSV advisory counts."""
     if offset < 0 or limit < 1 or limit > 250:
         raise HTTPException(400, "Use offset >= 0 and limit between 1 and 250")
+    if IS_POSTGRES:
+        with database() as conn:
+            return advisory_page(conn, assessment_id, q, outcome_filter, offset, limit)
     with database() as conn:
         inventory_row = conn.execute(text("""
             SELECT inventory_document FROM assessment_inventory WHERE assessment_id=:id
