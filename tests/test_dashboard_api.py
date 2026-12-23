@@ -195,6 +195,47 @@ class DashboardApiTests(unittest.TestCase):
         conflict = self.client.post(url, json=changed, headers=headers)
         self.assertEqual(conflict.status_code, 409)
 
+    def test_github_evidence_ingestion_uses_inventory_row_and_persists_idempotently(self):
+        dashboard_module.EOSA_INGEST_TOKEN = "test-machine-token"
+        headers = {"Authorization": "Bearer test-machine-token"}
+        assessment_id = "evidence-ingestion-test"
+        commit = "f" * 40
+        with dashboard_module.database() as conn:
+            conn.execute(dashboard_module.text("""
+                INSERT INTO assessment_inventory
+                (assessment_id,source_commit,product,inventory_document,vulnerability_document)
+                VALUES (:id,:commit,:product,:inventory,:vulnerabilities)
+            """), {"id": assessment_id, "commit": commit, "product": "Apache NiFi",
+                  "inventory": json.dumps({"canonical_packages": []}),
+                  "vulnerabilities": json.dumps({"findings": []})})
+        payload = {
+            "assessment_id": assessment_id, "source_commit": commit, "product": "Apache NiFi",
+            "evidence_document": {
+                "sbom": {"components": [{"name": "demo", "version": "1.0.0"}]},
+                "reconciliation": {"summary": {}, "generation": {}},
+                "normalisation": {"findings": []},
+                "osv_advisory_evidence": {"package_results": []},
+            },
+        }
+        from unittest.mock import patch
+        # Evidence attachment must validate against the assessment inventory
+        # row, not load and lock the potentially large legacy register JSON.
+        with patch.object(dashboard_module, "read_state", side_effect=AssertionError("read_state must not be called")):
+            response = self.client.post("/api/assessments/ingest/evidence/github",
+                                        json=payload, headers=headers)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()["status"], "evidence_attached")
+            retry = self.client.post("/api/assessments/ingest/evidence/github",
+                                     json=payload, headers=headers)
+            self.assertEqual(retry.status_code, 200, retry.text)
+            self.assertTrue(retry.json()["replaced_existing_evidence"])
+        with dashboard_module.database() as conn:
+            row = conn.execute(dashboard_module.text("""
+                SELECT source_commit,evidence_document FROM assessment_evidence WHERE assessment_id=:id
+            """), {"id": assessment_id}).first()
+        self.assertEqual(row[0], commit)
+        self.assertEqual(json.loads(row[1])["sbom"]["components"][0]["name"], "demo")
+
     def test_github_machine_ingestion_rejects_invalid_payload(self):
         dashboard_module.EOSA_INGEST_TOKEN = "test-machine-token"
         headers = {"Authorization": "Bearer test-machine-token"}
