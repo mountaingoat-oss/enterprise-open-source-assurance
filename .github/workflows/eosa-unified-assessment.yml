@@ -291,6 +291,16 @@ jobs:
           print(f"Merged npm graph validated: {len(graph['modules'])} modules, {len(graph['nodes'])} nodes, {len(graph['edges'])} edges")
           PY
           fi
+      - name: Reconcile npm workspace attribution into canonical inventory
+        run: |
+          set -euo pipefail
+          if [ -s evidence/canonical-inventory/normalized-npm-dependency-graph.json ]; then
+            python scripts/enrich_canonical_inventory_npm.py \
+              --inventory evidence/canonical-inventory/canonical-inventory.json \
+              --graph evidence/canonical-inventory/normalized-npm-dependency-graph.json
+          else
+            echo "No complete npm graph was produced; canonical inventory retains explicit Maven-only attribution."
+          fi
       - name: Upload canonical inventory and source evidence
         uses: actions/upload-artifact@v4
         with:
