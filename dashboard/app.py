@@ -1,6 +1,6 @@
 """EOSA private dashboard: OIDC login, PostgreSQL persistence, and finding workflows."""
 from __future__ import annotations
-import json, os, hashlib, hmac, time, zlib, tempfile
+import json, os, hashlib, hmac, time, zlib, tempfile, uuid
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -15,6 +15,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 from scripts.finding_register import new_register, ingest_observations, stable_finding_id, record_decision, record_remediation, render_report, DISPOSITIONS, REMEDIATION_STATES
 from dashboard.inventory_read_model import inventory_page, advisory_page
+from scripts.remediation.compatibility import evaluate_compatibility
 
 STATIC_DIR=Path(__file__).parent/"static"
 DATABASE_URL=os.environ.get("DATABASE_URL","")
@@ -238,6 +239,15 @@ with database() as conn:
     conn.execute(text("CREATE INDEX IF NOT EXISTS ix_finding_records_severity ON finding_records(severity)"))
     conn.execute(text("CREATE INDEX IF NOT EXISTS ix_finding_records_disposition ON finding_records(disposition)"))
     conn.execute(text("CREATE INDEX IF NOT EXISTS ix_finding_records_remediation ON finding_records(remediation_status)"))
+    conn.execute(text("""CREATE TABLE IF NOT EXISTS compatibility_jobs (
+        job_id VARCHAR(36) PRIMARY KEY, assessment_id VARCHAR(120) NOT NULL,
+        package_id VARCHAR(500) NOT NULL, candidate_version VARCHAR(200) NOT NULL,
+        source_commit VARCHAR(64) NOT NULL, status VARCHAR(40) NOT NULL,
+        result_document TEXT NOT NULL, created_by VARCHAR(320) NOT NULL,
+        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )"""))
+    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_compatibility_jobs_package ON compatibility_jobs(assessment_id, package_id, created_at)"))
     if IS_POSTGRES:
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_finding_records_document_gin ON finding_records USING GIN (document jsonb_path_ops)"))
     if IS_POSTGRES:
@@ -1621,6 +1631,89 @@ def assessment_package_version_intelligence(assessment_id: str, package_id: str,
         "advisory_ids": sorted(affected_ids),
     })
     return result
+
+
+
+
+class CompatibilityJobRequest(BaseModel):
+    candidate_version: str = Field(min_length=1, max_length=200)
+
+
+class CompatibilityResultRequest(BaseModel):
+    candidate_version: str = Field(min_length=1, max_length=200)
+    source_commit: str = Field(min_length=40, max_length=64)
+    checks: dict[str, Any]
+
+
+@app.post("/api/assessments/{assessment_id}/packages/{package_id}/compatibility")
+def create_compatibility_job(assessment_id: str, package_id: str,
+                             request: CompatibilityJobRequest,
+                             user: str = Depends(current_user)):
+    """Create a durable compatibility-validation request; builds run outside the API."""
+    with database() as conn:
+        evidence = conn.execute(text(
+            "SELECT source_commit FROM assessment_evidence WHERE assessment_id=:id"
+        ), {"id": assessment_id}).first()
+        inventory = conn.execute(text(
+            "SELECT inventory_document FROM assessment_inventory WHERE assessment_id=:id"
+        ), {"id": assessment_id}).first()
+        if evidence is None or inventory is None:
+            raise HTTPException(404, "Assessment inventory or source evidence is unavailable")
+        inventory_doc = json.loads(inventory[0])
+        packages = inventory_doc.get("packages") or inventory_doc.get("components") or []
+        known_ids = {str(item.get("package_id") or item.get("id") or "") for item in packages if isinstance(item, dict)}
+        if package_id not in known_ids:
+            raise HTTPException(404, "Package identity was not found in this assessment inventory")
+        source_commit = str(evidence[0])
+        job_id = str(uuid.uuid4())
+        initial = {"status": "queued", "candidate_version": request.candidate_version,
+                   "source_commit": source_commit, "checks": {}, "recommendation": None}
+        conn.execute(text("""INSERT INTO compatibility_jobs
+            (job_id,assessment_id,package_id,candidate_version,source_commit,status,result_document,created_by)
+            VALUES (:job,:assessment,:package,:candidate,:commit,'queued',:document,:user)"""),
+            {"job": job_id, "assessment": assessment_id, "package": package_id,
+             "candidate": request.candidate_version, "commit": source_commit,
+             "document": json.dumps(initial), "user": user})
+    return {"job_id": job_id, "assessment_id": assessment_id, "package_id": package_id,
+            "candidate_version": request.candidate_version, "source_commit": source_commit,
+            "status": "queued", "execution": "customer_controlled_worker_required"}
+
+
+@app.get("/api/compatibility/jobs/{job_id}")
+def get_compatibility_job(job_id: str, user: str = Depends(current_user)):
+    with database() as conn:
+        row = conn.execute(text("""SELECT job_id,assessment_id,package_id,candidate_version,
+            source_commit,status,result_document,created_at,updated_at
+            FROM compatibility_jobs WHERE job_id=:job"""), {"job": job_id}).first()
+    if row is None:
+        raise HTTPException(404, "Compatibility job not found")
+    return {"job_id": row[0], "assessment_id": row[1], "package_id": row[2],
+            "candidate_version": row[3], "source_commit": row[4], "status": row[5],
+            "result": json.loads(row[6]), "created_at": str(row[7]), "updated_at": str(row[8])}
+
+
+@app.post("/api/compatibility/jobs/{job_id}/results")
+def submit_compatibility_result(job_id: str, request: CompatibilityResultRequest,
+                                user: str = Depends(current_user)):
+    """Persist worker evidence and calculate a fail-closed aggregate."""
+    with database() as conn:
+        row = conn.execute(text("""SELECT candidate_version,source_commit,status
+            FROM compatibility_jobs WHERE job_id=:job"""), {"job": job_id}).first()
+        if row is None:
+            raise HTTPException(404, "Compatibility job not found")
+        if row[2] in {"passed", "passed_with_warnings", "failed", "inconclusive"}:
+            raise HTTPException(409, "Compatibility job already has a terminal result")
+        if request.candidate_version != row[0] or request.source_commit.lower() != row[1].lower():
+            raise HTTPException(409, "Worker result candidate or source commit does not match the job")
+        try:
+            result = evaluate_compatibility(request.checks, source_commit=row[1],
+                                            candidate_version=row[0])
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        conn.execute(text("""UPDATE compatibility_jobs SET status=:status,
+            result_document=:document,updated_at=CURRENT_TIMESTAMP WHERE job_id=:job"""),
+            {"status": result["status"], "document": json.dumps(result), "job": job_id})
+    return {"job_id": job_id, **result}
 
 
 @app.post("/api/graphs/ingest/github")
