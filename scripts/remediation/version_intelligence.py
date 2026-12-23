@@ -266,12 +266,12 @@ def _release_channel(version: str, ecosystem: str) -> str:
             return "prerelease" if parsed.prerelease else "stable"
         except (TypeError, ValueError):
             return "unknown"
-    if re.search(r"(?i)(snapshot|alpha|beta|milestone|\\brc\\d*\\b|\\bcr\\d*\\b)", version):
+    if re.search(r"(?i)(snapshot|alpha|beta|milestone|\brc\d*\b|\bcr\d*\b)", version):
         return "prerelease"
     return "stable"
 
 def _major_version(version: str) -> int | None:
-    match = re.match(r"^[vV]?(\\d+)", version)
+    match = re.match(r"^[vV]?(\d+)", version)
     return int(match.group(1)) if match else None
 
 def _rank_candidate(candidate: dict[str, Any], installed: str) -> tuple[int, int, int, int]:
