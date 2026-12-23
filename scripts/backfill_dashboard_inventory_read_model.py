@@ -1,23 +1,28 @@
-"""Bounded, transactional PostgreSQL backfill for the dashboard inventory read model.
+"""Bounded PostgreSQL backfill for the dashboard inventory read model.
 
-Source assessment documents remain authoritative and are never modified. Each
-JSON array is streamed through a server-side cursor and inserted in bounded
-batches. One assessment is rebuilt per transaction.
+The source columns are TEXT containing JSON. Do not cast these multi-megabyte
+documents to JSONB inside PostgreSQL: that forces PostgreSQL to parse and
+materialize the full document and can exhaust the database container.
+
+Instead, fetch the TEXT documents once and parse top-level arrays incrementally
+in the backfill process with ijson. Only a bounded batch of mapped records is
+held before insertion. The source documents remain authoritative.
 """
 import argparse
+import io
 import json
 import sys
 
+import ijson
 from sqlalchemy import text
 
 
-
 ARRAY_SPECS = {
-    "canonical_packages": "inventory_document",
-    "package_module_associations": "inventory_document",
-    "package_observations": "inventory_document",
-    "findings": "vulnerability_document",
-    "package_query_outcomes": "vulnerability_document",
+    "canonical_packages": "inventory",
+    "package_module_associations": "inventory",
+    "package_observations": "inventory",
+    "findings": "vulnerability",
+    "package_query_outcomes": "vulnerability",
 }
 
 DELETE_TABLES = (
@@ -80,6 +85,16 @@ def _document(value):
     return value
 
 
+def _top_level_value(document, key, default):
+    values = ijson.items(io.StringIO(document), key)
+    return next(values, default)
+
+
+def _iter_array(document, field):
+    """Yield one top-level array item at a time; never build the array in memory."""
+    yield from ijson.items(io.StringIO(document), field + ".item")
+
+
 def _mapped(field, assessment_id, value):
     item = _document(value)
     if not isinstance(item, dict) or not item.get("package_id"):
@@ -111,43 +126,27 @@ def _mapped(field, assessment_id, value):
     return common
 
 
-def _stream_array(conn, assessment_id, document_column, field, batch_size):
-    # document_column is selected only from ARRAY_SPECS, never user input.
-    statement = text("""
-        SELECT element
-        FROM assessment_inventory a
-        CROSS JOIN LATERAL jsonb_array_elements(
-            COALESCE(a.""" + document_column + """::jsonb -> :field, '[]'::jsonb)
-        ) AS element
-        WHERE a.assessment_id=:assessment_id
-    """)
-    stream_conn = conn.execution_options(
-        stream_results=True, max_row_buffer=batch_size
-    )
-    result = stream_conn.execute(
-        statement, {"assessment_id": assessment_id, "field": field}
-    )
+def _stream_array(conn, assessment_id, document, field, batch_size):
     source_records = 0
     inserted_records = 0
     skipped_without_package_id = 0
-    try:
-        while True:
-            rows = result.fetchmany(batch_size)
-            if not rows:
-                break
-            pending = []
-            for row in rows:
-                source_records += 1
-                mapped = _mapped(field, assessment_id, row[0])
-                if mapped is None:
-                    skipped_without_package_id += 1
-                else:
-                    pending.append(mapped)
-            if pending:
-                conn.execute(INSERT_SQL[field], pending)
-                inserted_records += len(pending)
-    finally:
-        result.close()
+    pending = []
+
+    for item in _iter_array(document, field):
+        source_records += 1
+        mapped = _mapped(field, assessment_id, item)
+        if mapped is None:
+            skipped_without_package_id += 1
+            continue
+        pending.append(mapped)
+        if len(pending) >= batch_size:
+            conn.execute(INSERT_SQL[field], pending)
+            inserted_records += len(pending)
+            pending.clear()
+
+    if pending:
+        conn.execute(INSERT_SQL[field], pending)
+        inserted_records += len(pending)
 
     if source_records != inserted_records + skipped_without_package_id:
         raise RuntimeError(
@@ -162,31 +161,45 @@ def _stream_array(conn, assessment_id, document_column, field, batch_size):
 
 
 def backfill_one(conn, assessment_id, batch_size):
+    # The source columns are TEXT, not JSONB. Fetch their bytes once and parse
+    # incrementally in this bounded Job rather than invoking PostgreSQL JSONB
+    # conversion or jsonb_array_elements on the large source documents.
     source = conn.execute(text("""
-        SELECT
-          inventory_document::jsonb->'generation',
-          inventory_document::jsonb->'summary',
-          vulnerability_document::jsonb->'summary',
-          vulnerability_document::jsonb->'semantics',
-          COALESCE(vulnerability_document::jsonb->'unmatched_observations','[]'::jsonb)
+        SELECT inventory_document, vulnerability_document
         FROM assessment_inventory
         WHERE assessment_id=:id
     """), {"id": assessment_id}).first()
     if source is None:
         raise ValueError("Assessment " + assessment_id + " was not found")
 
-    # Rebuild only this assessment. The caller's database() context commits
-    # only after all streamed records and reconciliation checks succeed.
+    inventory_document, vulnerability_document = source
+    if not isinstance(inventory_document, str) or not isinstance(vulnerability_document, str):
+        raise TypeError("Assessment source documents must be TEXT JSON")
+
+    inventory_summary = _top_level_value(inventory_document, "summary", {})
+    generation = _top_level_value(inventory_document, "generation", {})
+    vulnerability_summary = _top_level_value(vulnerability_document, "summary", {})
+    semantics = _top_level_value(vulnerability_document, "semantics", {})
+    unmatched = _top_level_value(
+        vulnerability_document, "unmatched_observations", []
+    )
+
+    # Rebuild only this assessment. The caller commits only after every stream
+    # and reconciliation check succeeds.
     for table in DELETE_TABLES:
         conn.execute(
             text("DELETE FROM " + table + " WHERE assessment_id=:id"),
             {"id": assessment_id},
         )
 
+    documents = {
+        "inventory": inventory_document,
+        "vulnerability": vulnerability_document,
+    }
     report = {}
-    for field, document_column in ARRAY_SPECS.items():
+    for field, source_name in ARRAY_SPECS.items():
         report[field] = _stream_array(
-            conn, assessment_id, document_column, field, batch_size
+            conn, assessment_id, documents[source_name], field, batch_size
         )
 
     package_total = report["canonical_packages"]["inserted_records"]
@@ -206,12 +219,12 @@ def backfill_one(conn, assessment_id, batch_size):
           unmatched_observations=EXCLUDED.unmatched_observations
     """), {
         "id": assessment_id,
-        "generation": json.dumps(_document(source[0]) or {}),
-        "inventory_summary": json.dumps(_document(source[1]) or {}),
-        "vulnerability_summary": json.dumps(_document(source[2]) or {}),
-        "semantics": json.dumps(_document(source[3]) or {}),
+        "generation": json.dumps(generation or {}),
+        "inventory_summary": json.dumps(inventory_summary or {}),
+        "vulnerability_summary": json.dumps(vulnerability_summary or {}),
+        "semantics": json.dumps(semantics or {}),
         "package_total": package_total,
-        "unmatched": json.dumps(_document(source[4]) or []),
+        "unmatched": json.dumps(unmatched or []),
     })
 
     actual = {}
@@ -244,9 +257,6 @@ def main():
     if not 1 <= args.batch_size <= 2000:
         parser.error("--batch-size must be between 1 and 2000")
 
-    # Import the application runtime only when executing the CLI. Keeping this
-    # import out of module scope lets unit tests exercise mapping/stream logic
-    # without requiring production OIDC secrets merely to import this module.
     from dashboard.app import IS_POSTGRES, database
 
     if not IS_POSTGRES:
