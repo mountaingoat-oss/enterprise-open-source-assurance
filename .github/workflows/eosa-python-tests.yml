@@ -27,6 +27,8 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Install assessment test dependencies
+        run: python -m pip install -r requirements-dev.txt
       - name: Compile assessment modules
         run: |
           python -m py_compile scripts/osv_direct_query.py scripts/vulnerability_applicability.py scripts/direct_osv_assessment.py scripts/validate_assessment_payload.py
