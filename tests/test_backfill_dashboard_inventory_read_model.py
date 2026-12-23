@@ -1,51 +1,59 @@
-import io
 import unittest
 
-import ijson
-
 from scripts.backfill_dashboard_inventory_read_model import (
-    DatabaseTextReader, _mapped,
+    _mapped, _stream_array,
 )
 
 
-class ChunkedReaderTests(unittest.TestCase):
-    def test_reader_returns_bounded_chunks_and_stops_at_eof(self):
+class StreamArrayTests(unittest.TestCase):
+    def test_streams_jsonb_rows_in_bounded_batches_without_substring(self):
+        class FakeResult:
+            def __init__(self):
+                self.rows = [
+                    ({"package_id": "p1", "name": "one"},),
+                    ({"package_id": "p2", "name": "two"},),
+                    ({"package_id": "p3", "name": "three"},),
+                ]
+                self.closed = False
+
+            def fetchmany(self, size):
+                batch, self.rows = self.rows[:size], self.rows[size:]
+                return batch
+
+            def close(self):
+                self.closed = True
+
         class FakeConnection:
             def __init__(self):
-                self.source = '{"items":[1,2,3]}'
-                self.calls = []
+                self.result = FakeResult()
+                self.query = None
+                self.inserted = []
 
-            def execute(self, query, params):
-                self.calls.append(params)
-                start = params["position"] - 1
-                value = self.source[start:start + params["length"]]
-                return FakeResult(value)
+            def execution_options(self, **kwargs):
+                self.options = kwargs
+                return self
 
-        class FakeResult:
-            def __init__(self, value):
-                self.value = value
-
-            def scalar_one_or_none(self):
-                return self.value
+            def execute(self, statement, parameters=None):
+                if parameters is not None:
+                    self.inserted.extend(parameters)
+                    return None
+                self.query = str(statement)
+                return self.result
 
         conn = FakeConnection()
-        reader = DatabaseTextReader(conn, "assessment-1", "inventory_document", chunk_size=5)
-        parsed = list(ijson.items(reader, "items.item"))
-        self.assertEqual(parsed, [1, 2, 3])
-        self.assertTrue(all(call["length"] <= 5 for call in conn.calls))
-        self.assertGreater(len(conn.calls), 1)
+        report = _stream_array(conn, "assessment-1", "canonical_packages", 2)
 
-    def test_reader_rejects_unapproved_column(self):
+        self.assertIn("jsonb_array_elements", conn.query)
+        self.assertNotIn("substring(", conn.query.lower())
+        self.assertEqual(conn.options["stream_results"], True)
+        self.assertEqual(len(conn.inserted), 3)
+        self.assertEqual(report["source_records"], 3)
+        self.assertEqual(report["inserted_records"], 3)
+        self.assertTrue(conn.result.closed)
+
+    def test_stream_rejects_unknown_array(self):
         with self.assertRaises(ValueError):
-            DatabaseTextReader(None, "assessment-1", "other_column")
-
-    def test_reader_eof_is_sticky(self):
-        class EmptyConnection:
-            def execute(self, query, params):
-                return type("Result", (), {"scalar_one_or_none": lambda self: ""})()
-        reader = DatabaseTextReader(EmptyConnection(), "a", "inventory_document")
-        self.assertEqual(reader.read(10), "")
-        self.assertEqual(reader.read(10), "")
+            _stream_array(None, "assessment-1", "unknown", 10)
 
 
 class BackfillMappingTests(unittest.TestCase):

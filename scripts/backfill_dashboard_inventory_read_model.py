@@ -1,9 +1,7 @@
-"""Bounded PostgreSQL backfill using database-chunked TEXT JSON streaming."""
+"""Bounded PostgreSQL backfill using one JSONB parse and server-side cursors."""
 import argparse
 import json
 import sys
-
-import ijson
 from sqlalchemy import text
 
 ARRAY_SPECS = {
@@ -58,47 +56,50 @@ INSERT_SQL = {
 }
 
 
-class DatabaseTextReader:
-    """File-like reader fetching small TEXT slices; never holds the full document."""
-    def __init__(self, conn, assessment_id, column, chunk_size=32768):
-        if column not in {"inventory_document", "vulnerability_document"}:
-            raise ValueError("Unsupported source column")
-        self.conn = conn
-        self.assessment_id = assessment_id
-        self.column = column
-        self.chunk_size = chunk_size
-        self.position = 1
-        self.eof = False
+def _stream_array(conn, assessment_id, field, batch_size):
+    """Stream JSONB array elements from a transaction-local parsed source document.
 
-    def read(self, size=-1):
-        if self.eof:
-            return ""
-        length = self.chunk_size if size is None or size < 0 else min(size, self.chunk_size)
-        if length == 0:
-            return ""
-        query = text(
-            "SELECT substring(" + self.column +
-            " from :position for :length) FROM assessment_inventory "
-            "WHERE assessment_id=:id"
-        )
-        chunk = self.conn.execute(query, {
-            "position": self.position, "length": length, "id": self.assessment_id
-        }).scalar_one_or_none()
-        if not chunk:
-            self.eof = True
-            return ""
-        self.position += len(chunk)
-        return chunk
-
-
-def _items(conn, assessment_id, column, prefix):
-    reader = DatabaseTextReader(conn, assessment_id, column)
-    yield from ijson.items(reader, prefix)
-
-
-def _metadata(conn, assessment_id, column, key, default):
-    return next(_items(conn, assessment_id, column, key), default)
-
+    The source TEXT columns are cast to JSONB once per assessment. A server-side
+    cursor then streams array elements in bounded batches; no repeated substring()
+    calls or full Python-side document loads are performed.
+    """
+    if field not in ARRAY_SPECS:
+        raise ValueError("Unsupported inventory array: " + field)
+    document_column = "inventory_doc" if ARRAY_SPECS[field] == "inventory_document" else "vulnerability_doc"
+    query = text(
+        "SELECT element.value FROM eosa_backfill_source "
+        "CROSS JOIN LATERAL jsonb_array_elements("
+        "COALESCE(" + document_column + " -> '" + field + "', '[]'::jsonb)"
+        ") AS element(value)"
+    )
+    source_records = inserted_records = skipped = 0
+    pending = []
+    result = conn.execution_options(stream_results=True, max_row_buffer=batch_size).execute(query)
+    try:
+        while True:
+            records = result.fetchmany(batch_size)
+            if not records:
+                break
+            for record in records:
+                source_records += 1
+                row = _mapped(field, assessment_id, record[0])
+                if row is None:
+                    skipped += 1
+                    continue
+                pending.append(row)
+            if pending:
+                conn.execute(INSERT_SQL[field], pending)
+                inserted_records += len(pending)
+                pending.clear()
+    finally:
+        result.close()
+    if source_records != inserted_records + skipped:
+        raise RuntimeError(field + " stream reconciliation failed")
+    return {
+        "source_records": source_records,
+        "inserted_records": inserted_records,
+        "skipped_without_package_id": skipped,
+    }
 
 def _mapped(field, assessment_id, value):
     item = value
@@ -128,31 +129,6 @@ def _mapped(field, assessment_id, value):
     return common
 
 
-def _stream_array(conn, assessment_id, column, field, batch_size):
-    source_records = inserted_records = skipped = 0
-    pending = []
-    for item in _items(conn, assessment_id, column, field + ".item"):
-        source_records += 1
-        row = _mapped(field, assessment_id, item)
-        if row is None:
-            skipped += 1
-            continue
-        pending.append(row)
-        if len(pending) >= batch_size:
-            conn.execute(INSERT_SQL[field], pending)
-            inserted_records += len(pending)
-            pending.clear()
-    if pending:
-        conn.execute(INSERT_SQL[field], pending)
-        inserted_records += len(pending)
-    if source_records != inserted_records + skipped:
-        raise RuntimeError(field + " stream reconciliation failed")
-    return {
-        "source_records": source_records,
-        "inserted_records": inserted_records,
-        "skipped_without_package_id": skipped,
-    }
-
 
 def backfill_one(conn, assessment_id, batch_size):
     exists = conn.execute(text("""
@@ -161,21 +137,33 @@ def backfill_one(conn, assessment_id, batch_size):
     if exists is None:
         raise ValueError("Assessment " + assessment_id + " was not found")
 
-    # Extract only small metadata values through independent bounded readers.
-    generation = _metadata(conn, assessment_id, "inventory_document", "generation", {})
-    inventory_summary = _metadata(conn, assessment_id, "inventory_document", "summary", {})
-    vulnerability_summary = _metadata(conn, assessment_id, "vulnerability_document", "summary", {})
-    semantics = _metadata(conn, assessment_id, "vulnerability_document", "semantics", {})
-    unmatched = _metadata(
-        conn, assessment_id, "vulnerability_document", "unmatched_observations", []
-    )
+    # Parse each authoritative TEXT document once inside PostgreSQL. The
+    # transaction-local table is dropped automatically on commit/rollback.
+    conn.execute(text("""
+        CREATE TEMP TABLE eosa_backfill_source ON COMMIT DROP AS
+        SELECT inventory_document::jsonb AS inventory_doc,
+               vulnerability_document::jsonb AS vulnerability_doc
+        FROM assessment_inventory
+        WHERE assessment_id=:id
+    """), {"id": assessment_id})
+
+    metadata = conn.execute(text("""
+        SELECT inventory_doc->'generation',
+               inventory_doc->'summary',
+               vulnerability_doc->'summary',
+               vulnerability_doc->'semantics',
+               COALESCE(vulnerability_doc->'unmatched_observations','[]'::jsonb)
+        FROM eosa_backfill_source
+    """)).one()
+    generation, inventory_summary, vulnerability_summary, semantics, unmatched = metadata
 
     for table in DELETE_TABLES:
-        conn.execute(text("DELETE FROM " + table + " WHERE assessment_id=:id"), {"id": assessment_id})
+        conn.execute(text("DELETE FROM " + table + " WHERE assessment_id=:id"),
+                     {"id": assessment_id})
 
     report = {}
-    for field, column in ARRAY_SPECS.items():
-        report[field] = _stream_array(conn, assessment_id, column, field, batch_size)
+    for field in ARRAY_SPECS:
+        report[field] = _stream_array(conn, assessment_id, field, batch_size)
 
     package_total = report["canonical_packages"]["inserted_records"]
     conn.execute(text("""
@@ -210,19 +198,15 @@ def backfill_one(conn, assessment_id, batch_size):
         verified[field] = count
     return {"arrays": report, "verified_rows": verified, "package_total": package_total}
 
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--assessment-id", action="append", dest="assessment_ids")
     group.add_argument("--all", action="store_true")
     parser.add_argument("--batch-size", type=int, default=100)
-    parser.add_argument("--chunk-size", type=int, default=32768)
     args = parser.parse_args()
     if not 1 <= args.batch_size <= 500:
         parser.error("--batch-size must be between 1 and 500")
-    if not 4096 <= args.chunk_size <= 65536:
-        parser.error("--chunk-size must be between 4096 and 65536")
 
     from dashboard.app import IS_POSTGRES, database
     if not IS_POSTGRES:
