@@ -79,7 +79,7 @@ class VersionIntelligenceTests(unittest.TestCase):
                 {"v": "1.6.0", "timestamp": 1769904000000},
             ]}}
 
-        result = analyze_version_candidates(package, [advisory], fetch_json=fetch)
+        result = analyze_version_candidates(package, [advisory], fetch_json=fetch, fetch_text=lambda _: "<metadata><versioning><versions><version>1.5.0</version><version>1.6.0</version></versions></versioning></metadata>")
         self.assertEqual(result["status"], "completed")
         self.assertEqual(result["candidates"][0]["version"], "1.5.0")
         self.assertTrue(result["candidates"][0]["published"])
@@ -123,13 +123,13 @@ class VersionIntelligenceTests(unittest.TestCase):
                     {"v": f"5.{n}.0", "timestamp": 1767225600000} for n in range(1, 201)
                 ]}}
             return {"response": {"numFound": 201, "docs": [{"v": "5.201.0", "timestamp": 1767225600000}]}}
-        releases = _maven_versions(package, fetch)
+        xml = "<metadata><versioning><versions><version>5.35.0</version><version>5.36.0</version><version>5.36.1</version><version>5.37.0</version></versions></versioning></metadata>"
+        releases = _maven_versions(package, fetch, lambda _: xml)
         by_version = {item["version"]: item for item in releases}
-        self.assertGreaterEqual(len(calls), 2)
-        self.assertIn("5.201.0", by_version)
-        self.assertEqual(by_version["5.201.0"]["source"], "maven_central")
-        self.assertIsNotNone(by_version["5.201.0"]["published_at"])
-        self.assertEqual(len(by_version), 201)
+        self.assertIn("5.36.0", by_version)
+        self.assertIn("5.36.1", by_version)
+        self.assertEqual(by_version["5.36.0"]["source"], "maven_central")
+        self.assertEqual(len(by_version), 4)
 
 
 if __name__ == "__main__":
