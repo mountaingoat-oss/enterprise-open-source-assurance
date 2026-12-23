@@ -226,6 +226,14 @@ with database() as conn:
             query_status TEXT NOT NULL DEFAULT '', record_document JSONB NOT NULL,
             PRIMARY KEY (assessment_id,package_id))"""))
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_dashboard_inventory_outcomes_status ON dashboard_inventory_outcomes (assessment_id,query_status)"))
+        conn.execute(text("""CREATE TABLE IF NOT EXISTS dashboard_inventory_meta (
+            assessment_id VARCHAR(120) PRIMARY KEY, generation JSONB NOT NULL DEFAULT '{}'::jsonb,
+            inventory_summary JSONB NOT NULL DEFAULT '{}'::jsonb,
+            vulnerability_summary JSONB NOT NULL DEFAULT '{}'::jsonb,
+            semantics JSONB NOT NULL DEFAULT '{}'::jsonb,
+            package_total INTEGER NOT NULL DEFAULT 0,
+            unmatched_observations JSONB NOT NULL DEFAULT '[]'::jsonb
+        )"""))
     
     conn.execute(text("CREATE INDEX IF NOT EXISTS ix_finding_records_severity ON finding_records(severity)"))
     conn.execute(text("CREATE INDEX IF NOT EXISTS ix_finding_records_disposition ON finding_records(disposition)"))
@@ -260,42 +268,90 @@ with database() as conn:
                 ON CONFLICT (finding_id) DO NOTHING
             """))
 
-def refresh_dashboard_inventory_read_model(conn, assessment_id: str):
-    """Refresh indexed package rows from stored canonical documents in one transaction."""
+def refresh_dashboard_inventory_read_model(conn, assessment_id: str, array_fields: dict, inv_meta: dict, assess_meta: dict):
+    """Populate indexed rows from staged JSON fragments without casting whole TEXT documents to JSONB."""
     if not IS_POSTGRES:
         return
-    conn.execute(text("""
-        INSERT INTO dashboard_inventory_packages
-          (assessment_id,package_id,package_name,package_namespace,package_version,package_purl,package_ecosystem,package_document)
-        SELECT a.assessment_id,x->>'package_id',COALESCE(x->>'name',''),COALESCE(x->>'namespace',''),
-               COALESCE(x->>'version',''),COALESCE(x->>'purl',''),COALESCE(x->>'ecosystem',''),x
-        FROM assessment_inventory a CROSS JOIN LATERAL
-             jsonb_array_elements(a.inventory_document::jsonb->'canonical_packages') x
-        WHERE a.assessment_id=:id AND NULLIF(x->>'package_id','') IS NOT NULL
+    tables = ("dashboard_inventory_packages", "dashboard_inventory_associations",
+              "dashboard_inventory_observations", "dashboard_inventory_findings",
+              "dashboard_inventory_outcomes")
+    for table in tables:
+        conn.execute(text("DELETE FROM " + table + " WHERE assessment_id=:id"), {"id": assessment_id})
+
+    package_sql = text("""INSERT INTO dashboard_inventory_packages
+        (assessment_id,package_id,package_name,package_namespace,package_version,package_purl,package_ecosystem,package_document)
+        VALUES (:assessment_id,:package_id,:name,:namespace,:version,:purl,:ecosystem,CAST(:document AS jsonb))
         ON CONFLICT (assessment_id,package_id) DO UPDATE SET
           package_name=EXCLUDED.package_name,package_namespace=EXCLUDED.package_namespace,
           package_version=EXCLUDED.package_version,package_purl=EXCLUDED.package_purl,
-          package_ecosystem=EXCLUDED.package_ecosystem,package_document=EXCLUDED.package_document
-    """), {"id": assessment_id})
-    for table in ("dashboard_inventory_associations","dashboard_inventory_observations","dashboard_inventory_findings","dashboard_inventory_outcomes"):
-        conn.execute(text("DELETE FROM "+table+" WHERE assessment_id=:id"), {"id": assessment_id})
-    conn.execute(text("""INSERT INTO dashboard_inventory_associations(assessment_id,package_id,module_selector,record_document)
-        SELECT a.assessment_id,x->>'package_id',COALESCE(x->>'module_selector',''),x
-        FROM assessment_inventory a CROSS JOIN LATERAL jsonb_array_elements(a.inventory_document::jsonb->'package_module_associations') x
-        WHERE a.assessment_id=:id AND NULLIF(x->>'package_id','') IS NOT NULL"""), {"id": assessment_id})
-    conn.execute(text("""INSERT INTO dashboard_inventory_observations(assessment_id,package_id,record_document)
-        SELECT a.assessment_id,x->>'package_id',x FROM assessment_inventory a
-        CROSS JOIN LATERAL jsonb_array_elements(a.inventory_document::jsonb->'package_observations') x
-        WHERE a.assessment_id=:id AND NULLIF(x->>'package_id','') IS NOT NULL"""), {"id": assessment_id})
-    conn.execute(text("""INSERT INTO dashboard_inventory_findings(assessment_id,package_id,advisory_id,record_document)
-        SELECT a.assessment_id,x->>'package_id',COALESCE(x->>'advisory_id',''),x FROM assessment_inventory a
-        CROSS JOIN LATERAL jsonb_array_elements(a.vulnerability_document::jsonb->'findings') x
-        WHERE a.assessment_id=:id AND NULLIF(x->>'package_id','') IS NOT NULL"""), {"id": assessment_id})
-    conn.execute(text("""INSERT INTO dashboard_inventory_outcomes(assessment_id,package_id,query_status,record_document)
-        SELECT a.assessment_id,x->>'package_id',COALESCE(x->>'query_status',''),x FROM assessment_inventory a
-        CROSS JOIN LATERAL jsonb_array_elements(a.vulnerability_document::jsonb->'package_query_outcomes') x
-        WHERE a.assessment_id=:id AND NULLIF(x->>'package_id','') IS NOT NULL
-        ON CONFLICT (assessment_id,package_id) DO UPDATE SET query_status=EXCLUDED.query_status,record_document=EXCLUDED.record_document"""), {"id": assessment_id})
+          package_ecosystem=EXCLUDED.package_ecosystem,package_document=EXCLUDED.package_document""")
+    association_sql = text("""INSERT INTO dashboard_inventory_associations
+        (assessment_id,package_id,module_selector,record_document)
+        VALUES (:assessment_id,:package_id,:module_selector,CAST(:document AS jsonb))""")
+    observation_sql = text("""INSERT INTO dashboard_inventory_observations
+        (assessment_id,package_id,record_document)
+        VALUES (:assessment_id,:package_id,CAST(:document AS jsonb))""")
+    finding_sql = text("""INSERT INTO dashboard_inventory_findings
+        (assessment_id,package_id,advisory_id,record_document)
+        VALUES (:assessment_id,:package_id,:advisory_id,CAST(:document AS jsonb))""")
+    outcome_sql = text("""INSERT INTO dashboard_inventory_outcomes
+        (assessment_id,package_id,query_status,record_document)
+        VALUES (:assessment_id,:package_id,:query_status,CAST(:document AS jsonb))
+        ON CONFLICT (assessment_id,package_id) DO UPDATE SET
+          query_status=EXCLUDED.query_status,record_document=EXCLUDED.record_document""")
+
+    def batches(field, mapper, statement):
+        pending = []
+        for raw in array_fields.get(field, []):
+            item = json.loads(raw)
+            pending.append(mapper(item))
+            if len(pending) >= 500:
+                conn.execute(statement, pending)
+                pending.clear()
+        if pending:
+            conn.execute(statement, pending)
+
+    batches("canonical_packages", lambda x: {
+        "assessment_id": assessment_id, "package_id": x["package_id"],
+        "name": str(x.get("name") or ""), "namespace": str(x.get("namespace") or ""),
+        "version": str(x.get("version") or ""), "purl": str(x.get("purl") or ""),
+        "ecosystem": str(x.get("ecosystem") or ""),
+        "document": json.dumps(x, separators=(",", ":"), ensure_ascii=False)}, package_sql)
+    batches("package_module_associations", lambda x: {
+        "assessment_id": assessment_id, "package_id": x["package_id"],
+        "module_selector": str(x.get("module_selector") or x.get("module_path") or ""),
+        "document": json.dumps(x, separators=(",", ":"), ensure_ascii=False)}, association_sql)
+    batches("package_observations", lambda x: {
+        "assessment_id": assessment_id, "package_id": x["package_id"],
+        "document": json.dumps(x, separators=(",", ":"), ensure_ascii=False)}, observation_sql)
+    batches("findings", lambda x: {
+        "assessment_id": assessment_id, "package_id": x["package_id"],
+        "advisory_id": str(x.get("advisory_id") or ""),
+        "document": json.dumps(x, separators=(",", ":"), ensure_ascii=False)}, finding_sql)
+    batches("package_query_outcomes", lambda x: {
+        "assessment_id": assessment_id, "package_id": x["package_id"],
+        "query_status": str(x.get("query_status") or ""),
+        "document": json.dumps(x, separators=(",", ":"), ensure_ascii=False)}, outcome_sql)
+
+    conn.execute(text("""INSERT INTO dashboard_inventory_meta
+        (assessment_id,generation,inventory_summary,vulnerability_summary,semantics,package_total,unmatched_observations)
+        VALUES (:id,CAST(:generation AS jsonb),CAST(:inventory_summary AS jsonb),
+                CAST(:vulnerability_summary AS jsonb),CAST(:semantics AS jsonb),:package_total,
+                CAST(:unmatched AS jsonb))
+        ON CONFLICT (assessment_id) DO UPDATE SET generation=EXCLUDED.generation,
+          inventory_summary=EXCLUDED.inventory_summary,vulnerability_summary=EXCLUDED.vulnerability_summary,
+          semantics=EXCLUDED.semantics,package_total=EXCLUDED.package_total,
+          unmatched_observations=EXCLUDED.unmatched_observations"""), {
+        "id": assessment_id,
+        "generation": json.dumps(inv_meta.get("generation") or {}),
+        "inventory_summary": json.dumps(inv_meta.get("summary") or {}),
+        "vulnerability_summary": json.dumps(assess_meta.get("summary") or {}),
+        "semantics": json.dumps(assess_meta.get("semantics") or {}),
+        "package_total": len(array_fields.get("canonical_packages", [])),
+        "unmatched": "[" + ",".join(array_fields.get("unmatched_observations", [])) + "]",
+    })
+
+
 
 
 def current_user(request:Request):
@@ -698,7 +754,7 @@ async def ingest_from_github(request:Request):
                 "inventory": json.dumps(inventory_document, separators=(",", ":"), ensure_ascii=False),
                 "vulnerabilities": json.dumps(vulnerability_document, separators=(",", ":"), ensure_ascii=False),
             })
-            refresh_dashboard_inventory_read_model(conn, assessment_id)
+            refresh_dashboard_inventory_read_model(conn, assessment_id, array_fields, inv_meta, assess_meta)
     return {"assessment_id":assessment_id,"findings_ingested":len(findings),
             "canonical_packages": len(inventory_document["canonical_packages"]) if inventory_document else 0,
             "vulnerability_matches": len(vulnerability_document["findings"]) if vulnerability_document else 0,
