@@ -106,16 +106,15 @@ function showDetail(packageId){
  '<div class="ri-detail-item wide"><label title="Modules associated with this package in the assessment evidence.">Application modules<span class="ri-help" tabindex="0" role="img" aria-label="Modules associated with this package in the assessment evidence." title="Modules associated with this package in the assessment evidence.">?</span></label><span>'+esc(r.modules.join(", ")||"No module associations recorded")+'</span></div>'+
  '<div class="ri-detail-item wide"><label title="Resolved dependency routes from module roots to this package. Missing paths indicate incomplete graph evidence.">Dependency paths<span class="ri-help" tabindex="0" role="img" aria-label="Resolved dependency routes from module roots to this package. Missing paths indicate incomplete graph evidence." title="Resolved dependency routes from module roots to this package. Missing paths indicate incomplete graph evidence.">?</span></label><span>'+pathText+'</span></div>'+
  '<div class="ri-detail-item wide"><label title="Matched OSV advisory summaries and their installed-version assessments.">Advisory evidence<span class="ri-help" tabindex="0" role="img" aria-label="Matched OSV advisory summaries and their installed-version assessments." title="Matched OSV advisory summaries and their installed-version assessments.">?</span></label><div class="ri-detail-grid">'+(advisoryHtml||'<span>No original advisory documents retrieved.</span>')+'</div></div>'+
- '<div class="ri-detail-item wide"><label title="Registry-backed releases evaluated against all supplied advisory ranges. Candidates still require engineering compatibility validation.">Version intelligence<span class="ri-help" tabindex="0" role="img" aria-label="Registry-backed releases evaluated against all supplied advisory ranges. Candidates still require engineering compatibility validation." title="Registry-backed releases evaluated against all supplied advisory ranges. Candidates still require engineering compatibility validation.">?</span></label><b>Registry-backed candidate discovery</b><span>Find published Maven Central or npm releases and compare each candidate against affected OSV advisory ranges. Compatibility is assessed separately.</span><p><button class="ri-action" id="discoverVersions">Discover upgrade candidates</button></p><div id="candidateResults"></div></div></div>';
+ '<div class="ri-detail-item wide"><label title="Registry-backed releases evaluated against all supplied advisory ranges. Candidates still require engineering compatibility validation.">Version intelligence<span class="ri-help" tabindex="0" role="img" aria-label="Registry-backed releases evaluated against all supplied advisory ranges. Candidates still require engineering compatibility validation." title="Registry-backed releases evaluated against all supplied advisory ranges. Candidates still require engineering compatibility validation.">?</span></label><b>Registry-backed candidate discovery</b><span>Find published Maven Central or npm releases and compare each candidate against affected OSV advisory ranges. Compatibility is assessed separately.</span><p><button class="ri-action" id="discoverVersions" data-package-id="'+esc(packageId)+'">Discover upgrade candidates</button></p><div id="candidateResults"></div></div></div>';
 }
 
-async function discoverVersions(){
- const target=$("candidateResults"),button=$("discoverVersions");
- if(!target||!button||!selected)return;
+async function discoverVersions(packageId,button,target){
+ if(!target||!button||!packageId)return;
  button.disabled=true;button.textContent="Checking registry…";
  target.innerHTML='<div class="ri-empty">Retrieving published versions and checking advisory ranges…</div>';
  try{
-  const result=await api("/api/assessments/"+encodeURIComponent(assessmentId)+"/packages/"+encodeURIComponent(selected)+"/version-intelligence");
+  const result=await api("/api/assessments/"+encodeURIComponent(assessmentId)+"/packages/"+encodeURIComponent(packageId)+"/version-intelligence");
   if(!result.candidates||!result.candidates.length){
    target.innerHTML='<div class="ri-note">'+esc(result.reason||"No candidates returned.")+'</div>';
   }else{
@@ -126,7 +125,7 @@ async function discoverVersions(){
     '</tbody></table></div><div class="ri-note">EOSA has selected a provisional preferred candidate using the displayed evidence. Dependency constraints, release compatibility, application build and tests are still required before it can become a recommendation.</div>';
   }
  }catch(e){target.innerHTML='<div class="ri-note">Version discovery failed: '+esc(e.message)+'</div>'}
- finally{button.disabled=false;button.textContent="Refresh candidate discovery"}
+ finally{if(button.isConnected){button.disabled=false;button.textContent="Refresh candidate discovery"}}
 }
 
 async function loadAssessment(){
@@ -166,7 +165,7 @@ async function load(){
  try{const d=await api("/api/dashboard"),sel=$("assessment");sel.innerHTML=(d.assessment_history||[]).slice().reverse().map(a=>'<option value="'+esc(a.assessment_id)+'">'+esc(a.assessment_id)+' · '+esc((a.source_commit||"").slice(0,10))+'</option>').join("");$("userLabel").textContent=d.user||"Signed in";if(sel.value)await loadAssessment();else $("queue").innerHTML='<div class="ri-empty">No assessment history is available.</div>'}
  catch(e){$("queue").innerHTML='<div class="ri-empty">'+esc(e.message)+'</div>';$("health").textContent="Connection failed"}
 }
-$("queue").addEventListener("click",e=>{if(e.target&&e.target.id==="discoverVersions")discoverVersions()});
+$("queue").addEventListener("click",e=>{const button=e.target.closest("#discoverVersions");if(!button)return;const container=button.parentElement.querySelector("#candidateResults");discoverVersions(button.dataset.packageId,button,container)});
 $("assessment").onchange=loadAssessment;$("search").oninput=renderQueue;$("status").onchange=renderQueue;$("ecosystem").onchange=renderQueue;$("refresh").onclick=load;load();
 </script>
 </body></html>
