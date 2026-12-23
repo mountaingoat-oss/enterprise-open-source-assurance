@@ -118,7 +118,7 @@ async function discoverVersions(packageId,button,target){
   if(!result.candidates||!result.candidates.length){
    const assessments=(result.version_assessments||[]).map(a=>'<li><b>'+esc(a.advisory_id)+'</b>: '+esc(a.version_status)+' — '+esc(a.assessment_reason||a.reason||"No assessment explanation supplied")+'</li>').join("");
    target.innerHTML='<div class="ri-note"><b>Discovery status: '+esc(result.status||"no_candidates")+'</b><br>'+esc(result.reason||"No upgrade candidates returned.")+'</div>'+
-    '<p class="muted">Package: '+esc(result.package?.purl||result.package_id||packageId)+' · Ecosystem: '+esc(result.ecosystem||r?.p?.ecosystem||"unknown")+' · Registry: '+esc(result.registry_status||"not queried")+'</p>'+
+    '<p class="muted">Package: '+esc(result.package?.purl||result.package_id||packageId)+' · Ecosystem: '+esc(result.ecosystem||"unknown")+' · Registry: '+esc(result.registry_status||"not queried")+'</p>'+
     (assessments?'<div class="ri-detail-item wide"><b>Advisory assessment details</b><ul>'+assessments+'</ul></div>':'')+
     (result.advisory_ids?.length?'<p class="muted">Affected advisories: '+esc(result.advisory_ids.join(", "))+'</p>':'');
   }else{
