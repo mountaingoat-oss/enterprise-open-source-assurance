@@ -1660,7 +1660,7 @@ def create_compatibility_job(assessment_id: str, package_id: str,
         if evidence is None or inventory is None:
             raise HTTPException(404, "Assessment inventory or source evidence is unavailable")
         inventory_doc = json.loads(inventory[0])
-        packages = inventory_doc.get("packages") or inventory_doc.get("components") or []
+        packages = inventory_doc.get("canonical_packages") or []
         known_ids = {str(item.get("package_id") or item.get("id") or "") for item in packages if isinstance(item, dict)}
         if package_id not in known_ids:
             raise HTTPException(404, "Package identity was not found in this assessment inventory")
