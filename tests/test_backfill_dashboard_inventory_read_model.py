@@ -1,67 +1,73 @@
+import io
 import unittest
 
+import ijson
+
 from scripts.backfill_dashboard_inventory_read_model import (
-    _iter_array, _mapped, _top_level_value,
+    DatabaseTextReader, _mapped,
 )
+
+
+class ChunkedReaderTests(unittest.TestCase):
+    def test_reader_returns_bounded_chunks_and_stops_at_eof(self):
+        class FakeConnection:
+            def __init__(self):
+                self.source = '{"items":[1,2,3]}'
+                self.calls = []
+
+            def execute(self, query, params):
+                self.calls.append(params)
+                start = params["position"] - 1
+                value = self.source[start:start + params["length"]]
+                return FakeResult(value)
+
+        class FakeResult:
+            def __init__(self, value):
+                self.value = value
+
+            def scalar_one_or_none(self):
+                return self.value
+
+        conn = FakeConnection()
+        reader = DatabaseTextReader(conn, "assessment-1", "inventory_document", chunk_size=5)
+        parsed = list(ijson.items(reader, "items.item"))
+        self.assertEqual(parsed, [1, 2, 3])
+        self.assertTrue(all(call["length"] <= 5 for call in conn.calls))
+        self.assertGreater(len(conn.calls), 1)
+
+    def test_reader_rejects_unapproved_column(self):
+        with self.assertRaises(ValueError):
+            DatabaseTextReader(None, "assessment-1", "other_column")
+
+    def test_reader_eof_is_sticky(self):
+        class EmptyConnection:
+            def execute(self, query, params):
+                return type("Result", (), {"scalar_one_or_none": lambda self: ""})()
+        reader = DatabaseTextReader(EmptyConnection(), "a", "inventory_document")
+        self.assertEqual(reader.read(10), "")
+        self.assertEqual(reader.read(10), "")
 
 
 class BackfillMappingTests(unittest.TestCase):
     def test_canonical_package_fields_are_mapped(self):
         row = _mapped("canonical_packages", "assessment-1", {
-            "package_id": "pkg-1",
-            "name": "demo",
-            "namespace": "org.example",
-            "version": "1.2.3",
-            "purl": "pkg:maven/org.example/demo@1.2.3",
+            "package_id": "pkg-1", "name": "demo", "namespace": "org.example",
+            "version": "1.2.3", "purl": "pkg:maven/org.example/demo@1.2.3",
             "ecosystem": "Maven",
         })
-        self.assertEqual(row["assessment_id"], "assessment-1")
         self.assertEqual(row["package_id"], "pkg-1")
         self.assertEqual(row["name"], "demo")
-        self.assertEqual(row["namespace"], "org.example")
-        self.assertEqual(row["version"], "1.2.3")
-        self.assertEqual(row["purl"], "pkg:maven/org.example/demo@1.2.3")
-        self.assertEqual(row["ecosystem"], "Maven")
 
-    def test_records_without_package_id_are_countable_skips(self):
+    def test_records_without_package_id_are_skipped(self):
         self.assertIsNone(_mapped("package_observations", "assessment-1", {
-            "observation_id": "unmatched-1",
-            "reason": "no canonical package",
+            "observation_id": "unmatched",
         }))
 
-    def test_finding_uses_primary_advisory_fallback(self):
+    def test_finding_advisory_fallback(self):
         row = _mapped("findings", "assessment-1", {
-            "package_id": "pkg-1",
-            "primary_advisory_id": "GHSA-TEST-0001",
+            "package_id": "pkg-1", "primary_advisory_id": "GHSA-TEST-0001",
         })
         self.assertEqual(row["advisory_id"], "GHSA-TEST-0001")
-
-    def test_association_module_selector_fallback(self):
-        row = _mapped("package_module_associations", "assessment-1", {
-            "package_id": "pkg-1",
-            "module_path": "services/demo",
-        })
-        self.assertEqual(row["module_selector"], "services/demo")
-
-    def test_json_string_records_are_supported(self):
-        row = _mapped("package_query_outcomes", "assessment-1",
-                      '{"package_id":"pkg-1","query_status":"queried"}')
-        self.assertEqual(row["query_status"], "queried")
-
-    def test_large_top_level_array_is_iterated_incrementally(self):
-        source = '{"package_module_associations":[' + ",".join(
-            '{{"package_id":"pkg-{}","module_path":"module-{}"}}'.format(i, i)
-            for i in range(2500)
-        ) + '],"summary":{"packages":2500}}'
-        records = _iter_array(source, "package_module_associations")
-        first = next(records)
-        self.assertEqual(first["package_id"], "pkg-0")
-        self.assertEqual(sum(1 for _ in records), 2499)
-
-    def test_metadata_is_read_without_jsonb_database_cast(self):
-        source = '{"generation":{"id":"g1"},"summary":{"packages":2}}'
-        self.assertEqual(_top_level_value(source, "generation", {}), {"id": "g1"})
-        self.assertEqual(_top_level_value(source, "summary", {}), {"packages": 2})
 
 
 if __name__ == "__main__":

@@ -1,39 +1,26 @@
-"""Bounded PostgreSQL backfill for the dashboard inventory read model.
-
-The source columns are TEXT containing JSON. Do not cast these multi-megabyte
-documents to JSONB inside PostgreSQL: that forces PostgreSQL to parse and
-materialize the full document and can exhaust the database container.
-
-Instead, fetch the TEXT documents once and parse top-level arrays incrementally
-in the backfill process with ijson. Only a bounded batch of mapped records is
-held before insertion. The source documents remain authoritative.
-"""
+"""Bounded PostgreSQL backfill using database-chunked TEXT JSON streaming."""
 import argparse
-import io
 import json
 import sys
 
 import ijson
 from sqlalchemy import text
 
-
 ARRAY_SPECS = {
-    "canonical_packages": "inventory",
-    "package_module_associations": "inventory",
-    "package_observations": "inventory",
-    "findings": "vulnerability",
-    "package_query_outcomes": "vulnerability",
+    "canonical_packages": "inventory_document",
+    "package_module_associations": "inventory_document",
+    "package_observations": "inventory_document",
+    "findings": "vulnerability_document",
+    "package_query_outcomes": "vulnerability_document",
 }
-
-DELETE_TABLES = (
-    "dashboard_inventory_packages",
-    "dashboard_inventory_associations",
-    "dashboard_inventory_observations",
-    "dashboard_inventory_findings",
-    "dashboard_inventory_outcomes",
-    "dashboard_inventory_meta",
-)
-
+TABLE_FOR = {
+    "canonical_packages": "dashboard_inventory_packages",
+    "package_module_associations": "dashboard_inventory_associations",
+    "package_observations": "dashboard_inventory_observations",
+    "findings": "dashboard_inventory_findings",
+    "package_query_outcomes": "dashboard_inventory_outcomes",
+}
+DELETE_TABLES = tuple(TABLE_FOR.values()) + ("dashboard_inventory_meta",)
 INSERT_SQL = {
     "canonical_packages": text("""
         INSERT INTO dashboard_inventory_packages
@@ -70,40 +57,59 @@ INSERT_SQL = {
     """),
 }
 
-TABLE_FOR = {
-    "canonical_packages": "dashboard_inventory_packages",
-    "package_module_associations": "dashboard_inventory_associations",
-    "package_observations": "dashboard_inventory_observations",
-    "findings": "dashboard_inventory_findings",
-    "package_query_outcomes": "dashboard_inventory_outcomes",
-}
+
+class DatabaseTextReader:
+    """File-like reader fetching small TEXT slices; never holds the full document."""
+    def __init__(self, conn, assessment_id, column, chunk_size=32768):
+        if column not in {"inventory_document", "vulnerability_document"}:
+            raise ValueError("Unsupported source column")
+        self.conn = conn
+        self.assessment_id = assessment_id
+        self.column = column
+        self.chunk_size = chunk_size
+        self.position = 1
+        self.eof = False
+
+    def read(self, size=-1):
+        if self.eof:
+            return ""
+        length = self.chunk_size if size is None or size < 0 else min(size, self.chunk_size)
+        if length == 0:
+            return ""
+        query = text(
+            "SELECT substring(" + self.column +
+            " from :position for :length) FROM assessment_inventory "
+            "WHERE assessment_id=:id"
+        )
+        chunk = self.conn.execute(query, {
+            "position": self.position, "length": length, "id": self.assessment_id
+        }).scalar_one_or_none()
+        if not chunk:
+            self.eof = True
+            return ""
+        self.position += len(chunk)
+        return chunk
 
 
-def _document(value):
-    if isinstance(value, str):
-        return json.loads(value)
-    return value
+def _items(conn, assessment_id, column, prefix):
+    reader = DatabaseTextReader(conn, assessment_id, column)
+    yield from ijson.items(reader, prefix)
 
 
-def _top_level_value(document, key, default):
-    values = ijson.items(io.StringIO(document), key)
-    return next(values, default)
-
-
-def _iter_array(document, field):
-    """Yield one top-level array item at a time; never build the array in memory."""
-    yield from ijson.items(io.StringIO(document), field + ".item")
+def _metadata(conn, assessment_id, column, key, default):
+    return next(_items(conn, assessment_id, column, key), default)
 
 
 def _mapped(field, assessment_id, value):
-    item = _document(value)
+    item = value
+    if isinstance(item, str):
+        item = json.loads(item)
     if not isinstance(item, dict) or not item.get("package_id"):
         return None
-    encoded = json.dumps(item, separators=(",", ":"), ensure_ascii=False)
     common = {
         "assessment_id": assessment_id,
         "package_id": str(item["package_id"]),
-        "document": encoded,
+        "document": json.dumps(item, separators=(",", ":"), ensure_ascii=False),
     }
     if field == "canonical_packages":
         common.update({
@@ -114,93 +120,62 @@ def _mapped(field, assessment_id, value):
             "ecosystem": str(item.get("ecosystem") or ""),
         })
     elif field == "package_module_associations":
-        common["module_selector"] = str(
-            item.get("module_selector") or item.get("module_path") or ""
-        )
+        common["module_selector"] = str(item.get("module_selector") or item.get("module_path") or "")
     elif field == "findings":
-        common["advisory_id"] = str(
-            item.get("advisory_id") or item.get("primary_advisory_id") or ""
-        )
+        common["advisory_id"] = str(item.get("advisory_id") or item.get("primary_advisory_id") or "")
     elif field == "package_query_outcomes":
         common["query_status"] = str(item.get("query_status") or "")
     return common
 
 
-def _stream_array(conn, assessment_id, document, field, batch_size):
-    source_records = 0
-    inserted_records = 0
-    skipped_without_package_id = 0
+def _stream_array(conn, assessment_id, column, field, batch_size):
+    source_records = inserted_records = skipped = 0
     pending = []
-
-    for item in _iter_array(document, field):
+    for item in _items(conn, assessment_id, column, field + ".item"):
         source_records += 1
-        mapped = _mapped(field, assessment_id, item)
-        if mapped is None:
-            skipped_without_package_id += 1
+        row = _mapped(field, assessment_id, item)
+        if row is None:
+            skipped += 1
             continue
-        pending.append(mapped)
+        pending.append(row)
         if len(pending) >= batch_size:
             conn.execute(INSERT_SQL[field], pending)
             inserted_records += len(pending)
             pending.clear()
-
     if pending:
         conn.execute(INSERT_SQL[field], pending)
         inserted_records += len(pending)
-
-    if source_records != inserted_records + skipped_without_package_id:
-        raise RuntimeError(
-            f"{field}: streamed={source_records}, inserted={inserted_records}, "
-            f"skipped={skipped_without_package_id}"
-        )
+    if source_records != inserted_records + skipped:
+        raise RuntimeError(field + " stream reconciliation failed")
     return {
         "source_records": source_records,
         "inserted_records": inserted_records,
-        "skipped_without_package_id": skipped_without_package_id,
+        "skipped_without_package_id": skipped,
     }
 
 
 def backfill_one(conn, assessment_id, batch_size):
-    # The source columns are TEXT, not JSONB. Fetch their bytes once and parse
-    # incrementally in this bounded Job rather than invoking PostgreSQL JSONB
-    # conversion or jsonb_array_elements on the large source documents.
-    source = conn.execute(text("""
-        SELECT inventory_document, vulnerability_document
-        FROM assessment_inventory
-        WHERE assessment_id=:id
+    exists = conn.execute(text("""
+        SELECT 1 FROM assessment_inventory WHERE assessment_id=:id
     """), {"id": assessment_id}).first()
-    if source is None:
+    if exists is None:
         raise ValueError("Assessment " + assessment_id + " was not found")
 
-    inventory_document, vulnerability_document = source
-    if not isinstance(inventory_document, str) or not isinstance(vulnerability_document, str):
-        raise TypeError("Assessment source documents must be TEXT JSON")
-
-    inventory_summary = _top_level_value(inventory_document, "summary", {})
-    generation = _top_level_value(inventory_document, "generation", {})
-    vulnerability_summary = _top_level_value(vulnerability_document, "summary", {})
-    semantics = _top_level_value(vulnerability_document, "semantics", {})
-    unmatched = _top_level_value(
-        vulnerability_document, "unmatched_observations", []
+    # Extract only small metadata values through independent bounded readers.
+    generation = _metadata(conn, assessment_id, "inventory_document", "generation", {})
+    inventory_summary = _metadata(conn, assessment_id, "inventory_document", "summary", {})
+    vulnerability_summary = _metadata(conn, assessment_id, "vulnerability_document", "summary", {})
+    semantics = _metadata(conn, assessment_id, "vulnerability_document", "semantics", {})
+    unmatched = _metadata(
+        conn, assessment_id, "vulnerability_document", "unmatched_observations", []
     )
 
-    # Rebuild only this assessment. The caller commits only after every stream
-    # and reconciliation check succeeds.
     for table in DELETE_TABLES:
-        conn.execute(
-            text("DELETE FROM " + table + " WHERE assessment_id=:id"),
-            {"id": assessment_id},
-        )
+        conn.execute(text("DELETE FROM " + table + " WHERE assessment_id=:id"), {"id": assessment_id})
 
-    documents = {
-        "inventory": inventory_document,
-        "vulnerability": vulnerability_document,
-    }
     report = {}
-    for field, source_name in ARRAY_SPECS.items():
-        report[field] = _stream_array(
-            conn, assessment_id, documents[source_name], field, batch_size
-        )
+    for field, column in ARRAY_SPECS.items():
+        report[field] = _stream_array(conn, assessment_id, column, field, batch_size)
 
     package_total = report["canonical_packages"]["inserted_records"]
     conn.execute(text("""
@@ -211,12 +186,9 @@ def backfill_one(conn, assessment_id, batch_size):
                 CAST(:vulnerability_summary AS jsonb),CAST(:semantics AS jsonb),
                 :package_total,CAST(:unmatched AS jsonb))
         ON CONFLICT (assessment_id) DO UPDATE SET
-          generation=EXCLUDED.generation,
-          inventory_summary=EXCLUDED.inventory_summary,
-          vulnerability_summary=EXCLUDED.vulnerability_summary,
-          semantics=EXCLUDED.semantics,
-          package_total=EXCLUDED.package_total,
-          unmatched_observations=EXCLUDED.unmatched_observations
+          generation=EXCLUDED.generation,inventory_summary=EXCLUDED.inventory_summary,
+          vulnerability_summary=EXCLUDED.vulnerability_summary,semantics=EXCLUDED.semantics,
+          package_total=EXCLUDED.package_total,unmatched_observations=EXCLUDED.unmatched_observations
     """), {
         "id": assessment_id,
         "generation": json.dumps(generation or {}),
@@ -227,24 +199,16 @@ def backfill_one(conn, assessment_id, batch_size):
         "unmatched": json.dumps(unmatched or []),
     })
 
-    actual = {}
+    verified = {}
     for field, table in TABLE_FOR.items():
-        actual[field] = conn.execute(text(
+        count = conn.execute(text(
             "SELECT count(*) FROM " + table + " WHERE assessment_id=:id"
         ), {"id": assessment_id}).scalar_one()
         expected = report[field]["inserted_records"]
-        if actual[field] != expected:
-            raise RuntimeError(
-                f"{field} row-count mismatch: streamed_inserted={expected}, "
-                f"read_model={actual[field]}"
-            )
-
-    if actual["canonical_packages"] != package_total:
-        raise RuntimeError(
-            f"package_total mismatch: metadata={package_total}, "
-            f"read_model={actual['canonical_packages']}"
-        )
-    return {"arrays": report, "verified_rows": actual, "package_total": package_total}
+        if count != expected:
+            raise RuntimeError(f"{field}: expected {expected} rows, found {count}")
+        verified[field] = count
+    return {"arrays": report, "verified_rows": verified, "package_total": package_total}
 
 
 def main():
@@ -252,41 +216,30 @@ def main():
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--assessment-id", action="append", dest="assessment_ids")
     group.add_argument("--all", action="store_true")
-    parser.add_argument("--batch-size", type=int, default=500)
+    parser.add_argument("--batch-size", type=int, default=100)
+    parser.add_argument("--chunk-size", type=int, default=32768)
     args = parser.parse_args()
-    if not 1 <= args.batch_size <= 2000:
-        parser.error("--batch-size must be between 1 and 2000")
+    if not 1 <= args.batch_size <= 500:
+        parser.error("--batch-size must be between 1 and 500")
+    if not 4096 <= args.chunk_size <= 65536:
+        parser.error("--chunk-size must be between 4096 and 65536")
 
     from dashboard.app import IS_POSTGRES, database
-
     if not IS_POSTGRES:
         raise SystemExit("This backfill requires PostgreSQL.")
 
     with database() as conn:
-        if args.all:
-            assessment_ids = [
-                row[0] for row in conn.execute(text(
-                    "SELECT assessment_id FROM assessment_inventory ORDER BY assessment_id"
-                )).all()
-            ]
-        else:
-            assessment_ids = args.assessment_ids
+        ids = ([row[0] for row in conn.execute(text(
+            "SELECT assessment_id FROM assessment_inventory ORDER BY assessment_id"
+        )).all()] if args.all else args.assessment_ids)
 
-    for assessment_id in assessment_ids:
+    for assessment_id in ids:
         try:
             with database() as conn:
                 report = backfill_one(conn, assessment_id, args.batch_size)
-            print(json.dumps({
-                "assessment_id": assessment_id,
-                "status": "verified",
-                **report,
-            }, sort_keys=True), flush=True)
+            print(json.dumps({"assessment_id": assessment_id, "status": "verified", **report}), flush=True)
         except Exception as exc:
-            print(
-                "Backfill failed for " + assessment_id + ": " + str(exc),
-                file=sys.stderr,
-                flush=True,
-            )
+            print("Backfill failed for " + assessment_id + ": " + str(exc), file=sys.stderr, flush=True)
             raise
 
 
