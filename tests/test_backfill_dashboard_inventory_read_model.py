@@ -50,7 +50,7 @@ class BackfillMappingTests(unittest.TestCase):
 
     def test_large_top_level_array_is_iterated_incrementally(self):
         source = '{"package_module_associations":[' + ",".join(
-            '{"package_id":"pkg-{}","module_path":"module-{}"}'.format(i, i)
+            '{{"package_id":"pkg-{}","module_path":"module-{}"}}'.format(i, i)
             for i in range(2500)
         ) + '],"summary":{"packages":2500}}'
         records = _iter_array(source, "package_module_associations")
