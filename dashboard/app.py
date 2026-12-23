@@ -233,6 +233,44 @@ with database() as conn:
                 ON CONFLICT (finding_id) DO NOTHING
             """))
 
+def refresh_dashboard_inventory_read_model(conn, assessment_id: str):
+    """Refresh indexed package rows from stored canonical documents in one transaction."""
+    if not IS_POSTGRES:
+        return
+    conn.execute(text("""
+        INSERT INTO dashboard_inventory_packages
+          (assessment_id,package_id,package_name,package_namespace,package_version,package_purl,package_ecosystem,package_document)
+        SELECT a.assessment_id,x->>'package_id',COALESCE(x->>'name',''),COALESCE(x->>'namespace',''),
+               COALESCE(x->>'version',''),COALESCE(x->>'purl',''),COALESCE(x->>'ecosystem',''),x
+        FROM assessment_inventory a CROSS JOIN LATERAL
+             jsonb_array_elements(a.inventory_document::jsonb->'canonical_packages') x
+        WHERE a.assessment_id=:id AND NULLIF(x->>'package_id','') IS NOT NULL
+        ON CONFLICT (assessment_id,package_id) DO UPDATE SET
+          package_name=EXCLUDED.package_name,package_namespace=EXCLUDED.package_namespace,
+          package_version=EXCLUDED.package_version,package_purl=EXCLUDED.package_purl,
+          package_ecosystem=EXCLUDED.package_ecosystem,package_document=EXCLUDED.package_document
+    """), {"id": assessment_id})
+    for table in ("dashboard_inventory_associations","dashboard_inventory_observations","dashboard_inventory_findings","dashboard_inventory_outcomes"):
+        conn.execute(text("DELETE FROM "+table+" WHERE assessment_id=:id"), {"id": assessment_id})
+    conn.execute(text("""INSERT INTO dashboard_inventory_associations(assessment_id,package_id,module_selector,record_document)
+        SELECT a.assessment_id,x->>'package_id',COALESCE(x->>'module_selector',''),x
+        FROM assessment_inventory a CROSS JOIN LATERAL jsonb_array_elements(a.inventory_document::jsonb->'package_module_associations') x
+        WHERE a.assessment_id=:id AND NULLIF(x->>'package_id','') IS NOT NULL"""), {"id": assessment_id})
+    conn.execute(text("""INSERT INTO dashboard_inventory_observations(assessment_id,package_id,record_document)
+        SELECT a.assessment_id,x->>'package_id',x FROM assessment_inventory a
+        CROSS JOIN LATERAL jsonb_array_elements(a.inventory_document::jsonb->'package_observations') x
+        WHERE a.assessment_id=:id AND NULLIF(x->>'package_id','') IS NOT NULL"""), {"id": assessment_id})
+    conn.execute(text("""INSERT INTO dashboard_inventory_findings(assessment_id,package_id,advisory_id,record_document)
+        SELECT a.assessment_id,x->>'package_id',COALESCE(x->>'advisory_id',''),x FROM assessment_inventory a
+        CROSS JOIN LATERAL jsonb_array_elements(a.vulnerability_document::jsonb->'findings') x
+        WHERE a.assessment_id=:id AND NULLIF(x->>'package_id','') IS NOT NULL"""), {"id": assessment_id})
+    conn.execute(text("""INSERT INTO dashboard_inventory_outcomes(assessment_id,package_id,query_status,record_document)
+        SELECT a.assessment_id,x->>'package_id',COALESCE(x->>'query_status',''),x FROM assessment_inventory a
+        CROSS JOIN LATERAL jsonb_array_elements(a.vulnerability_document::jsonb->'package_query_outcomes') x
+        WHERE a.assessment_id=:id AND NULLIF(x->>'package_id','') IS NOT NULL
+        ON CONFLICT (assessment_id,package_id) DO UPDATE SET query_status=EXCLUDED.query_status,record_document=EXCLUDED.record_document"""), {"id": assessment_id})
+
+
 def current_user(request:Request):
     if AUTH_DISABLED: return "local-development"
     email=request.session.get("user_email")
@@ -633,6 +671,7 @@ async def ingest_from_github(request:Request):
                 "inventory": json.dumps(inventory_document, separators=(",", ":"), ensure_ascii=False),
                 "vulnerabilities": json.dumps(vulnerability_document, separators=(",", ":"), ensure_ascii=False),
             })
+            refresh_dashboard_inventory_read_model(conn, assessment_id)
     return {"assessment_id":assessment_id,"findings_ingested":len(findings),
             "canonical_packages": len(inventory_document["canonical_packages"]) if inventory_document else 0,
             "vulnerability_matches": len(vulnerability_document["findings"]) if vulnerability_document else 0,
@@ -866,6 +905,7 @@ async def finalize_assessment_upload(request: Request):
             VALUES (:id,:commit,:product,:inventory,:vulnerabilities)"""),
             {"id": assessment_id, "commit": source_commit, "product": product,
              "inventory": inventory_json, "vulnerabilities": assessment_json})
+        refresh_dashboard_inventory_read_model(conn, assessment_id)
         conn.execute(text("DELETE FROM assessment_upload_chunks WHERE assessment_id=:id"), {"id": assessment_id})
 
     return {
