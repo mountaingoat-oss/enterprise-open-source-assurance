@@ -48,7 +48,10 @@ def enrich_inventory(inventory, graph):
             if not package_id or package_id not in packages:
                 unresolved_nodes += 1
                 continue
-            node_edges = [None] if node_id in roots else [\n                edge for edge in incoming.get(node_id, [])\n                if edge["from_node_id"] in depth\n            ]
+            node_edges = [None] if node_id in roots else [
+                edge for edge in incoming.get(node_id, [])
+                if edge["from_node_id"] in depth
+            ]
             for edge in node_edges:
                 edge_id = edge.get("edge_id") if edge else "root"
                 association_id = _stable_id((graph["assessment_id"], module["module_id"], node_id, edge_id))
