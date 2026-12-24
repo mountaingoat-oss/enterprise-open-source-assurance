@@ -58,7 +58,7 @@ def main() -> None:
             document = json.dumps(job, separators=(",", ":"))
             container = client.V1Container(
                 name="validator", image=WORKER_IMAGE,
-                image_pull_policy="IfNotPresent",
+                image_pull_policy="Always",
                 command=["python", "-m", "scripts.remediation.worker"],
                 env=[
                     client.V1EnvVar(name="EOSA_API_URL", value=API_URL),
