@@ -64,9 +64,16 @@ def _safe_repo(value: str) -> str:
     return value
 
 
+def _validated_version(version: str) -> str:
+    if not isinstance(version, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.+_-]{0,199}", version):
+        raise ValueError("Candidate version contains unsupported characters")
+    return version
+
+
 def _update_maven(root: Path, package: dict, version: str) -> tuple[dict, dict]:
     group, artifact = package.get("namespace"), package.get("name")
-    if not group or not artifact:
+    version = _validated_version(version)
+    if not group or not artifact or not re.fullmatch(r"[A-Za-z0-9_.-]+", str(group)) or not re.fullmatch(r"[A-Za-z0-9_.-]+", str(artifact)):
         raise ValueError("Maven package is missing groupId or artifactId")
     command = ["mvn", "-B", "-ntp", "versions:use-dep-version",
                f"-Dincludes={group}:{artifact}", f"-DdepVersion={version}",
@@ -82,8 +89,12 @@ def _update_maven(root: Path, package: dict, version: str) -> tuple[dict, dict]:
 
 def _update_npm(root: Path, package: dict, version: str) -> dict:
     name = package.get("name")
-    if not name:
-        raise ValueError("npm package name is missing")
+    namespace = package.get("namespace")
+    if namespace and str(namespace).startswith("@") and name and not str(name).startswith("@"):
+        name = str(namespace).rstrip("/") + "/" + str(name).lstrip("/")
+    version = _validated_version(version)
+    if not name or not re.fullmatch(r"(?:@[A-Za-z0-9._-]+/)?[A-Za-z0-9._-]+", str(name)):
+        raise ValueError("npm package name is missing or invalid")
     manifest = root / "package.json"
     if not manifest.is_file():
         raise RuntimeError("No root package.json found; workspace-specific npm update requires explicit module targeting")
