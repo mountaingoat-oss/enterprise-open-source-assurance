@@ -1,0 +1,72 @@
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from scripts.remediation import worker
+
+
+class CompatibilityWorkerUnitTests(unittest.TestCase):
+    def test_repository_must_be_allowlisted(self):
+        with patch.dict(os.environ, {"EOSA_ALLOWED_SOURCE_REPOSITORIES": "mountaingoat-oss/nifi"}):
+            self.assertEqual(worker._safe_repo("mountaingoat-oss/nifi"), "mountaingoat-oss/nifi")
+            with self.assertRaises(ValueError):
+                worker._safe_repo("attacker/repository")
+
+    def test_repository_url_syntax_is_rejected(self):
+        with patch.dict(os.environ, {"EOSA_ALLOWED_SOURCE_REPOSITORIES": "mountaingoat-oss/nifi"}):
+            with self.assertRaises(ValueError):
+                worker._safe_repo("https://github.com/mountaingoat-oss/nifi")
+
+    def test_maven_dependency_tree_is_added_as_resolved_components(self):
+        tree = "\n".join([
+            "[INFO] +- org.example:library:jar:1.2.3:compile",
+            "[INFO] |  +- org.example:transitive:jar:2.0.0:test",
+        ])
+        components = worker._maven_components_from_tree(tree)
+        self.assertEqual(len(components), 2)
+        self.assertEqual(components[0]["purl"], "pkg:maven/org.example/library@1.2.3")
+
+    def test_candidate_version_rejects_argument_like_values(self):
+        with self.assertRaises(ValueError):
+            worker._validated_version("--exec=unsafe")
+
+    def test_osv_reassessment_passes_when_no_matches(self):
+        with patch.object(worker, "_http_json", return_value={"results": [{"vulns": []}]}):
+            report, check = worker._osv_reassess([
+                {"purl": "pkg:maven/org.example/demo@1.2.3", "version": "1.2.3"}
+            ])
+        self.assertEqual(check["status"], "passed")
+        self.assertEqual(report["queried_components"], 1)
+        self.assertEqual(report["vulnerability_matches"], [])
+
+    def test_osv_reassessment_fails_when_a_match_is_found(self):
+        with patch.object(worker, "_http_json", return_value={"results": [{"vulns": [{"id": "GHSA-example"}]}]}):
+            report, check = worker._osv_reassess([
+                {"purl": "pkg:npm/demo@1.2.3", "version": "1.2.3"}
+            ])
+        self.assertEqual(check["status"], "failed")
+        self.assertEqual(report["vulnerability_matches"][0]["id"], "GHSA-example")
+
+    def test_osv_reassessment_is_inconclusive_on_query_error(self):
+        with patch.object(worker, "_http_json", side_effect=OSError("network unavailable")):
+            report, check = worker._osv_reassess([
+                {"purl": "pkg:npm/demo@1.2.3", "version": "1.2.3"}
+            ])
+        self.assertEqual(check["status"], "inconclusive")
+        self.assertEqual(len(report["errors"]), 1)
+
+    def test_npm_transitive_candidate_uses_override(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "package.json").write_text('{"name":"sample","version":"1.0.0"}')
+            with patch.object(worker, "_run", return_value={"returncode": 0, "output": "ok"}):
+                worker._update_npm(root, {"name": "left-pad"}, "1.3.0")
+            import json
+            manifest = json.loads((root / "package.json").read_text())
+            self.assertEqual(manifest["overrides"]["left-pad"], "1.3.0")
+
+
+if __name__ == "__main__":
+    unittest.main()

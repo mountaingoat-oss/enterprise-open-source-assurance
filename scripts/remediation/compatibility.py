@@ -1,6 +1,6 @@
 """Compatibility evidence evaluation for remediation candidates.
 
-This module evaluates evidence produced by a customer-controlled build worker.
+This module evaluates evidence produced by a authenticated isolated build worker.
 It never executes customer build scripts inside the EOSA API process.
 """
 from __future__ import annotations

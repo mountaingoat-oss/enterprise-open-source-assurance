@@ -1,0 +1,16 @@
+spec:
+  template:
+    spec:
+      containers:
+        - name: api
+          env:
+            - name: EOSA_WORKER_DISPATCHER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: eosa-worker-api
+                  key: dispatcher-token
+            - name: EOSA_ALLOWED_SOURCE_REPOSITORIES
+              valueFrom:
+                secretKeyRef:
+                  name: eosa-worker-api
+                  key: allowed-source-repositories

@@ -1,0 +1,138 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: eosa-workers
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: eosa-worker-dispatcher
+  namespace: eosa-workers
+automountServiceAccountToken: true
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: eosa-worker-dispatcher
+  namespace: eosa-workers
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "get", "list", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: eosa-worker-dispatcher
+  namespace: eosa-workers
+subjects:
+  - kind: ServiceAccount
+    name: eosa-worker-dispatcher
+    namespace: eosa-workers
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: eosa-worker-dispatcher
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: eosa-worker-dispatcher
+  namespace: eosa-workers
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: eosa-worker-dispatcher
+  template:
+    metadata:
+      labels:
+        app: eosa-worker-dispatcher
+    spec:
+      serviceAccountName: eosa-worker-dispatcher
+      automountServiceAccountToken: true
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: dispatcher
+          image: ghcr.io/mountaingoat-oss/enterprise-open-source-assurance:worker-latest
+          imagePullPolicy: Always
+          command: ["python", "-m", "scripts.remediation.dispatcher"]
+          env:
+            - name: EOSA_API_URL
+              value: http://eosa-api.eosa-api.svc.cluster.local:8000
+            - name: EOSA_WORKER_IMAGE
+              value: ghcr.io/mountaingoat-oss/enterprise-open-source-assurance:worker-latest
+            - name: EOSA_WORKER_NAMESPACE
+              value: eosa-workers
+            - name: EOSA_DISPATCH_POLL_SECONDS
+              value: "5"
+            - name: EOSA_ALLOWED_SOURCE_REPOSITORIES
+              valueFrom:
+                secretKeyRef:
+                  name: eosa-worker-config
+                  key: allowed-source-repositories
+            - name: EOSA_DISPATCHER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: eosa-worker-config
+                  key: dispatcher-token
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: eosa-worker-egress
+  namespace: eosa-workers
+spec:
+  podSelector:
+    matchLabels:
+      app: eosa-compatibility-worker
+  policyTypes: ["Ingress", "Egress"]
+  ingress: []
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: eosa-api
+      ports:
+        - protocol: TCP
+          port: 8000
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+      ports:
+        - protocol: TCP
+          port: 443
+        - protocol: TCP
+          port: 80

@@ -1,6 +1,6 @@
 """EOSA private dashboard: OIDC login, PostgreSQL persistence, and finding workflows."""
 from __future__ import annotations
-import json, os, hashlib, hmac, time, zlib, tempfile, uuid
+import json, os, hashlib, hmac, time, zlib, tempfile, uuid, secrets
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -37,6 +37,7 @@ OIDC_CLIENT_ID=os.environ.get("OIDC_CLIENT_ID","")
 OIDC_CLIENT_SECRET=os.environ.get("OIDC_CLIENT_SECRET","")
 OIDC_REDIRECT_URI=os.environ.get("OIDC_REDIRECT_URI","")
 EOSA_INGEST_TOKEN=os.environ.get("EOSA_INGEST_TOKEN","")
+EOSA_WORKER_DISPATCHER_TOKEN=os.environ.get("EOSA_WORKER_DISPATCHER_TOKEN","")
 ALLOWED_EMAILS={x.strip().lower() for x in os.environ.get("ALLOWED_EMAILS","").split(",") if x.strip()}
 if not AUTH_DISABLED and not all((SESSION_SECRET,OIDC_CLIENT_ID,OIDC_CLIENT_SECRET,OIDC_REDIRECT_URI,ALLOWED_EMAILS)):
     raise RuntimeError("Private deployment requires SESSION_SECRET, Google OIDC credentials, OIDC_REDIRECT_URI and ALLOWED_EMAILS. Set AUTH_DISABLED=true only for localhost development.")
@@ -77,7 +78,7 @@ class SameOriginWrites(BaseHTTPMiddleware):
             "/api/graphs/normalized/ingest/chunk",
             "/api/graphs/normalized/ingest/finalize",
         }
-        if request.method in {"POST","PUT","PATCH","DELETE"} and not AUTH_DISABLED and request.url.path not in machine_ingest_paths:
+        if request.method in {"POST","PUT","PATCH","DELETE"} and not AUTH_DISABLED and request.url.path not in machine_ingest_paths and not request.url.path.startswith("/api/internal/compatibility/"):
             origin=request.headers.get("origin"); host=request.headers.get("host","").split(":")[0].lower()
             origin_host=urlparse(origin).hostname.lower() if origin else ""
             if not origin_host or origin_host!=host: return PlainTextResponse("Cross-origin request rejected",status_code=403)
@@ -1643,6 +1644,7 @@ class CompatibilityResultRequest(BaseModel):
     candidate_version: str = Field(min_length=1, max_length=200)
     source_commit: str = Field(min_length=40, max_length=64)
     checks: dict[str, Any]
+    evidence: dict[str, Any] = Field(default_factory=dict)
 
 
 @app.post("/api/assessments/{assessment_id}/packages/{package_id}/compatibility")
@@ -1676,7 +1678,7 @@ def create_compatibility_job(assessment_id: str, package_id: str,
              "document": json.dumps(initial), "user": user})
     return {"job_id": job_id, "assessment_id": assessment_id, "package_id": package_id,
             "candidate_version": request.candidate_version, "source_commit": source_commit,
-            "status": "queued", "execution": "customer_controlled_worker_required"}
+            "status": "queued", "execution": "kubernetes_job"}
 
 
 @app.get("/api/assessments/{assessment_id}/packages/{package_id}/compatibility-jobs")
@@ -1693,7 +1695,7 @@ def list_package_compatibility_jobs(assessment_id: str, package_id: str,
         """), {"assessment": assessment_id, "package": package_id}).all()
     return {"assessment_id": assessment_id, "package_id": package_id, "jobs": [
         {"job_id": row[0], "candidate_version": row[1], "source_commit": row[2],
-         "status": row[3], "result": json.loads(row[4]),
+         "status": row[3], "result": {k:v for k,v in json.loads(row[4]).items() if k != "worker_token_hash"},
          "created_at": str(row[5]), "updated_at": str(row[6])}
         for row in rows
     ]}
@@ -1709,31 +1711,161 @@ def get_compatibility_job(job_id: str, user: str = Depends(current_user)):
         raise HTTPException(404, "Compatibility job not found")
     return {"job_id": row[0], "assessment_id": row[1], "package_id": row[2],
             "candidate_version": row[3], "source_commit": row[4], "status": row[5],
-            "result": json.loads(row[6]), "created_at": str(row[7]), "updated_at": str(row[8])}
+            "result": {k:v for k,v in json.loads(row[6]).items() if k != "worker_token_hash"}, "created_at": str(row[7]), "updated_at": str(row[8])}
 
 
 @app.post("/api/compatibility/jobs/{job_id}/results")
 def submit_compatibility_result(job_id: str, request: CompatibilityResultRequest,
                                 user: str = Depends(current_user)):
-    """Persist worker evidence and calculate a fail-closed aggregate."""
+    """Browser users cannot impersonate the isolated validation worker."""
+    raise HTTPException(403, "Compatibility results can only be submitted by the authenticated job worker.")
+
+
+# Internal worker control plane. Dispatcher and execution Pods use separate credentials.
+def _worker_bearer(request: Request, expected: str) -> str:
+    scheme, _, credential = request.headers.get("authorization", "").partition(" ")
+    if not expected or scheme.lower() != "bearer" or not credential or not hmac.compare_digest(
+        credential.encode(), expected.encode()
+    ):
+        raise HTTPException(401, "Invalid worker credentials")
+    return credential
+
+
+def _graph_source_repository(document: str) -> str | None:
+    try:
+        graph = json.loads(document)
+    except (TypeError, json.JSONDecodeError):
+        return None
+    value = graph.get("source_repository")
+    if not value and isinstance(graph.get("metadata"), dict):
+        value = graph["metadata"].get("source_repository")
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    if value.startswith("https://github.com/"):
+        value = value[len("https://github.com/"):]
+    value = value.removesuffix(".git").strip("/")
+    return value if __import__("re").fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", value) else None
+
+
+@app.post("/api/internal/compatibility/claim")
+def claim_compatibility_job(request: Request):
+    _worker_bearer(request, EOSA_WORKER_DISPATCHER_TOKEN)
+    allowed = {v.strip() for v in os.environ.get("EOSA_ALLOWED_SOURCE_REPOSITORIES", "").split(",") if v.strip()}
+    if not allowed:
+        raise HTTPException(503, "EOSA_ALLOWED_SOURCE_REPOSITORIES is not configured")
     with database() as conn:
-        row = conn.execute(text("""SELECT candidate_version,source_commit,status
-            FROM compatibility_jobs WHERE job_id=:job"""), {"job": job_id}).first()
+        rows = conn.execute(text("""
+            SELECT j.job_id,j.assessment_id,j.package_id,j.candidate_version,j.source_commit,
+                   j.result_document,i.inventory_document,g.graph_document
+            FROM compatibility_jobs j
+            JOIN assessment_inventory i ON i.assessment_id=j.assessment_id
+            LEFT JOIN normalized_graph_snapshots g ON g.assessment_id=j.assessment_id
+            WHERE j.status='queued' ORDER BY j.created_at ASC LIMIT 20
+        """)).all()
+        for row in rows:
+            job_id, assessment_id, package_id, candidate, commit, result_doc, inventory_doc, graph_doc = row
+            source_repo = _graph_source_repository(graph_doc) if graph_doc else None
+            if not source_repo or source_repo not in allowed:
+                reason = ("Assessment source repository is missing from normalized graph evidence."
+                          if not source_repo else "Assessment source repository is not in EOSA_ALLOWED_SOURCE_REPOSITORIES.")
+                conn.execute(text("""UPDATE compatibility_jobs SET status='inconclusive',
+                    result_document=:doc,updated_at=CURRENT_TIMESTAMP
+                    WHERE job_id=:job AND status='queued'"""), {
+                    "job":job_id,"doc":json.dumps({"status":"inconclusive","reason":reason,"recommendation":None})})
+                continue
+            inventory = json.loads(inventory_doc)
+            package = next((p for p in inventory.get("canonical_packages", [])
+                            if isinstance(p, dict) and str(p.get("package_id") or p.get("id") or "") == package_id), None)
+            if package is None:
+                conn.execute(text("""UPDATE compatibility_jobs SET status='inconclusive',
+                    result_document=:doc,updated_at=CURRENT_TIMESTAMP
+                    WHERE job_id=:job AND status='queued'"""), {
+                    "job":job_id,"doc":json.dumps({"status":"inconclusive","reason":"Package missing from canonical inventory","recommendation":None})})
+                continue
+            job_token = secrets.token_urlsafe(32)
+            result = json.loads(result_doc)
+            result.update({"status":"running","worker_token_hash":hashlib.sha256(job_token.encode()).hexdigest()})
+            updated = conn.execute(text("""UPDATE compatibility_jobs SET status='running',
+                result_document=:doc,updated_at=CURRENT_TIMESTAMP
+                WHERE job_id=:job AND status='queued'"""), {"doc":json.dumps(result),"job":job_id}).rowcount
+            if updated == 1:
+                return {"job":{"job_id":job_id,"assessment_id":assessment_id,"package_id":package_id,
+                    "candidate_version":candidate,"source_commit":commit,"source_repository":source_repo,
+                    "package":package,"worker_token":job_token}}
+    return {"job":None}
+
+
+@app.post("/api/internal/compatibility/jobs/{job_id}/results")
+def submit_worker_result(job_id: str, request: CompatibilityResultRequest, http_request: Request):
+    with database() as conn:
+        row = conn.execute(text("""SELECT candidate_version,source_commit,status,result_document
+            FROM compatibility_jobs WHERE job_id=:job"""), {"job":job_id}).first()
         if row is None:
             raise HTTPException(404, "Compatibility job not found")
-        if row[2] in {"passed", "passed_with_warnings", "failed", "inconclusive"}:
-            raise HTTPException(409, "Compatibility job already has a terminal result")
+        stored = json.loads(row[3])
+        scheme, _, supplied = http_request.headers.get("authorization", "").partition(" ")
+        if scheme.lower() != "bearer" or not supplied or not hmac.compare_digest(
+            hashlib.sha256(supplied.encode()).hexdigest(), str(stored.get("worker_token_hash") or "")
+        ):
+            raise HTTPException(401, "Invalid job-scoped worker token")
+        if row[2] != "running":
+            raise HTTPException(409, "Compatibility job is not running")
         if request.candidate_version != row[0] or request.source_commit.lower() != row[1].lower():
-            raise HTTPException(409, "Worker result candidate or source commit does not match the job")
+            raise HTTPException(409, "Candidate or source commit does not match the claimed job")
+        if len(json.dumps(request.evidence)) > 2_000_000:
+            raise HTTPException(413, "Evidence metadata exceeds 2 MiB")
         try:
-            result = evaluate_compatibility(request.checks, source_commit=row[1],
-                                            candidate_version=row[0])
+            result = evaluate_compatibility(request.checks, source_commit=row[1], candidate_version=row[0])
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
-        conn.execute(text("""UPDATE compatibility_jobs SET status=:status,
-            result_document=:document,updated_at=CURRENT_TIMESTAMP WHERE job_id=:job"""),
-            {"status": result["status"], "document": json.dumps(result), "job": job_id})
-    return {"job_id": job_id, **result}
+        result["evidence"] = request.evidence
+        result["worker_execution"] = {"authenticated":True,"source_commit_verified":True}
+        updated = conn.execute(text("""UPDATE compatibility_jobs SET status=:status,
+            result_document=:doc,updated_at=CURRENT_TIMESTAMP WHERE job_id=:job AND status='running'"""),
+            {"status":result["status"],"doc":json.dumps(result),"job":job_id}).rowcount
+        if updated != 1:
+            raise HTTPException(409, "Compatibility job state changed during result submission")
+    return {"job_id":job_id, **result}
+
+
+@app.post("/api/internal/compatibility/jobs/{job_id}/release")
+def release_compatibility_claim(job_id: str, request: Request):
+    """Return a claimed job to the queue when Kubernetes Job creation failed."""
+    _worker_bearer(request, EOSA_WORKER_DISPATCHER_TOKEN)
+    with database() as conn:
+        row = conn.execute(text("SELECT result_document FROM compatibility_jobs WHERE job_id=:job AND status='running'"),
+                           {"job":job_id}).first()
+        if row is None:
+            raise HTTPException(409, "Only a running job claim can be released")
+        document = json.loads(row[0])
+        document.pop("worker_token_hash", None)
+        document["status"] = "queued"
+        updated = conn.execute(text("""UPDATE compatibility_jobs SET status='queued',
+            result_document=:doc,updated_at=CURRENT_TIMESTAMP WHERE job_id=:job AND status='running'"""),
+            {"doc":json.dumps(document),"job":job_id}).rowcount
+        if updated != 1:
+            raise HTTPException(409, "Job state changed before claim release")
+    return {"job_id":job_id,"status":"queued"}
+
+
+@app.post("/api/internal/compatibility/jobs/{job_id}/dispatcher-failure")
+def mark_compatibility_dispatcher_failure(job_id: str, request: Request):
+    """Fail closed when a Kubernetes validation Job exits without submitting evidence."""
+    _worker_bearer(request, EOSA_WORKER_DISPATCHER_TOKEN)
+    with database() as conn:
+        row = conn.execute(text("SELECT result_document FROM compatibility_jobs WHERE job_id=:job AND status='running'"),
+                           {"job":job_id}).first()
+        if row is None:
+            return {"job_id":job_id,"status":"unchanged"}
+        document = json.loads(row[0])
+        document.pop("worker_token_hash", None)
+        document.update({"status":"inconclusive","recommendation":None,
+                         "reason":"Kubernetes validation Job failed or expired before authenticated evidence submission."})
+        updated = conn.execute(text("""UPDATE compatibility_jobs SET status='inconclusive',
+            result_document=:doc,updated_at=CURRENT_TIMESTAMP WHERE job_id=:job AND status='running'"""),
+            {"doc":json.dumps(document),"job":job_id}).rowcount
+    return {"job_id":job_id,"status":"inconclusive" if updated else "unchanged"}
 
 
 @app.post("/api/graphs/ingest/github")
