@@ -1907,7 +1907,8 @@ def claim_compatibility_job(request: Request):
             return {"job": None}
         return {"job":{"job_id":job_id,"assessment_id":assessment_id,"package_id":package_id,
             "candidate_version":candidate,"source_commit":commit,"source_repository":source_repo,
-            "package":package,"worker_token":job_token}}
+            "package":package,"dependency_context":result.get("dependency_context"),
+            "worker_token":job_token}}
     return {"job":None}
 
 
