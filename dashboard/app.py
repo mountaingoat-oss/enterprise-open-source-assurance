@@ -1766,7 +1766,13 @@ def claim_compatibility_job(request: Request):
         for row in rows:
             job_id, assessment_id, package_id, candidate, commit, result_doc, inventory_doc, graph_doc = row
             source_repo = _graph_source_repository(graph_doc) if graph_doc else None
-            if source_repo not in allowed:
+            if not source_repo or source_repo not in allowed:
+                reason = ("Assessment source repository is missing from normalized graph evidence."
+                          if not source_repo else "Assessment source repository is not in EOSA_ALLOWED_SOURCE_REPOSITORIES.")
+                conn.execute(text("""UPDATE compatibility_jobs SET status='inconclusive',
+                    result_document=:doc,updated_at=CURRENT_TIMESTAMP
+                    WHERE job_id=:job AND status='queued'"""), {
+                    "job":job_id,"doc":json.dumps({"status":"inconclusive","reason":reason,"recommendation":None})})
                 continue
             inventory = json.loads(inventory_doc)
             package = next((p for p in inventory.get("canonical_packages", [])
