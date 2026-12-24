@@ -1,0 +1,256 @@
+"""Disposable EOSA compatibility worker.
+
+Runs only inside a Kubernetes Job created by the trusted dispatcher. It checks out
+an immutable public source revision, applies one candidate update, executes the
+project toolchain, generates a fresh SBOM, queries OSV, and submits evidence.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+
+def _run(command: list[str], cwd: Path, timeout: int = 1800) -> dict:
+    try:
+        result = subprocess.run(command, cwd=cwd, text=True, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, timeout=timeout, check=False,
+                                env={**os.environ, "CI": "true", "MAVEN_OPTS": "-Xmx2g"})
+        return {"returncode": result.returncode, "output": result.stdout[-30000:]}
+    except subprocess.TimeoutExpired as exc:
+        output = exc.stdout or ""
+        if isinstance(output, bytes):
+            output = output.decode("utf-8", "replace")
+        return {"returncode": 124, "output": str(output)[-30000:] + "\nCommand timed out"}
+
+
+def _check(status: str, summary: str, evidence: list[str] | None = None) -> dict:
+    return {"status": status, "summary": summary[:2000], "evidence": (evidence or [])[:50]}
+
+
+def _http_json(url: str, payload: dict) -> dict:
+    request = Request(url, data=json.dumps(payload).encode(), headers={
+        "Content-Type": "application/json", "Accept": "application/json",
+        "User-Agent": "EOSA-Compatibility-Worker/1.0"})
+    with urlopen(request, timeout=20) as response:
+        value = json.loads(response.read().decode())
+    if not isinstance(value, dict):
+        raise ValueError("Expected JSON object")
+    return value
+
+
+def _api_submit(api_url: str, job_id: str, token: str, payload: dict) -> None:
+    request = Request(api_url.rstrip("/") + "/api/internal/compatibility/jobs/" + job_id + "/results",
+                      data=json.dumps(payload).encode(), method="POST", headers={
+        "Content-Type": "application/json", "Authorization": "Bearer " + token})
+    with urlopen(request, timeout=60) as response:
+        response.read()
+
+
+def _safe_repo(value: str) -> str:
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", value):
+        raise ValueError("source_repository must be owner/repository")
+    allowed = {x.strip() for x in os.environ.get("EOSA_ALLOWED_SOURCE_REPOSITORIES", "").split(",") if x.strip()}
+    if not allowed or value not in allowed:
+        raise ValueError("Source repository is not in EOSA_ALLOWED_SOURCE_REPOSITORIES")
+    return value
+
+
+def _update_maven(root: Path, package: dict, version: str) -> tuple[dict, dict]:
+    group, artifact = package.get("namespace"), package.get("name")
+    if not group or not artifact:
+        raise ValueError("Maven package is missing groupId or artifactId")
+    command = ["mvn", "-B", "-ntp", "versions:use-dep-version",
+               f"-Dincludes={group}:{artifact}", f"-DdepVersion={version}",
+               "-DforceVersion=true", "-DprocessDependencies=true", "-DgenerateBackupPoms=false"]
+    update = _run(command, root, 900)
+    changed = _run(["git", "status", "--porcelain"], root, 30)
+    if update["returncode"] != 0:
+        raise RuntimeError("Maven candidate update failed: " + update["output"][-3000:])
+    if not changed["output"].strip():
+        raise RuntimeError("Maven candidate was not found as an editable declared dependency; refusing to add an unscoped override")
+    return update, {"dependency_resolution": None}
+
+
+def _update_npm(root: Path, package: dict, version: str) -> dict:
+    name = package.get("name")
+    if not name:
+        raise ValueError("npm package name is missing")
+    manifest = root / "package.json"
+    if not manifest.is_file():
+        raise RuntimeError("No root package.json found; workspace-specific npm update requires explicit module targeting")
+    document = json.loads(manifest.read_text())
+    dependency_sections = ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
+    found = any(name in (document.get(section) or {}) for section in dependency_sections)
+    if found:
+        update = _run(["npm", "install", "--package-lock-only", "--ignore-scripts",
+                       "--save-exact", f"{name}@{version}"], root, 900)
+    else:
+        overrides = document.setdefault("overrides", {})
+        overrides[name] = version
+        manifest.write_text(json.dumps(document, indent=2) + "\n")
+        update = _run(["npm", "install", "--package-lock-only", "--ignore-scripts"], root, 900)
+    if update["returncode"] != 0:
+        raise RuntimeError("npm candidate update failed: " + update["output"][-3000:])
+    return update
+
+
+def _fresh_sbom(root: Path, output: Path) -> tuple[dict, dict]:
+    result = _run(["syft", "dir:" + str(root), "-o", "cyclonedx-json=" + str(output)], root, 900)
+    if result["returncode"] != 0 or not output.is_file():
+        raise RuntimeError("Syft SBOM generation failed: " + result["output"][-3000:])
+    raw = output.read_bytes()
+    sbom = json.loads(raw)
+    components = sbom.get("components") or []
+    return sbom, {"file": output.name, "sha256": hashlib.sha256(raw).hexdigest(),
+                  "component_count": len(components), "format": "CycloneDX JSON"}
+
+
+def _osv_reassess(components: list[dict]) -> tuple[dict, dict]:
+    findings, queried, skipped, errors = [], 0, 0, []
+    for component in components:
+        purl = component.get("purl")
+        version = component.get("version")
+        if not purl or not version:
+            skipped += 1
+            continue
+        try:
+            result = _http_json("https://api.osv.dev/v1/query", {"package": {"purl": purl}, "version": version})
+            queried += 1
+            for vuln in result.get("vulns") or []:
+                findings.append({"purl": purl, "version": version, "id": vuln.get("id"),
+                                 "modified": vuln.get("modified")})
+        except (HTTPError, URLError, TimeoutError, OSError, ValueError) as exc:
+            errors.append(str(exc)[:500])
+    report = {"queried_components": queried, "skipped_components": skipped,
+              "vulnerability_matches": findings, "errors": errors}
+    if errors:
+        check = _check("inconclusive", f"OSV reassessment had {len(errors)} query errors; {queried} components queried.")
+    elif findings:
+        check = _check("failed", f"Fresh OSV reassessment found {len(findings)} vulnerability matches.")
+    elif queried == 0:
+        check = _check("inconclusive", "No versioned PURL components were available for OSV queries.")
+    else:
+        check = _check("passed", f"No OSV matches returned for {queried} queried components; {skipped} components lacked a versioned PURL.")
+    return report, check
+
+
+def execute(job: dict) -> dict:
+    job_id, candidate = job["job_id"], job["candidate_version"]
+    source_commit = job["source_commit"]
+    repository = _safe_repo(job["source_repository"])
+    package = job["package"]
+    ecosystem = str(package.get("ecosystem") or package.get("type") or "").lower()
+    checks: dict[str, dict] = {}
+    evidence: dict = {"source_repository": repository, "source_commit": source_commit,
+                      "candidate_version": candidate, "ecosystem": ecosystem}
+    with tempfile.TemporaryDirectory(prefix="eosa-compat-") as temporary:
+        root = Path(temporary) / "source"
+        clone = _run(["git", "clone", "--no-checkout", "--depth", "1",
+                      "https://github.com/" + repository + ".git", str(root)], Path(temporary), 600)
+        if clone["returncode"] != 0:
+            raise RuntimeError("Source checkout failed: " + clone["output"][-3000:])
+        checkout = _run(["git", "fetch", "--depth", "1", "origin", source_commit], root, 600)
+        if checkout["returncode"] != 0:
+            raise RuntimeError("Pinned source commit could not be fetched: " + checkout["output"][-3000:])
+        checkout = _run(["git", "checkout", "--detach", source_commit], root, 120)
+        if checkout["returncode"] != 0:
+            raise RuntimeError("Pinned source checkout failed")
+        actual = _run(["git", "rev-parse", "HEAD"], root, 30)["output"].strip()
+        if actual.lower() != source_commit.lower():
+            raise RuntimeError("Checked-out commit does not match assessment source commit")
+        evidence["checked_out_commit"] = actual
+
+        if ecosystem in {"maven", "mvn"} or str(package.get("purl") or "").startswith("pkg:maven/"):
+            update, _ = _update_maven(root, package, candidate)
+            evidence["candidate_update"] = update["output"][-10000:]
+            resolution = _run(["mvn", "-B", "-ntp", "dependency:tree", "-Dverbose"], root, 1200)
+            checks["dependency_resolution"] = _check("passed" if resolution["returncode"] == 0 else "failed",
+                "Maven dependency tree completed." if resolution["returncode"] == 0 else "Maven dependency resolution failed.",
+                [resolution["output"][-5000:]])
+            checks["dependency_conflicts"] = _check("passed" if resolution["returncode"] == 0 else "failed",
+                "Maven dependency tree completed; inspect retained output for mediation warnings.",
+                [resolution["output"][-5000:]])
+            build = _run(["mvn", "-B", "-ntp", "-DskipTests", "package"], root, 2400)
+            checks["build"] = _check("passed" if build["returncode"] == 0 else "failed",
+                "Maven package build completed." if build["returncode"] == 0 else "Maven package build failed.",
+                [build["output"][-10000:]])
+            tests = _run(["mvn", "-B", "-ntp", "test"], root, 2400)
+            reports = list(root.glob("**/target/surefire-reports/TEST-*.xml"))
+            test_status = "passed" if tests["returncode"] == 0 and reports else ("not_configured" if tests["returncode"] == 0 else "failed")
+            checks["unit_tests"] = _check(test_status,
+                f"Maven test command returned {tests['returncode']}; {len(reports)} Surefire report files found.",
+                [tests["output"][-10000:]])
+        elif ecosystem == "npm" or str(package.get("purl") or "").startswith("pkg:npm/"):
+            update = _update_npm(root, package, candidate)
+            evidence["candidate_update"] = update["output"][-10000:]
+            install = _run(["npm", "ci", "--ignore-scripts"], root, 1800)
+            checks["dependency_resolution"] = _check("passed" if install["returncode"] == 0 else "failed",
+                "npm ci completed." if install["returncode"] == 0 else "npm dependency installation failed.",
+                [install["output"][-10000:]])
+            checks["dependency_conflicts"] = _check("passed" if install["returncode"] == 0 else "failed",
+                "npm lockfile installation completed; npm reported no fatal resolution error.",
+                [install["output"][-5000:]])
+            manifest = json.loads((root / "package.json").read_text())
+            scripts = manifest.get("scripts") or {}
+            build = _run(["npm", "run", "build", "--if-present"], root, 2400)
+            checks["build"] = _check(("passed" if build["returncode"] == 0 else "failed") if "build" in scripts else "not_configured",
+                "npm build script completed." if "build" in scripts and build["returncode"] == 0 else ("npm build failed." if "build" in scripts else "No build script is configured."),
+                [build["output"][-10000:]])
+            tests = _run(["npm", "test", "--if-present"], root, 2400)
+            checks["unit_tests"] = _check(("passed" if tests["returncode"] == 0 else "failed") if "test" in scripts else "not_configured",
+                "npm test script completed." if "test" in scripts and tests["returncode"] == 0 else ("npm test failed." if "test" in scripts else "No test script is configured."),
+                [tests["output"][-10000:]])
+        else:
+            raise RuntimeError(f"Unsupported package ecosystem: {ecosystem}")
+
+        sbom_path = Path(temporary) / "candidate-sbom.cdx.json"
+        sbom, sbom_meta = _fresh_sbom(root, sbom_path)
+        osv_report, security_check = _osv_reassess(sbom.get("components") or [])
+        checks["security_reassessment"] = security_check
+        evidence["fresh_sbom"] = sbom_meta
+        evidence["osv_reassessment"] = osv_report
+        evidence["tool_versions"] = {
+            name: _run(command, root, 30)["output"].strip()[:500]
+            for name, command in (("git", ["git", "--version"]), ("syft", ["syft", "version"]),
+                                  ("maven", ["mvn", "-version"]) if ecosystem.startswith("maven")
+                                  else ("npm", ["npm", "--version"]))
+        }
+    return {"candidate_version": candidate, "source_commit": source_commit,
+            "checks": checks, "evidence": evidence}
+
+
+def main() -> int:
+    job = json.loads(os.environ["EOSA_JOB_DOCUMENT"])
+    api_url = os.environ["EOSA_API_URL"]
+    token = os.environ["EOSA_JOB_TOKEN"]
+    try:
+        result = execute(job)
+    except Exception as exc:
+        result = {"candidate_version": job.get("candidate_version"),
+                  "source_commit": job.get("source_commit"),
+                  "checks": {
+                      "dependency_resolution": _check("inconclusive", str(exc)),
+                      "dependency_conflicts": _check("inconclusive", "Execution stopped before dependency conflict analysis."),
+                      "build": _check("not_run", "Execution stopped before build."),
+                      "unit_tests": _check("not_run", "Execution stopped before tests."),
+                      "security_reassessment": _check("not_run", "Execution stopped before fresh SBOM/OSV reassessment."),
+                  }, "evidence": {"execution_error": str(exc)[:2000]}}
+    try:
+        _api_submit(api_url, job["job_id"], token, result)
+        return 0
+    except Exception as exc:
+        print(f"Failed to submit compatibility evidence: {exc}", flush=True)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
