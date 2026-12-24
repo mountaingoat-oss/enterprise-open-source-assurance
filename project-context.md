@@ -1,0 +1,72 @@
+# EOSA Project Context
+
+This file records durable architecture decisions, implementation constraints, and important workflow outcomes. Update it when a major decision is made or a material behavior changes. Keep entries evidence-based and distinguish implemented behavior from pending requirements.
+
+## Decision log
+
+### 2026-12-24 — Maven compatibility validation must respect all canonical module associations
+
+**Context**
+
+The canonical inventory identifies two application-module associations for `com.rabbitmq:amqp-client`:
+
+1. `nifi-code-coverage`
+2. `nifi-extension-bundles/nifi-graph-bundle/nifi-graph-processors`
+
+The stored dependency-graph evidence records two different paths:
+
+- `nifi-code-coverage`: `metrics-graphite → amqp-client`. This occurrence was omitted from the selected graph because of a conflict with version `5.38.0`.
+- `nifi-graph-processors`: `nifi-graph-test-clients → janusgraph-core → metrics-graphite → amqp-client`. This occurrence was selected.
+
+**Decision / requirement**
+
+Compatibility validation for a package candidate must operate over every canonical application-module association for that package, not only the currently selected module/path.
+
+For each module association, the worker must:
+
+1. Retrieve the association by canonical package identity.
+2. Resolve and retain that module's dependency path.
+3. Identify the owning dependency declaration/property for the path.
+4. Determine whether the owner is local, inherited, or otherwise not safely editable.
+5. Determine whether a shared upstream declaration controls multiple paths or separate changes are required.
+6. Build and test every affected module against the candidate dependency graph.
+7. Preserve both original and candidate graph evidence, including omitted/conflicting occurrences and their reasons.
+
+An omitted or conflicting occurrence remains relevant evidence and must not be silently discarded from remediation scope.
+
+### 2026-12-24 — Maven empty relativePath handling (PR #167)
+
+**Implemented**
+
+PR [#167](https://github.com/mountaingoat-oss/enterprise-open-source-assurance/pull/167) was merged. When a selected Maven module declares an empty `<relativePath/>`, the worker retains that module's own `pom.xml` as the local parent chain and stops filesystem parent traversal. This follows Maven semantics: an empty relativePath disables local parent lookup.
+
+- Direct declarations and version properties owned by the selected module remain eligible for safe updates.
+- If the declaration/property is supplied only by an external parent, the local chain has no editable owner and resolution fails closed.
+- The implementation must not fabricate, fetch, or modify an external parent POM.
+
+**Regression coverage added**
+
+- The selected module POM remains in the chain and its own property can be resolved.
+- A property supplied only by the external parent is not assigned an invented local owner.
+
+**Current observed validation outcome**
+
+The attached compatibility validation for candidate `5.39.0` is **inconclusive**. Its dependency-resolution stage reports:
+
+> No Maven declaration for com.rabbitmq:amqp-client exists in selected module/parent chain nifi-extension-bundles/nifi-graph-bundle/nifi-graph-processors; refusing an unscoped override: transitive dependency ownership requires an upstream dependency change.
+
+Conflict analysis, build, unit tests, fresh security reassessment, and integration tests did not run because resolution stopped first. API compatibility has no result.
+
+**Interpretation / next implementation requirement**
+
+PR #167 addresses how the selected module's local Maven parent chain is represented. It does not establish ownership of a transitive dependency that is absent from that local chain, nor does it implement multi-module candidate evaluation.
+
+The next compatibility-validation change must resolve dependency ownership across both canonical module associations and their complete dependency paths. It must identify the actual editable upstream declaration for each path, safely apply a shared change only when evidence proves one owner controls both paths, otherwise model separate changes, and then validate all affected modules. If ownership cannot be proven from available source evidence, remain inconclusive and report the exact unresolved owner/path rather than applying an unscoped override.
+
+## Working principles
+
+- Canonical inventory is the source of application-module association scope.
+- Preserve graph provenance, module associations, dependency paths, and omission/conflict reasons.
+- Never invent an editable Maven owner or perform an unscoped transitive version override.
+- Compatibility is established only after dependency resolution, conflict analysis, builds, tests, and required reassessments complete for every affected module.
+- Keep original and candidate dependency graphs as separate evidence artifacts.
