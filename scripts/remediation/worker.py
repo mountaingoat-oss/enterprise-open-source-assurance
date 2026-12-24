@@ -230,6 +230,31 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
     return {'returncode': 0, 'output': json.dumps(updates)}, evidence
 
 
+def _associated_maven_modules(root: Path, dependency_context: dict) -> list[dict]:
+    """Resolve every canonical module association, including omitted occurrences."""
+    enumeration = dependency_context.get("path_enumeration")
+    if enumeration and (not enumeration.get("complete", False) or enumeration.get("truncated")):
+        raise RuntimeError("Canonical dependency occurrence enumeration is incomplete; refusing partial Maven validation")
+    occurrences = dependency_context.get("associated_occurrences") or []
+    paths = dependency_context.get("selected_paths") or []
+    module_paths = {str(item.get("module_path") or "").strip() for item in occurrences}
+    if not occurrences:
+        module_paths.update(str(item.get("module_path") or "").strip() for item in paths)
+    module_paths.discard("")
+    if not module_paths:
+        raise RuntimeError("Canonical dependency context has no associated Maven modules")
+    modules = []
+    for module_path in sorted(module_paths):
+        relative = Path(module_path)
+        if relative.is_absolute() or ".." in relative.parts:
+            raise RuntimeError("Canonical module path is missing or unsafe")
+        pom = (root / relative / "pom.xml").resolve()
+        if root.resolve() not in pom.parents or not pom.is_file():
+            raise RuntimeError("Associated module POM is unavailable: " + module_path)
+        modules.append({"module_path": module_path, "pom": str(pom)})
+    return modules
+
+
 def _selected_maven_modules(root: Path, dependency_context: dict) -> list[dict]:
     """Validate canonical selected paths and resolve their reactor module POMs."""
     if not isinstance(dependency_context, dict):
