@@ -73,6 +73,9 @@ def build_dependency_context(package_id: str, package_purl: str,
         modules = {str(m.get("module_path") or ""): m for m in graph.get("modules", [])}
         for association in module_associations:
             record = association.get("record") or {}
+            record_ecosystem = str(record.get("ecosystem") or "").lower()
+            if record_ecosystem and record_ecosystem != str(ecosystem).lower():
+                continue
             selector = str(association.get("module_selector") or record.get("module_selector") or "")
             module = modules.get(selector)
             if module is None:
@@ -96,6 +99,9 @@ def build_dependency_context(package_id: str, package_purl: str,
                 if edge.get("to_node_id") not in nodes or edge.get("from_node_id") not in nodes:
                     continue
                 candidates.append(edge)
+            candidates = [edge for edge in candidates
+                          if nodes[edge["to_node_id"]].get("canonical_package_id") == package_id
+                          or nodes[edge["to_node_id"]].get("purl") == package_purl]
             if len(candidates) != 1:
                 metadata["missing_occurrences"] += 1
                 metadata["complete"] = False
