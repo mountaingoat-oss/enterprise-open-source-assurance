@@ -72,7 +72,7 @@ class CompatibilityWorkerUnitTests(unittest.TestCase):
             root = Path(temporary)
             (root / "pom.xml").write_text("<project><dependencies></dependencies></project>")
             with self.assertRaisesRegex(RuntimeError, "refusing an unscoped override"):
-                worker._update_maven(root, {"namespace": "com.rabbitmq", "name": "amqp-client"}, "5.39.0")
+                worker._update_maven(root, {"namespace": "com.rabbitmq", "name": "amqp-client", "purl": "pkg:maven/org.example/library@1.0.0"}, "5.39.0", self._dependency_context())
 
     def test_candidate_version_rejects_argument_like_values(self):
         with self.assertRaises(ValueError):
