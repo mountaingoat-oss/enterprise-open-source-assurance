@@ -264,6 +264,9 @@ def _selected_maven_modules(root: Path, dependency_context: dict) -> list[dict]:
     paths = dependency_context.get("selected_paths") or []
     if not package_id or not package_purl or not paths:
         raise RuntimeError("Canonical dependency context lacks package identity or selected paths")
+    enumeration = dependency_context.get("path_enumeration")
+    if enumeration and (not enumeration.get("complete", False) or enumeration.get("truncated")):
+        raise RuntimeError("Canonical dependency occurrence enumeration is incomplete; refusing partial Maven remediation")
     modules = {}
     for path in paths:
         nodes = path.get("nodes") or []
