@@ -126,7 +126,7 @@ def _maven_property_owner(chain: list[Path], property_name: str) -> tuple[Path, 
 def _replace_maven_property(pom: Path, property_name: str, current: str, candidate: str, root: Path) -> None:
     source = pom.read_text()
     tag = r'(?:[A-Za-z_][A-Za-z0-9_.-]*:)?' + re.escape(property_name)
-    pattern = re.compile(r'(<' + tag + r'\\b[^>]*>)\\s*' + re.escape(current) + r'\\s*(</' + tag + r'\\s*>)')
+    pattern = re.compile(r'(<' + tag + r'\\b[^>]*>)\\s*' + re.escape(current) + r'\s*(</' + tag + r'\s*>)')
     updated, count = pattern.subn(lambda match: match.group(1) + candidate + match.group(2), source, count=1)
     if count != 1:
         raise RuntimeError('Could not locate exactly one editable property ' + property_name + ' in ' + str(pom.relative_to(root)))
@@ -150,7 +150,7 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
         for pom in chain:
             declarations.extend((pom, item) for item in _maven_dependency_declarations(pom, str(group), str(artifact)))
         if not declarations:
-            raise RuntimeError('No Maven declaration for ' + str(group) + ':' + str(artifact) + ' exists in selected module/parent chain ' + module['module_path'] + '; transitive dependency ownership requires an upstream dependency change')
+            raise RuntimeError('No Maven declaration for ' + str(group) + ':' + str(artifact) + ' exists in selected module/parent chain ' + module['module_path'] + '; refusing an unscoped override: transitive dependency ownership requires an upstream dependency change')
         # Prefer the nearest declaration in the module's inheritance chain.
         declaration_pom, declaration = declarations[0]
         raw_version = declaration.get('version') or ''
@@ -171,7 +171,7 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
                 if managed: break
             if not managed: raise RuntimeError('No explicit or managed version declaration found for selected module ' + module['module_path'])
             declaration_pom, raw_version = managed[0]
-        reference = re.fullmatch(r'\\$\\{([A-Za-z0-9_.-]+)\\}', raw_version)
+        reference = re.fullmatch(r'\$\{([A-Za-z0-9_.-]+)\}', raw_version)
         if reference:
             property_name = reference.group(1)
             owner, effective_declared = _maven_property_owner(chain, property_name)
