@@ -38,15 +38,18 @@ PR #98 merged bounded retry handling for transient Maven Central 429/5xx/network
 
 The batched reactor transitive resolver output and the separately documented module-aware collector are not interchangeable by assumption. The workflow must validate which graph contract is consumed downstream and retain module-level ownership. A complete batch resolver artifact alone does not prove that the separately specified `dependency-graph.json` collector has run.
 
-## Current PR implementation boundary
+## Current implementation status (reviewed 2026-12-24)
 
-This PR adds a direct OSV query client with bounded retry behavior, explicit per-package outcomes, and the Maven applicability evaluator/tests carried forward from the previous evaluator draft. The remaining workflow integration and dashboard ingestion changes must be completed and validated before this PR is mergeable. In particular:
-- wire direct query output into the unified workflow and replace the OSV-Scanner-only Stage 3 path;
-- ensure matcher output includes a version assessment for every package/advisory pair;
-- preserve packages with unresolved identity and report them explicitly;
-- validate complete graph evidence and resolve whether the module-aware collector remains required;
-- update dashboard payload/ingestion to carry the expanded assessment contract, using the API's actual deployed schema;
-- verify ingestion against the dashboard before adopting chunked inventory upload; PR #96 remains independent and is not assumed merged;
-- run unit, integration, workflow, and dashboard contract tests.
+The direct OSV assessment is integrated into the unified workflow's Stage 3. The workflow downloads the Stage 2 canonical inventory, runs scripts/direct_osv_assessment.py, verifies that each canonical package has exactly one query outcome, and uploads the resulting vulnerability assessment artifact.
 
-This is intentionally a draft; the added Python components are not yet called by `.github/workflows/eosa-unified-assessment.yml`.
+The dashboard ingestion path consumes the canonical inventory and vulnerability assessment through bounded chunks. The dashboard inventory read model exposes package query outcomes, advisory identifiers, advisory retrieval status, and version-assessment summaries.
+
+Remaining limitations and follow-up:
+- The canonical inventory must remain the sole authoritative Stage 3 package population.
+- Query failures, unresolved identities, unsupported ecosystems, and partial advisory retrieval must remain explicit and must never be represented as a clean result.
+- Ecosystem-specific range semantics must be tested independently; unsupported/ambiguous semantics remain undetermined.
+- Module impact and reachability remain separate from version assessment. Maven impact is implemented; equivalent npm impact remains incomplete.
+- The dashboard relational read model is derived from retained source assessment documents and requires its separate migration/backfill/reconciliation process.
+- Continue unit, integration, workflow, and dashboard contract validation as the evaluator and ingestion schema evolve.
+
+For the current end-to-end architecture, see [Consolidated EOSA Architecture](eosa-architecture.md) and [Architecture Decision Register](decisions.md).
