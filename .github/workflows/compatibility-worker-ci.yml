@@ -1,0 +1,45 @@
+name: Compatibility Worker CI
+
+on:
+  pull_request:
+    paths:
+      - "dashboard/app.py"
+      - "dashboard/worker.Dockerfile"
+      - "dashboard/worker-requirements.txt"
+      - "scripts/remediation/**"
+      - "tests/test_compatibility*.py"
+      - "deploy/compatibility-workers.yaml"
+      - ".github/workflows/compatibility-worker-ci.yml"
+  push:
+    branches: [main]
+    paths:
+      - "dashboard/app.py"
+      - "dashboard/worker.Dockerfile"
+      - "dashboard/worker-requirements.txt"
+      - "scripts/remediation/**"
+      - "tests/test_compatibility*.py"
+      - "deploy/compatibility-workers.yaml"
+      - ".github/workflows/compatibility-worker-ci.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  worker-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-dev.txt -r dashboard/requirements.txt -r dashboard/worker-requirements.txt
+      - name: Compile API and worker modules
+        run: python -m compileall -q dashboard scripts/remediation
+      - name: Run compatibility tests
+        run: python -m unittest discover -s tests -p "test_compatibility*.py" -v
