@@ -163,6 +163,7 @@ def _fresh_sbom(root: Path, output: Path, extra_components: list[dict] | None = 
 
 def _osv_reassess(components: list[dict]) -> tuple[dict, dict]:
     findings, queries, skipped, errors = [], [], 0, []
+    total_matches = 0
     for component in components:
         purl, version = component.get("purl"), component.get("version")
         if not purl or not version:
@@ -184,17 +185,20 @@ def _osv_reassess(components: list[dict]) -> tuple[dict, dict]:
             queried += len(batch)
             for query, result in zip(batch, results):
                 for vuln in (result or {}).get("vulns") or []:
-                    findings.append({"purl": query["package"]["purl"],
+                    total_matches += 1
+                    if len(findings) < 1000:
+                        findings.append({"purl": query["package"]["purl"],
                                      "version": query["version"], "id": vuln.get("id"),
                                      "modified": vuln.get("modified")})
         except (HTTPError, URLError, TimeoutError, OSError, ValueError) as exc:
             errors.append(str(exc)[:500])
     report = {"queried_components": queried, "skipped_components": skipped,
-              "vulnerability_matches": findings, "errors": errors}
+              "vulnerability_matches": findings, "vulnerability_match_count": total_matches,
+              "matches_truncated": total_matches > len(findings), "errors": errors}
     if errors:
         check = _check("inconclusive", f"OSV reassessment had {len(errors)} batch errors; {queried} components queried.")
     elif findings:
-        check = _check("failed", f"Fresh OSV reassessment found {len(findings)} vulnerability matches.")
+        check = _check("failed", f"Fresh OSV reassessment found {total_matches} vulnerability matches.")
     elif queried == 0:
         check = _check("inconclusive", "No versioned PURL components were available for OSV queries.")
     else:
