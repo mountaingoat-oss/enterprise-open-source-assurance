@@ -270,3 +270,8 @@ Repository deployment facts:
 - [Customer-controlled execution](customer-controlled-execution.md)
 - [K3s API/PostgreSQL deployment](../deployment/k3s-postgres-migration.md)
 - [Project context and recent decisions](../../project-context.md)
+
+
+### Compatibility occurrence evidence update
+
+Compatibility job context now separates selected effective paths from all canonical associated occurrences. The API matches each inventory association to its module-local normalized graph edge using module selector and occurrence index, reconstructs all bounded simple root-to-edge paths, and preserves selected/omitted status and omission reason. Completeness/truncation metadata is explicit. The worker rejects incomplete Maven occurrence evidence, uses selected paths as the only edit scope, and includes all associated Maven modules in before/after dependency-tree validation, builds, and tests. This prevents omitted module occurrences from disappearing from validation while preserving the fail-closed Maven ownership rule.
