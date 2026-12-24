@@ -1673,6 +1673,80 @@ def create_compatibility_job(assessment_id: str, package_id: str,
         if package is None:
             raise HTTPException(404, "Package identity was not found in this assessment inventory")
 
+        # Capture bounded canonical-inventory context at job creation. The dispatcher
+        # only reads the small result_document; it never loads graph snapshots while polling.
+        package_purl = str(package.get("purl") or "").strip()
+        if not package_purl or not package_id:
+            raise HTTPException(422, "Canonical package PURL and package ID are required for compatibility validation")
+        association_rows = conn.execute(text("""
+            SELECT module_selector, record_document
+            FROM dashboard_inventory_associations
+            WHERE assessment_id=:assessment AND package_id=:package
+            ORDER BY module_selector
+        """), {"assessment": assessment_id, "package": package_id}).all()
+        module_associations = [
+            {"module_selector": str(selector), "record": json.loads(document) if isinstance(document, str) else document}
+            for selector, document in association_rows
+        ]
+        graph_rows = conn.execute(text("""
+            SELECT ecosystem, source_commit, graph_document
+            FROM normalized_graph_snapshots
+            WHERE assessment_id=:assessment
+            ORDER BY ecosystem
+        """), {"assessment": assessment_id}).all()
+        dependency_context = {
+            "assessment_id": assessment_id, "package_id": package_id,
+            "purl": package_purl, "module_associations": module_associations,
+            "selected_paths": [], "graph_sources": []
+        }
+        from collections import deque
+        for graph_ecosystem, graph_commit, graph_raw in graph_rows:
+            graph = json.loads(graph_raw) if isinstance(graph_raw, str) else graph_raw
+            dependency_context["graph_sources"].append({
+                "ecosystem": graph_ecosystem, "source_commit": graph_commit,
+                "schema_version": graph.get("schema_version"),
+                "collection_status": graph.get("collection_status")
+            })
+            if str(graph_commit).lower() != source_commit.lower():
+                raise HTTPException(409, "Normalized dependency graph commit differs from assessment source commit")
+            nodes = {node.get("node_id"): node for node in graph.get("nodes", []) if isinstance(node, dict) and node.get("node_id")}
+            targets = {node_id for node_id, node in nodes.items() if node.get("canonical_package_id") == package_id or node.get("purl") == package_purl}
+            for module in graph.get("modules", []):
+                adjacency = {}
+                for edge in graph.get("edges", []):
+                    if edge.get("resolution_status") != "selected":
+                        continue
+                    selector = (edge.get("attributes") or {}).get("module_selector")
+                    if selector is not None and selector != module.get("module_path"):
+                        continue
+                    if edge.get("from_node_id") in nodes and edge.get("to_node_id") in nodes:
+                        adjacency.setdefault(edge["from_node_id"], []).append(edge["to_node_id"])
+                queue = deque((root, [root]) for root in module.get("root_node_ids", []) if root in nodes)
+                seen_depth = {}
+                while queue and len(dependency_context["selected_paths"]) < 100:
+                    current, path_nodes = queue.popleft()
+                    if current in seen_depth and seen_depth[current] < len(path_nodes):
+                        continue
+                    seen_depth[current] = len(path_nodes)
+                    if current in targets:
+                        dependency_context["selected_paths"].append({
+                            "ecosystem": graph_ecosystem, "module_id": module.get("module_id"),
+                            "module_name": module.get("module_name"), "module_path": module.get("module_path"),
+                            "nodes": [{"node_id": node_id, "purl": nodes[node_id].get("purl"),
+                                       "package_name": nodes[node_id].get("package_name"),
+                                       "version": nodes[node_id].get("version"),
+                                       "attributes": nodes[node_id].get("attributes") or {}} for node_id in path_nodes]
+                        })
+                        continue
+                    for next_id in sorted(set(adjacency.get(current, []))):
+                        if next_id not in path_nodes:
+                            queue.append((next_id, path_nodes + [next_id]))
+        if not module_associations:
+            raise HTTPException(422, "Canonical inventory has no module associations for this package")
+        if not dependency_context["selected_paths"]:
+            raise HTTPException(422, "Canonical dependency graph has no selected path for this package; compatibility validation requires explicit path evidence")
+        if len(json.dumps(dependency_context, separators=(",", ":"))) > 500_000:
+            raise HTTPException(413, "Canonical dependency context exceeds the compatibility job evidence limit")
         # Resolve the repository once, when a user creates the job. PostgreSQL
         # extracts this scalar in the database so the API never materializes the
         # potentially large normalized graph during dispatcher polling.
@@ -1701,7 +1775,8 @@ def create_compatibility_job(assessment_id: str, package_id: str,
         job_id = str(uuid.uuid4())
         initial = {"status": "queued", "candidate_version": request.candidate_version,
                    "source_commit": source_commit, "source_repository": source_repository,
-                   "package": package, "checks": {}, "recommendation": None}
+                   "package": package, "dependency_context": dependency_context,
+                   "checks": {}, "recommendation": None}
         conn.execute(text("""INSERT INTO compatibility_jobs
             (job_id,assessment_id,package_id,candidate_version,source_commit,status,result_document,created_by)
             VALUES (:job,:assessment,:package,:candidate,:commit,'queued',:document,:user)"""),
