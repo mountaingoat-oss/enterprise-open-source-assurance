@@ -13,6 +13,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import xml.etree.ElementTree as ET
 import time
 from pathlib import Path
 from urllib.parse import quote
@@ -71,22 +72,104 @@ def _validated_version(version: str) -> str:
     return version
 
 
-def _update_maven(root: Path, package: dict, version: str) -> tuple[dict, dict]:
+def _update_maven(root: Path, package: dict, version: str, dependency_context: dict) -> tuple[dict, dict]:
+    """Safely update one unambiguous Maven version property after downgrade checks."""
+    from scripts.vulnerability_applicability import maven_compare
     group, artifact = package.get("namespace"), package.get("name")
     version = _validated_version(version)
+    selected_modules = _selected_maven_modules(root, dependency_context)
+    canonical_purl = str(package.get("purl") or "")
+    if canonical_purl != str(dependency_context.get("purl") or ""):
+        raise RuntimeError("Worker package PURL does not match canonical inventory dependency context")
     if not group or not artifact or not re.fullmatch(r"[A-Za-z0-9_.-]+", str(group)) or not re.fullmatch(r"[A-Za-z0-9_.-]+", str(artifact)):
         raise ValueError("Maven package is missing groupId or artifactId")
-    command = ["mvn", "-B", "-ntp", "versions:use-dep-version",
-               f"-Dincludes={group}:{artifact}", f"-DdepVersion={version}",
-               "-DforceVersion=true", "-DprocessDependencies=true", "-DgenerateBackupPoms=false"]
-    update = _run(command, root, 900)
+    matches = []
+    for pom in root.rglob("pom.xml"):
+        if "target" in pom.parts: continue
+        try: project = ET.parse(pom).getroot()
+        except ET.ParseError as exc: raise RuntimeError(f"Cannot safely inspect Maven POM {pom.relative_to(root)}: {exc}") from exc
+        props = next((x for x in project if x.tag.rsplit("}", 1)[-1] == "properties"), None)
+        property_values = {x.tag.rsplit("}", 1)[-1]: (x.text or "").strip() for x in props} if props is not None else {}
+        for parent in project.iter():
+            if parent.tag.rsplit("}", 1)[-1] != "dependencies": continue
+            for dep in parent:
+                if dep.tag.rsplit("}", 1)[-1] != "dependency": continue
+                fields = {x.tag.rsplit("}", 1)[-1]: (x.text or "").strip() for x in dep}
+                if fields.get("groupId") != group or fields.get("artifactId") != artifact: continue
+                raw = fields.get("version", "")
+                ref = re.fullmatch(r"\$\{([A-Za-z0-9_.-]+)\}", raw)
+                if ref:
+                    prop = ref.group(1); current = property_values.get(prop, "")
+                    if not current: raise RuntimeError("Maven property " + prop + " is unresolved in " + str(pom.relative_to(root)))
+                    matches.append({"pom": pom, "property": prop, "current": current})
+                elif raw: matches.append({"pom": pom, "property": None, "current": raw})
+    if not matches: raise RuntimeError(f"No explicit Maven declaration for {group}:{artifact} was found; refusing an unscoped override")
+    versions = {x["current"] for x in matches}
+    if len(versions) != 1: raise RuntimeError(f"Multiple Maven declarations for {group}:{artifact} have different versions {sorted(versions)}; module-scoped resolution is required")
+    current = next(iter(versions)); comparison = maven_compare(version, current)
+    if comparison is None: raise RuntimeError(f"Cannot compare candidate {version} with declared Maven version {current}; refusing an unverified update")
+    if comparison <= 0: raise RuntimeError(f"Candidate {version} is not newer than the declared Maven version {current}; refusing a downgrade or no-op")
+    properties = {x["property"] for x in matches}
+    if None in properties or len(properties) != 1: raise RuntimeError(f"Maven declaration for {group}:{artifact} is not backed by one unambiguous property; refusing a broad dependency rewrite")
+    prop = next(iter(properties)); pom_files = {x["pom"] for x in matches}
+    if len(pom_files) != 1: raise RuntimeError(f"Maven property {prop} is declared across multiple POMs; refusing an ambiguous update")
+    pom = next(iter(pom_files)); source = pom.read_text()
+    pattern = re.compile(r"(<" + re.escape(prop) + r">)\s*" + re.escape(current) + r"\s*(</" + re.escape(prop) + r">)")
+    updated_source, count = pattern.subn(lambda m: m.group(1) + version + m.group(2), source, count=1)
+    if count != 1: raise RuntimeError(f"Could not safely locate exact Maven property {prop} in {pom.relative_to(root)}")
+    pom.write_text(updated_source)
+    update = {"returncode": 0, "output": f"Updated {pom.relative_to(root)} property {prop}: {current} -> {version}"}
     changed = _run(["git", "status", "--porcelain"], root, 30)
-    if update["returncode"] != 0:
-        raise RuntimeError("Maven candidate update failed: " + update["output"][-3000:])
-    if not changed["output"].strip():
-        raise RuntimeError("Maven candidate was not found as an editable declared dependency; refusing to add an unscoped override")
-    return update, {"dependency_resolution": None}
+    if not changed["output"].strip(): raise RuntimeError("Maven property update produced no source changes")
+    return update, {"maven_declaration": {"pom": str(pom.relative_to(root)), "property": prop, "previous_version": current, "candidate_version": version}, "canonical_dependency_context": {"package_id": dependency_context.get("package_id"), "purl": canonical_purl, "selected_modules": [item["module_path"] for item in selected_modules]}}
 
+def _selected_maven_modules(root: Path, dependency_context: dict) -> list[dict]:
+    """Validate canonical selected paths and resolve their reactor module POMs."""
+    if not isinstance(dependency_context, dict):
+        raise RuntimeError("Canonical dependency context is missing")
+    package_id = dependency_context.get("package_id")
+    package_purl = dependency_context.get("purl")
+    paths = dependency_context.get("selected_paths") or []
+    if not package_id or not package_purl or not paths:
+        raise RuntimeError("Canonical dependency context lacks package identity or selected paths")
+    modules = {}
+    for path in paths:
+        nodes = path.get("nodes") or []
+        if not any(node.get("purl") == package_purl for node in nodes):
+            raise RuntimeError("Selected dependency path does not contain the canonical package PURL")
+        module_path = str(path.get("module_path") or "").strip()
+        relative = Path(module_path)
+        if not module_path or relative.is_absolute() or ".." in relative.parts:
+            raise RuntimeError("Canonical module path is missing or unsafe")
+        pom = (root / relative / "pom.xml").resolve()
+        if root.resolve() not in pom.parents or not pom.is_file():
+            raise RuntimeError("Selected module POM is unavailable: " + module_path)
+        modules[module_path] = {"module_path": module_path, "module_id": path.get("module_id"),
+                                "module_name": path.get("module_name"), "pom": str(pom)}
+    return list(modules.values())
+
+def _maven_module_snapshot(root: Path, modules: list[dict]) -> tuple[dict, dict]:
+    snapshots, logs = {}, []
+    for module in modules:
+        result = _run(["mvn", "-B", "-ntp", "-f", module["pom"], "dependency:tree", "-Dverbose"], root, 1200)
+        logs.append({"module_path": module["module_path"], "returncode": result["returncode"], "output": result["output"][-12000:]})
+        if result["returncode"] != 0:
+            raise RuntimeError("Maven dependency resolution failed for " + module["module_path"] + ": " + result["output"][-2000:])
+        components = _maven_components_from_tree(result["output"])
+        snapshots[module["module_path"]] = {"components": sorted({item["purl"]: item["version"] for item in components}.items())}
+    return snapshots, {"modules": logs}
+
+def _diff_maven_snapshots(original: dict, candidate: dict) -> dict:
+    changes = {}
+    for module_path in sorted(set(original) | set(candidate)):
+        before = dict(original.get(module_path, {}).get("components", []))
+        after = dict(candidate.get(module_path, {}).get("components", []))
+        changes[module_path] = {
+            "added": [{"purl": key, "version": after[key]} for key in sorted(after.keys() - before.keys())],
+            "removed": [{"purl": key, "version": before[key]} for key in sorted(before.keys() - after.keys())],
+            "version_changes": [{"purl": key, "from": before[key], "to": after[key]} for key in sorted(before.keys() & after.keys()) if before[key] != after[key]]
+        }
+    return changes
 
 def _update_npm(root: Path, package: dict, version: str) -> dict:
     name = package.get("name")
@@ -233,33 +316,48 @@ def execute(job: dict) -> dict:
         evidence["checked_out_commit"] = actual
 
         if ecosystem in {"maven", "mvn"} or str(package.get("purl") or "").startswith("pkg:maven/"):
-            update, _ = _update_maven(root, package, candidate)
+            dependency_context = job.get("dependency_context") or {}
+            selected_modules = _selected_maven_modules(root, dependency_context)
+            original_graph, original_logs = _maven_module_snapshot(root, selected_modules)
+            evidence["original_dependency_graph"] = original_graph
+            evidence["original_dependency_resolution"] = original_logs
+            update, declaration = _update_maven(root, package, candidate, dependency_context)
             evidence["candidate_update"] = update["output"][-10000:]
-            resolution = _run(["mvn", "-B", "-ntp", "dependency:tree", "-Dverbose"], root, 1200)
-            resolved_components = _maven_components_from_tree(resolution["output"])
-            evidence["maven_resolved_component_count"] = len(resolved_components)
-            checks["dependency_resolution"] = _check("passed" if resolution["returncode"] == 0 else "failed",
-                "Maven dependency tree completed." if resolution["returncode"] == 0 else "Maven dependency resolution failed.",
-                [resolution["output"][-5000:]])
-            conflict_markers = ("omitted for conflict", "version conflict")
-            conflict_seen = any(marker in resolution["output"].lower() for marker in conflict_markers)
-            conflict_status = ("failed" if resolution["returncode"] != 0 else
-                               "inconclusive" if conflict_seen else "passed")
-            checks["dependency_conflicts"] = _check(conflict_status,
-                "Maven dependency tree reported dependency conflict/mediation markers; manual review is required."
-                if conflict_seen else ("Maven dependency tree completed." if resolution["returncode"] == 0
-                                       else "Maven dependency tree failed."),
-                [resolution["output"][-5000:]])
-            build = _run(["mvn", "-B", "-ntp", "-DskipTests", "package"], root, 2400)
-            checks["build"] = _check("passed" if build["returncode"] == 0 else "failed",
-                "Maven package build completed." if build["returncode"] == 0 else "Maven package build failed.",
-                [build["output"][-10000:]])
-            tests = _run(["mvn", "-B", "-ntp", "test"], root, 2400)
-            reports = list(root.glob("**/target/surefire-reports/TEST-*.xml"))
-            test_status = "passed" if tests["returncode"] == 0 and reports else ("not_configured" if tests["returncode"] == 0 else "failed")
-            checks["unit_tests"] = _check(test_status,
-                f"Maven test command returned {tests['returncode']}; {len(reports)} Surefire report files found.",
-                [tests["output"][-10000:]])
+            evidence.update(declaration)
+            candidate_graph, candidate_logs = _maven_module_snapshot(root, selected_modules)
+            evidence["candidate_dependency_graph"] = candidate_graph
+            evidence["candidate_dependency_resolution"] = candidate_logs
+            graph_diff = _diff_maven_snapshots(original_graph, candidate_graph)
+            evidence["dependency_graph_diff"] = graph_diff
+            for snapshot in candidate_graph.values():
+                for purl, resolved_version in snapshot["components"]:
+                    resolved_components.append({"type": "library", "name": purl.rsplit("/", 1)[-1].split("@", 1)[0], "version": resolved_version, "purl": purl, "bom-ref": purl, "scope": "required"})
+            checks["dependency_resolution"] = _check("passed", "Maven dependency trees resolved for all canonical selected modules.", [json.dumps(candidate_logs)[:12000]])
+            changed = any(bool(item["added"] or item["removed"] or item["version_changes"]) for item in graph_diff.values())
+            checks["dependency_conflicts"] = _check("inconclusive" if changed else "passed", "Original and candidate dependency graphs differ; review the recorded graph diff and mediation evidence." if changed else "Original and candidate dependency component versions are identical.", [json.dumps(graph_diff)[:12000]])
+            build_results = []
+            test_results = []
+            for module in selected_modules:
+                build = _run(["mvn", "-B", "-ntp", "-f", module["pom"], "-am", "-DskipTests", "package"], root, 2400)
+                build_results.append({"module_path": module["module_path"], "returncode": build["returncode"], "output": build["output"][-6000:]})
+                tests = _run(["mvn", "-B", "-ntp", "-f", module["pom"], "-am", "test"], root, 2400)
+                reports = list((root / module["module_path"]).glob("target/surefire-reports/TEST-*.xml"))
+                totals = {"tests": 0, "failures": 0, "errors": 0, "skipped": 0}
+                for report in reports:
+                    try:
+                        suite = ET.parse(report).getroot()
+                        for key in totals:
+                            totals[key] += int(suite.attrib.get(key, "0"))
+                    except (ET.ParseError, ValueError):
+                        totals["errors"] += 1
+                test_results.append({"module_path": module["module_path"], "returncode": tests["returncode"], "reports": len(reports), "totals": totals, "output": tests["output"][-6000:]})
+            build_failed = any(item["returncode"] != 0 for item in build_results)
+            checks["build"] = _check("failed" if build_failed else "passed", "Module-scoped Maven package builds: " + str(len(build_results)) + " modules; failures=" + str(sum(1 for item in build_results if item["returncode"] != 0)) + ".", [json.dumps(build_results)[:18000]])
+            test_failed = any(item["returncode"] != 0 or item["totals"]["failures"] or item["totals"]["errors"] for item in test_results)
+            report_count = sum(item["reports"] for item in test_results)
+            test_count = sum(item["totals"]["tests"] for item in test_results)
+            test_status = "failed" if test_failed else ("passed" if report_count and test_count else "not_configured")
+            checks["unit_tests"] = _check(test_status, "Module-scoped Maven tests: reports=" + str(report_count) + "; tests=" + str(test_count) + ".", [json.dumps(test_results)[:18000]])
         elif ecosystem == "npm" or str(package.get("purl") or "").startswith("pkg:npm/"):
             update = _update_npm(root, package, candidate)
             evidence["candidate_update"] = update["output"][-10000:]

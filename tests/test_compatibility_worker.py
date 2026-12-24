@@ -8,6 +8,26 @@ from scripts.remediation import worker
 
 
 class CompatibilityWorkerUnitTests(unittest.TestCase):
+    def _dependency_context(self):
+        return {
+            "package_id": "canonical-package-id",
+            "purl": "pkg:maven/org.example/library@1.0.0",
+            "module_associations": [{"module_selector": "."}],
+            "selected_paths": [{"module_path": ".", "nodes": [{"purl": "pkg:maven/org.example/library@1.0.0"}]}]
+        }
+
+    def test_canonical_context_requires_selected_paths(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            with self.assertRaisesRegex(RuntimeError, "selected paths"):
+                worker._selected_maven_modules(Path(temporary), {"package_id": "p", "purl": "pkg:maven/a/b@1", "selected_paths": []})
+
+    def test_maven_snapshot_diff_detects_version_change(self):
+        before = {"module": {"components": [("pkg:maven/org.example/library@1.0.0", "1.0.0")]}}
+        after = {"module": {"components": [("pkg:maven/org.example/library@1.1.0", "1.1.0")]}}
+        diff = worker._diff_maven_snapshots(before, after)
+        self.assertEqual(len(diff["module"]["added"]), 1)
+        self.assertEqual(len(diff["module"]["removed"]), 1)
+
     def test_repository_must_be_allowlisted(self):
         with patch.dict(os.environ, {"EOSA_ALLOWED_SOURCE_REPOSITORIES": "mountaingoat-oss/nifi"}):
             self.assertEqual(worker._safe_repo("mountaingoat-oss/nifi"), "mountaingoat-oss/nifi")
@@ -27,6 +47,32 @@ class CompatibilityWorkerUnitTests(unittest.TestCase):
         components = worker._maven_components_from_tree(tree)
         self.assertEqual(len(components), 2)
         self.assertEqual(components[0]["purl"], "pkg:maven/org.example/library@1.2.3")
+
+    def test_maven_property_update_refuses_downgrade(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "pom.xml").write_text("""<project><properties><amqp-client.version>5.38.0</amqp-client.version></properties><dependencyManagement><dependencies><dependency><groupId>com.rabbitmq</groupId><artifactId>amqp-client</artifactId><version>${amqp-client.version}</version></dependency></dependencies></dependencyManagement></project>""")
+            with self.assertRaisesRegex(RuntimeError, "not newer"):
+                worker._update_maven(root, {"namespace": "com.rabbitmq", "name": "amqp-client", "purl": "pkg:maven/org.example/library@1.0.0"}, "5.37.0", self._dependency_context())
+            self.assertIn("<amqp-client.version>5.38.0</amqp-client.version>", (root / "pom.xml").read_text())
+
+    def test_maven_property_update_changes_only_managed_property(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            pom = root / "pom.xml"
+            pom.write_text("""<project><properties><amqp-client.version>5.38.0</amqp-client.version></properties><dependencyManagement><dependencies><dependency><groupId>com.rabbitmq</groupId><artifactId>amqp-client</artifactId><version>${amqp-client.version}</version></dependency></dependencies></dependencyManagement></project>""")
+            with patch.object(worker, "_run", return_value={"returncode": 0, "output": " M pom.xml"}):
+                update, evidence = worker._update_maven(root, {"namespace": "com.rabbitmq", "name": "amqp-client", "purl": "pkg:maven/org.example/library@1.0.0"}, "5.39.0", self._dependency_context())
+            self.assertIn("<amqp-client.version>5.39.0</amqp-client.version>", pom.read_text())
+            self.assertEqual(evidence["maven_declaration"]["previous_version"], "5.38.0")
+            self.assertEqual(evidence["maven_declaration"]["candidate_version"], "5.39.0")
+
+    def test_maven_transitive_dependency_without_declaration_is_not_injected(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "pom.xml").write_text("<project><dependencies></dependencies></project>")
+            with self.assertRaisesRegex(RuntimeError, "refusing an unscoped override"):
+                worker._update_maven(root, {"namespace": "com.rabbitmq", "name": "amqp-client", "purl": "pkg:maven/org.example/library@1.0.0"}, "5.39.0", self._dependency_context())
 
     def test_candidate_version_rejects_argument_like_values(self):
         with self.assertRaises(ValueError):
