@@ -37,6 +37,12 @@ sudo kubectl patch deployment eosa-api -n eosa-api --type=strategic \
 sudo kubectl -n eosa-api rollout status deployment/eosa-api --timeout=180s
 ```
 
+Create the worker namespace before creating its Secret:
+
+```bash
+sudo kubectl create namespace eosa-workers --dry-run=client -o yaml | sudo kubectl apply -f -
+```
+
 The dispatcher Secret in `eosa-workers` must contain the same token and allowlist:
 
 ```bash
