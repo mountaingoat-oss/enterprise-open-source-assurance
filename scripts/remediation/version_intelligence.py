@@ -268,7 +268,7 @@ def analyze_version_candidates(
             "compatibility": "not_assessed",
         }
         item["selection_rationale"] = (
-            "Ranked by advisory clearance, registry publication, release stability, deprecation metadata and upgrade impact; compatibility remains unassessed."
+            "Eligible candidate. Ranking prioritizes advisory clearance, confirmed registry publication, stable/non-deprecated releases and lower upgrade impact; ascending version order breaks ties. Compatibility remains unassessed."
             if item["recommendation_status"] == "candidate_only"
             else "Requires review because security clearance or registry publication is unconfirmed."
         )
@@ -285,7 +285,15 @@ def analyze_version_candidates(
         "candidates": candidates,
         "preferred_version": preferred["version"] if preferred else None,
         "preferred_version_status": "provisional" if preferred else "none",
-        "selection_rationale": preferred["selection_rationale"] if preferred else "No published candidate has proven clearance across all supplied advisory ranges.",
+        "selection_strategy": "Evidence-first ranking; lower upgrade impact; ascending version order as the tie-breaker.",
+        "selection_rationale": (
+            f"Selected {preferred['version']} as the first eligible published candidate. "
+            "Candidates are ranked by advisory clearance, registry publication, release stability/deprecation and upgrade impact; "
+            "ascending version order breaks ties. This favors the lowest version within an otherwise equal evidence tier. "
+            "Compatibility remains unassessed."
+            if preferred else
+            "No published candidate has proven clearance across all supplied advisory ranges."
+        ),
         "recommended_version": None,
         "reason": "Preferred version is a provisional evidence-based ranking. Compatibility and application validation are still required before recommendation.",
     }
