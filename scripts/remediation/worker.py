@@ -72,11 +72,15 @@ def _validated_version(version: str) -> str:
     return version
 
 
-def _update_maven(root: Path, package: dict, version: str) -> tuple[dict, dict]:
+def _update_maven(root: Path, package: dict, version: str, dependency_context: dict) -> tuple[dict, dict]:
     """Safely update one unambiguous Maven version property after downgrade checks."""
     from scripts.vulnerability_applicability import maven_compare
     group, artifact = package.get("namespace"), package.get("name")
     version = _validated_version(version)
+    selected_modules = _selected_maven_modules(root, dependency_context)
+    canonical_purl = str(package.get("purl") or "")
+    if canonical_purl != str(dependency_context.get("purl") or ""):
+        raise RuntimeError("Worker package PURL does not match canonical inventory dependency context")
     if not group or not artifact or not re.fullmatch(r"[A-Za-z0-9_.-]+", str(group)) or not re.fullmatch(r"[A-Za-z0-9_.-]+", str(artifact)):
         raise ValueError("Maven package is missing groupId or artifactId")
     matches = []
@@ -117,7 +121,32 @@ def _update_maven(root: Path, package: dict, version: str) -> tuple[dict, dict]:
     update = {"returncode": 0, "output": f"Updated {pom.relative_to(root)} property {prop}: {current} -> {version}"}
     changed = _run(["git", "status", "--porcelain"], root, 30)
     if not changed["output"].strip(): raise RuntimeError("Maven property update produced no source changes")
-    return update, {"dependency_resolution": None, "maven_declaration": {"pom": str(pom.relative_to(root)), "property": prop, "previous_version": current, "candidate_version": version}}
+    return update, {"maven_declaration": {"pom": str(pom.relative_to(root)), "property": prop, "previous_version": current, "candidate_version": version}, "canonical_dependency_context": {"package_id": dependency_context.get("package_id"), "purl": canonical_purl, "selected_modules": [item["module_path"] for item in selected_modules]}}
+
+def _selected_maven_modules(root: Path, dependency_context: dict) -> list[dict]:
+    """Validate canonical selected paths and resolve their reactor module POMs."""
+    if not isinstance(dependency_context, dict):
+        raise RuntimeError("Canonical dependency context is missing")
+    package_id = dependency_context.get("package_id")
+    package_purl = dependency_context.get("purl")
+    paths = dependency_context.get("selected_paths") or []
+    if not package_id or not package_purl or not paths:
+        raise RuntimeError("Canonical dependency context lacks package identity or selected paths")
+    modules = {}
+    for path in paths:
+        nodes = path.get("nodes") or []
+        if not any(node.get("purl") == package_purl for node in nodes):
+            raise RuntimeError("Selected dependency path does not contain the canonical package PURL")
+        module_path = str(path.get("module_path") or "").strip()
+        relative = Path(module_path)
+        if not module_path or relative.is_absolute() or ".." in relative.parts:
+            raise RuntimeError("Canonical module path is missing or unsafe")
+        pom = (root / relative / "pom.xml").resolve()
+        if root.resolve() not in pom.parents or not pom.is_file():
+            raise RuntimeError("Selected module POM is unavailable: " + module_path)
+        modules[module_path] = {"module_path": module_path, "module_id": path.get("module_id"),
+                                "module_name": path.get("module_name"), "pom": str(pom)}
+    return list(modules.values())
 
 def _update_npm(root: Path, package: dict, version: str) -> dict:
     name = package.get("name")
