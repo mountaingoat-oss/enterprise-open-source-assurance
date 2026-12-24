@@ -115,3 +115,17 @@ Important current-state distinctions:
 - API and worker are separate runtime images; the API does not execute builds. Worker jobs are disposable, allowlisted, and currently public-repository-only.
 
 For future changes, update the consolidated architecture and decision register in the same PR as any material architecture change. Distinguish implemented behavior, partial implementation, and future direction.
+
+
+### 2026-12-24 — Preserve all canonical Maven dependency occurrences in compatibility jobs
+
+**Implemented on branch `fix/maven-all-module-occurrences`; pending CI and review.**
+
+- Added `scripts/remediation/dependency_paths.py` to match canonical module associations to exact normalized-graph edge occurrences and reconstruct bounded simple paths from module roots.
+- Compatibility job context now separates `selected_paths` (edit-eligible effective paths) from `associated_occurrences` (all selected and omitted/conflicting occurrences).
+- Each occurrence retains module selector/path, occurrence index, dependency-path reference, edge ID, resolution status, omission reason, and ordered node evidence.
+- Path enumeration includes explicit completeness, truncation, missing-occurrence counts, and configured limits. Maven worker execution fails closed when evidence is incomplete.
+- Worker resolves every associated Maven module for original/candidate dependency-tree snapshots, builds, and tests. Only modules with selected paths are passed to Maven declaration editing.
+- Added regression coverage for selected plus omitted module occurrences, missing edge evidence, all-associated-module validation scope, and incomplete enumeration rejection.
+
+**Known boundary:** this change preserves occurrence evidence and validates all associated modules. It does not yet discover an upstream transitive Maven declaration owner when no editable declaration/property exists in the selected module's local parent chain. In that case the existing fail-closed behavior remains intentional. CI and runtime validation are pending.
