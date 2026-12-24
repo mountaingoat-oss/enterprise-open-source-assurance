@@ -224,9 +224,6 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
         evidence['maven_declaration'] = {key: updates[0][key] for key in ('pom', 'property', 'previous_version', 'candidate_version')}
     return {'returncode': 0, 'output': json.dumps(updates)}, evidence
 
-# 
-        'canonical_dependency_context': {'package_id': dependency_context.get('package_id'),
-            'purl': canonical_purl, 'selected_modules': [item['module_path'] for item in selected_modules]}}
 
 def _selected_maven_modules(root: Path, dependency_context: dict) -> list[dict]:
     """Validate canonical selected paths and resolve their reactor module POMs."""
