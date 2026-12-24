@@ -44,6 +44,8 @@ class VersionIntelligenceTests(unittest.TestCase):
         self.assertIsNone(result["recommended_version"])
         self.assertEqual(result["preferred_version"], "1.5.0")
         self.assertEqual(result["preferred_version_status"], "provisional")
+        self.assertIn("ascending version order", result["selection_rationale"])
+        self.assertIn("lower upgrade impact", result["selection_strategy"])
         self.assertEqual(result["candidates"][0]["rank"], 1)
 
     def test_unpublished_fixed_boundary_is_excluded_but_published_safe_release_is_preferred(self):
