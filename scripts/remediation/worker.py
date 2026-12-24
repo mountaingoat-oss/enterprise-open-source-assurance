@@ -450,13 +450,20 @@ def execute(job: dict) -> dict:
         if ecosystem in {"maven", "mvn"} or str(package.get("purl") or "").startswith("pkg:maven/"):
             dependency_context = job.get("dependency_context") or {}
             selected_modules = _selected_maven_modules(root, dependency_context)
-            original_graph, original_logs = _maven_module_snapshot(root, selected_modules)
+            associated_modules = _associated_maven_modules(root, dependency_context)
+            evidence["canonical_module_scope"] = {
+                "selected_modules": [item["module_path"] for item in selected_modules],
+                "all_associated_modules": [item["module_path"] for item in associated_modules],
+                "associated_occurrences": dependency_context.get("associated_occurrences") or [],
+                "path_enumeration": dependency_context.get("path_enumeration") or {},
+            }
+            original_graph, original_logs = _maven_module_snapshot(root, associated_modules)
             evidence["original_dependency_graph"] = original_graph
             evidence["original_dependency_resolution"] = original_logs
             update, declaration = _update_maven(root, package, candidate, dependency_context)
             evidence["candidate_update"] = update["output"][-10000:]
             evidence.update(declaration)
-            candidate_graph, candidate_logs = _maven_module_snapshot(root, selected_modules)
+            candidate_graph, candidate_logs = _maven_module_snapshot(root, associated_modules)
             evidence["candidate_dependency_graph"] = candidate_graph
             evidence["candidate_dependency_resolution"] = candidate_logs
             graph_diff = _diff_maven_snapshots(original_graph, candidate_graph)
@@ -469,7 +476,7 @@ def execute(job: dict) -> dict:
             checks["dependency_conflicts"] = _check("inconclusive" if changed else "passed", "Original and candidate dependency graphs differ; review the recorded graph diff and mediation evidence." if changed else "Original and candidate dependency component versions are identical.", [json.dumps(graph_diff)[:12000]])
             build_results = []
             test_results = []
-            for module in selected_modules:
+            for module in associated_modules:
                 build = _run(["mvn", "-B", "-ntp", "-f", module["pom"], "-am", "-DskipTests", "package"], root, 2400)
                 build_results.append({"module_path": module["module_path"], "returncode": build["returncode"], "output": build["output"][-6000:]})
                 tests = _run(["mvn", "-B", "-ntp", "-f", module["pom"], "-am", "test"], root, 2400)
