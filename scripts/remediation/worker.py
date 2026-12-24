@@ -264,8 +264,9 @@ def execute(job: dict) -> dict:
         evidence["checked_out_commit"] = actual
 
         if ecosystem in {"maven", "mvn"} or str(package.get("purl") or "").startswith("pkg:maven/"):
-            update, _ = _update_maven(root, package, candidate)
+            update, declaration = _update_maven(root, package, candidate)
             evidence["candidate_update"] = update["output"][-10000:]
+            evidence.update(declaration)
             resolution = _run(["mvn", "-B", "-ntp", "dependency:tree", "-Dverbose"], root, 1200)
             resolved_components = _maven_components_from_tree(resolution["output"])
             evidence["maven_resolved_component_count"] = len(resolved_components)
