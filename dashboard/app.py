@@ -1644,6 +1644,7 @@ class CompatibilityResultRequest(BaseModel):
     candidate_version: str = Field(min_length=1, max_length=200)
     source_commit: str = Field(min_length=40, max_length=64)
     checks: dict[str, Any]
+    evidence: dict[str, Any] = Field(default_factory=dict)
 
 
 @app.post("/api/assessments/{assessment_id}/packages/{package_id}/compatibility")
@@ -1814,9 +1815,10 @@ def submit_worker_result(job_id: str, request: CompatibilityResultRequest, http_
         if row is None:
             raise HTTPException(404, "Compatibility job not found")
         stored = json.loads(row[3])
-        supplied = _worker_bearer(http_request, str(stored.get("worker_token_hash") or ""))
-        # _worker_bearer compares bearer to expected; job stores a hash, so compare hash explicitly.
-        if not hmac.compare_digest(hashlib.sha256(supplied.encode()).hexdigest(), str(stored.get("worker_token_hash") or "")):
+        scheme, _, supplied = http_request.headers.get("authorization", "").partition(" ")
+        if scheme.lower() != "bearer" or not supplied or not hmac.compare_digest(
+            hashlib.sha256(supplied.encode()).hexdigest(), str(stored.get("worker_token_hash") or "")
+        ):
             raise HTTPException(401, "Invalid job-scoped worker token")
         if row[2] != "running":
             raise HTTPException(409, "Compatibility job is not running")
