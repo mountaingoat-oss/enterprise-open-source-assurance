@@ -1,6 +1,6 @@
 # ADR-0001: Multi-ecosystem assessment architecture
 
-- **Status:** Proposed
+- **Status:** Accepted architecture invariants; ecosystem-neutral target is partially implemented
 - **Date:** 2026-12-22
 - **Decision owners:** EOSA maintainers
 - **Scope:** Unified source assessment, dependency graph collection, canonical inventory, vulnerability assessment, impact evidence and retained artifacts
