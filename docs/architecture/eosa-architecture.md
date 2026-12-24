@@ -1,0 +1,270 @@
+# EOSA — consolidated system architecture
+
+**Status:** Current-state architecture reconciled against main on 2026-12-24  
+**Repository:** mountaingoat-oss/enterprise-open-source-assurance  
+**Normative companion:** [Architecture decision register](decisions.md)
+
+> This document describes repository-implemented behavior and distinguishes it from target capabilities. It supersedes older overview text where that text describes only the original Gitleaks/OSV-Scanner/Syft prototype.
+
+## 1. Product boundary
+
+Enterprise Open-Source Assurance (EOSA) is an evidence-driven assurance and remediation platform for enterprise adoption and operation of open-source software. It combines source/dependency inventory, advisory intelligence, dependency context, impact analysis, reviewer disposition, remediation candidate discovery, isolated compatibility validation, and dashboard/evidence history.
+
+There are two execution domains:
+
+- **Assessment pipeline:** GitHub Actions orchestrates collection and analysis of a pinned source revision. The unified NiFi workflow is the current end-to-end assessment entry point.
+- **Platform/remediation plane:** FastAPI serves the dashboard and ingestion/read APIs; PostgreSQL persists assessments and finding state. A separate Kubernetes dispatcher creates disposable compatibility worker Jobs.
+
+The customer-controlled execution principle remains the security direction: customer source, credentials, build/test execution, evidence retention, and approval decisions should remain in customer-controlled infrastructure. The current prototype has a private K3s dashboard/API and an allowlisted public-source worker. A provider control plane, customer-installed package, and air-gapped execution are future directions, not current product capabilities.
+
+## 2. System context
+
+~~~mermaid
+flowchart LR
+  SRC["Source repository"] -->|"pinned commit"| CI["GitHub Actions orchestration"]
+  CI --> COL["Syft + Maven + ecosystem discovery"]
+  COL --> INV["Canonical inventory + normalized graphs"]
+  INV --> OSV["Direct OSV + version assessment"]
+  OSV --> ING["Authenticated chunked ingestion"]
+  ING --> API["FastAPI API + dashboard"]
+  API <--> DB[("PostgreSQL")]
+  API --> DISP["Compatibility queue / dispatcher API"]
+  DISP --> K8S["K3s dispatcher"]
+  K8S --> JOB["Disposable validation Job"]
+  JOB -->|"result evidence"| API
+  API --> UI["Authenticated dashboard workspaces"]
+~~~
+
+**Trust boundaries:** source and generated evidence are untrusted; collection runs separately from the API; API validates evidence and does not execute customer build scripts; compatibility workers execute builds in disposable Jobs; database access is server-side; reviewers retain approval authority. GitHub Actions calls HTTPS APIs and never connects directly to PostgreSQL.
+
+## 3. Assessment lifecycle
+
+### Stage 0 — immutable assessment identity
+
+The workflow pins the requested NiFi ref to an immutable commit before launching collectors. The assessment ID is the GitHub Actions run ID. Repository, commit, product, workflow identity, tool/collector versions, timestamps, and schema versions bind downstream evidence. All stage artifacts must refer to the same assessment and source commit.
+
+### Stage 1 — independent evidence collection
+
+The current workflow fans out into three jobs:
+
+- **1A — Syft SBOM:** CycloneDX JSON inventory from the pinned source tree.
+- **1B — Maven graph:** batched Maven reactor/transitive resolver. Module-level selected and omitted occurrences are retained.
+- **1C — repository-wide ecosystem discovery:** filesystem-only scan of the entire source repository for Maven, npm, Yarn, pnpm, Python, Go, and Rust project markers. Discovery is not dependency resolution.
+
+Current integrated graph collectors are Maven and npm. The npm path consumes supported package-lock v2/v3 inputs, derives workspace graphs without installing dependencies, normalizes/merges them, and enriches canonical module associations. Python, Go, Rust, Yarn, and pnpm are discovery-only/unsupported for graph resolution today. Unsupported lockfile formats are surfaced rather than represented as resolved graphs.
+
+~~~mermaid
+flowchart TB
+  PIN["Stage 0: pin source commit + assessment ID"]
+  PIN --> SYFT["1A: Syft CycloneDX SBOM"]
+  PIN --> MAVEN["1B: Maven reactor/transitive graph"]
+  PIN --> DISC["1C: whole-repository ecosystem discovery"]
+  DISC --> NPM["npm package-lock graph normalization"]
+  SYFT --> INV["Stage 2: canonical inventory"]
+  MAVEN --> INV
+  NPM --> INV
+  INV --> OSV["Stage 3: direct OSV per canonical package"]
+  INV --> GR["Normalized Maven/npm graph evidence"]
+  OSV --> DASH["Dashboard + retained evidence"]
+  GR --> DASH
+~~~
+
+### Stage 2 — canonical inventory and graph reconciliation
+
+scripts/canonical_inventory.py builds the assessment-scoped package population from Syft and Maven observations. It retains raw observations and reconciliation status, preserves distinct installed versions and identity metadata, and creates stable assessment-scoped package IDs. Maven identities are represented as ecosystem-aware PURLs, including relevant type/classifier qualifiers.
+
+Maven and npm graph evidence is normalized to evidence/schemas/dependency-graph.schema.json. The shared graph represents modules/workspaces, roots, package nodes, directed edges, dependency scopes, resolution status, source evidence, and canonical package reconciliation. Ecosystem-specific resolvers retain native package-manager semantics.
+
+The npm enrichment step adds module associations to the canonical inventory. One canonical package may have multiple module associations. Unresolved graph-to-inventory mappings remain explicit.
+
+**Authority rule:** canonical inventory is the authoritative package population for vulnerability assessment. Graphs add module/path context; they do not replace the package inventory. Exact ecosystem-aware identity is required; package-name-only or fuzzy matching must not manufacture associations.
+
+### Stage 3 — direct OSV and version assessment
+
+scripts/direct_osv_assessment.py queries OSV using the canonical inventory and enforces exactly one package-level query outcome per canonical package. Outcomes include queried, query_failed, identity_unresolved, and not_supported. A successful zero-advisory result is distinct from failure or missing identity.
+
+For every package/advisory pair, EOSA preserves advisory affected-range/version evidence and evaluates the exact installed version through an ecosystem evaluator. Current evaluator coverage includes Maven and npm, with conservative undetermined behavior. Unsupported range syntax or ambiguous comparisons remain undetermined rather than unaffected.
+
+Advisory matching, version assessment, applicability, reachability, and exploitability are separate dimensions. A package may have multiple advisory matches. A match is not proof of applicability, execution, reachability, or exploitability.
+
+### Stage 4 — impact and module attribution
+
+Maven impact analysis uses the reactor transitive graph and exact Maven coordinate/version matching to map findings to module-local selected dependency paths. Selected paths establish dependency presence only. Omitted/conflicting occurrences remain evidence and are excluded from selected-path traversal. A no-match result is not an unaffected verdict.
+
+The canonical inventory's module associations define remediation scope. The NiFi amqp-client case has two module associations: nifi-code-coverage and nifi-extension-bundles/nifi-graph-bundle/nifi-graph-processors, with different selected/omitted path evidence. Compatibility validation must evaluate every association, preserve conflict/omission context, and not stop at one selected path.
+
+The normalized graph contract is intended to support ecosystem-neutral impact traversal. Current impact implementation is Maven-oriented. npm graph collection and associations exist, but equivalent npm vulnerability-to-module impact and compatibility validation are incomplete until implemented and tested.
+
+### Stage 5 — dashboard ingestion and read models
+
+The workflow uploads canonical inventory and vulnerability assessment in bounded chunks to the EOSA API using HTTPS and a bearer ingestion token. SBOM/advisory evidence and graph snapshots use separate ingestion contracts/endpoints. API validation checks assessment identity, source commit, payload shape, and graph schema/completeness. Graph snapshots are stored separately from finding-register state.
+
+dashboard/app.py is the FastAPI application. It serves static dashboard workspaces and authenticated APIs. SQLite is supported for local development; PostgreSQL is used in K3s. Google OIDC email allowlisting protects browser access; machine ingestion uses a dedicated bearer token. Same-origin protection applies to browser writes, with explicit exceptions for authenticated machine ingestion and internal compatibility routes.
+
+dashboard/inventory_read_model.py provides relational package/advisory read paths. The PostgreSQL read model has package, module-association, observation, finding, query-outcome, and metadata tables. It is populated from retained assessment documents by a separate bounded backfill process. Backfill must preserve source assessment documents and reconcile row counts before processing additional assessments.
+
+### Stage 6 — finding disposition and remediation lifecycle
+
+Scanner/OSV observations are separate from reviewer disposition and remediation progress.
+
+- Disposition: needs_review, applicable, not_applicable, accepted_exception.
+- Remediation: not_started, planned, in_progress, fixed, retest_pending, verified, reopened.
+- A finding absent from a later assessment is not automatically closed.
+- A fix is not verified until retest evidence is recorded.
+- A previously verified finding that reappears can be reopened.
+- Version changes create separate version-specific identities with review-required correlation; records are not silently merged.
+
+The Finding & Remediation Register is the persistent domain record. Reviewer identity, rationale, timestamps, evidence references, and exception review dates are required. It contains sensitive customer evidence.
+
+### Stage 7 — candidate discovery and compatibility validation
+
+Candidate discovery and compatibility validation are distinct:
+
+1. **Candidate discovery:** scripts/remediation/version_intelligence.py consults Maven Central/npm registry metadata and advisory fixed-version events. Output is candidate evidence, not a compatibility verdict.
+2. **Job creation:** API creates a durable job bound to assessment, canonical package, candidate version, source repository, and immutable source commit.
+3. **Dispatch:** separate K3s dispatcher polls authenticated internal API endpoints and creates one disposable Kubernetes Job per request.
+4. **Worker:** scripts/remediation/worker.py checks out an allowlisted public repository at the pinned commit, applies an ecosystem-specific update, resolves dependencies, checks conflicts, builds/tests, generates a fresh Syft SBOM, queries OSV, and submits structured check evidence.
+5. **Aggregation:** API validates required checks and reports passed, failed, inconclusive, or passed_with_warnings. A fully passed required-check set is recommendation-eligible, but recommendation remains null pending human review.
+
+Required checks: dependency_resolution, dependency_conflicts, build, unit_tests, security_reassessment. Optional checks: integration_tests and api_compatibility. Missing required evidence is inconclusive; a failed required check fails the candidate. No automatic merge or approval occurs.
+
+**Maven ownership rules:** edits must be derived from the selected module's own POM and its locally resolvable parent chain. For an empty <relativePath/>, retain the selected module POM and stop local parent traversal. Never fabricate or edit an external parent. If a dependency declaration is absent from the module/parent chain, treat it as a transitive ownership problem and fail closed rather than applying an unscoped version override.
+
+PR #167 implements the empty-relativePath parent-chain correction. It does not solve ownership of the transitive amqp-client dependency across both module associations. The next implementation must resolve actual editable owner(s) for every associated path, validate every affected module, and remain inconclusive if ownership cannot be proven.
+
+### Stage 8 — evidence and audit
+
+Current workflow artifacts have 90-day GitHub Actions retention. Evidence includes source commit, assessment ID, tool/collector metadata, canonical inventory, normalized graphs, OSV query outcomes, advisory/version assessments, and ingestion references. Evidence manifests and schemas exist. The target final validator checks identity consistency, package/query coverage, graph references, module coverage, completeness, dashboard persistence, and artifact digests before marking an assessment complete.
+
+## 4. Deployment architecture
+
+~~~mermaid
+flowchart TB
+  subgraph K3S["K3s cluster"]
+    subgraph A["eosa-api namespace"]
+      API["eosa-api Deployment: FastAPI + UI"]
+      SVC["ClusterIP Service"]
+    end
+    subgraph D["eosa-postgres namespace"]
+      PG["Existing PostgreSQL StatefulSet"]
+      PVC[("Existing 10Gi local-path PVC")]
+      PG --- PVC
+    end
+    subgraph W["eosa-workers namespace"]
+      DISP["Compatibility dispatcher"]
+      RBAC["Namespaced Job RBAC"]
+      JOB["Ephemeral validation Jobs"]
+      NP["Worker NetworkPolicy"]
+      DISP --> JOB
+      DISP --- RBAC
+      JOB --- NP
+    end
+    SVC --> API
+    API --> PG
+    API --> DISP
+    JOB -->|"job-scoped result token"| API
+  end
+  GH["GitHub Actions"] -->|"HTTPS + ingestion token"| SVC
+  USER["Authorised reviewer"] -->|"Google OIDC / HTTPS"| SVC
+  JOB --> EXT["Allowlisted public GitHub, registries, OSV"]
+~~~
+
+Repository deployment facts:
+
+- API namespace eosa-api; Deployment eosa-api; ClusterIP Service.
+- PostgreSQL is an existing instance in eosa-postgres; do not create another StatefulSet/PVC. Database: eosa.
+- Worker namespace eosa-workers; dispatcher has namespaced Job create/get/list/delete permissions.
+- Worker Jobs run non-root, drop capabilities, disable privilege escalation, have no service-account token, use resource/deadline limits, and are TTL-cleaned.
+- Worker repositories are explicitly allowlisted and public-only; private source checkout is not implemented.
+- API and worker have separate Dockerfiles and publish workflows. They are distinct runtime artifacts.
+- GitHub Actions calls API endpoints; it never connects directly to PostgreSQL.
+- API Service is ClusterIP-only in the checked-in manifest. HTTPS ingress/tunnel and OAuth redirect configuration are deployment prerequisites.
+- PostgreSQL local-path storage is node-local; off-node backup and restore validation are required. Do not delete/recreate the existing PVC.
+
+## 5. Architecture invariants
+
+1. One immutable source commit and assessment ID bind all evidence.
+2. Canonical inventory is the sole authoritative package population for Stage 3.
+3. Every canonical package has exactly one query outcome, including unresolved/unsupported/failure.
+4. Ecosystem collectors/evaluators preserve native semantics.
+5. Exact ecosystem-aware identity is required for graph reconciliation.
+6. One package can map to multiple modules and paths; preserve all associations.
+7. Selected and omitted occurrences are both retained; selected-path traversal excludes omitted edges.
+8. Advisory match, version applicability, module dependency presence, code reachability, exploitability, disposition, remediation, and verification are distinct.
+9. Candidate discovery is not compatibility proof.
+10. Compatibility covers every canonical module association and fails closed when edit ownership is uncertain.
+11. API processes evidence and orchestrates jobs; isolated workers execute builds/tests.
+12. No automatic risk acceptance, dependency PR merge, or remediation closure.
+13. Assessment documents are immutable source evidence; read models are derived/backfilled separately.
+14. Customer control of source, execution, credentials, evidence, signing, and approval is the long-term trust model.
+
+## 6. Implementation status
+
+| Capability | Evidence | State |
+|---|---|---|
+| Unified NiFi assessment | .github/workflows/eosa-unified-assessment.yml | Implemented |
+| Syft CycloneDX SBOM | Stage 1A | Implemented |
+| Maven reactor graph | Maven resolver workflow/scripts | Implemented |
+| Whole-repository ecosystem discovery | scripts/discover_ecosystem_projects.py | Implemented |
+| npm package-lock graph | scripts/normalize_npm_dependency_graph.py | Implemented for supported formats |
+| Python/Go/Rust/Yarn/pnpm graph resolution | Discovery only | Not implemented |
+| Canonical inventory | scripts/canonical_inventory.py | Implemented |
+| Direct OSV per canonical package | scripts/direct_osv_assessment.py | Implemented |
+| Maven/npm version assessment | scripts/vulnerability_applicability.py | Implemented with limitations |
+| Maven module impact | scripts/vulnerability_impact.py | Implemented; dependency-presence evidence |
+| npm module associations | scripts/enrich_canonical_inventory_npm.py | Implemented |
+| npm equivalent impact engine | No equivalent integrated engine | Incomplete |
+| Dashboard/API | dashboard/app.py and dashboard/static | Implemented prototype |
+| PostgreSQL inventory read model | migration, read model, backfill script | Implemented; operational migration/backfill required |
+| Finding/remediation register | scripts/finding_register.py and API | Implemented prototype |
+| Candidate version discovery | scripts/remediation/version_intelligence.py | Implemented for Maven/npm |
+| Compatibility dispatcher/worker | scripts/remediation/* and deploy/compatibility-workers.yaml | Implemented prototype with limits |
+| Multi-module Maven transitive ownership | PR #167 and worker | Incomplete; fail-closed |
+| Private worker source checkout | Not in worker contract | Not implemented |
+| Cross-stage final completeness gate | Partial stage checks/manifests | Further hardening required |
+| Customer-hosted/air-gapped product | Architecture docs only | Future direction |
+
+## 7. Known risks and limits
+
+- Older docs describe earlier prototype states; use this consolidated architecture and decisions register for current state.
+- Maven/npm graph collection exists; other ecosystems are discovery-only.
+- npm collection is lockfile-based and avoids dependency installation.
+- Maven/npm version evaluators have ecosystem-specific limitations; unknown semantics remain undetermined.
+- Maven impact analysis is more complete than npm impact analysis.
+- Graph snapshots are stored as JSON documents; relational graph indexing/object storage may be needed at scale.
+- Inventory read-model migration/backfill is operationally separate from immutable source assessment records.
+- Worker is public-repository-only; private credentials are not implemented.
+- Worker NetworkPolicy allows public TCP 80/443 rather than FQDN allowlisting.
+- No complete lease expiry/requeue recovery exists for abrupt worker/node loss.
+- Worker stores SBOM digest/metadata; full SBOM retention in external artifact storage remains incomplete.
+- Multi-module/transitive Maven ownership for amqp-client remains unresolved. PR #167 is a narrow parent-chain correctness fix.
+- A passed compatibility job still requires human review.
+
+## 8. Repository map
+
+- .github/workflows/: assessment orchestration, reusable collectors, CI, image publishing, evidence replay/import.
+- scripts/: inventory, discovery, graph normalization, OSV, impact, ingestion, evidence, finding register, remediation intelligence/worker.
+- evidence/schemas/: graph, finding, triage, manifest contracts.
+- dashboard/app.py: FastAPI, OIDC, ingestion, graph/read APIs, finding/remediation/compatibility APIs.
+- dashboard/inventory_read_model.py and dashboard/migrations/: relational inventory/advisory read model.
+- dashboard/static/: overview, advisories, compatibility, remediation UI.
+- deploy/: API, dispatcher, worker namespace, RBAC, NetworkPolicy and K3s configuration.
+- docs/architecture/: component designs and ADRs.
+- tests/: pipeline, inventory, graph, OSV, dashboard and worker tests.
+
+## 9. Related documents
+
+- [Architecture decisions](decisions.md)
+- [ADR-0001 — Multi-ecosystem assessment](adr-0001-multi-ecosystem-assessment-architecture.md)
+- [Unified NiFi assessment](unified-nifi-assessment.md)
+- [Direct OSV/version assessment](direct-osv-version-assessment.md)
+- [Vulnerability-to-module impact](vulnerability-module-impact.md)
+- [Finding lifecycle](finding-lifecycle.md)
+- [Persistent Finding & Remediation Register](finding-register.md)
+- [Remediation Engine v1](remediation-engine-v1.md)
+- [Compatibility validation](compatibility-validation-v1.md)
+- [K3s compatibility workers](k3s-compatibility-workers.md)
+- [Dashboard v2](dashboard-v2.md)
+- [Customer-controlled execution](customer-controlled-execution.md)
+- [K3s API/PostgreSQL deployment](../deployment/k3s-postgres-migration.md)
+- [Project context and recent decisions](../../project-context.md)
