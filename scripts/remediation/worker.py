@@ -148,6 +148,29 @@ def _selected_maven_modules(root: Path, dependency_context: dict) -> list[dict]:
                                 "module_name": path.get("module_name"), "pom": str(pom)}
     return list(modules.values())
 
+def _maven_module_snapshot(root: Path, modules: list[dict]) -> tuple[dict, dict]:
+    snapshots, logs = {}, []
+    for module in modules:
+        result = _run(["mvn", "-B", "-ntp", "-f", module["pom"], "dependency:tree", "-Dverbose"], root, 1200)
+        logs.append({"module_path": module["module_path"], "returncode": result["returncode"], "output": result["output"][-12000:]})
+        if result["returncode"] != 0:
+            raise RuntimeError("Maven dependency resolution failed for " + module["module_path"] + ": " + result["output"][-2000:])
+        components = _maven_components_from_tree(result["output"])
+        snapshots[module["module_path"]] = {"components": sorted({item["purl"]: item["version"] for item in components}.items())}
+    return snapshots, {"modules": logs}
+
+def _diff_maven_snapshots(original: dict, candidate: dict) -> dict:
+    changes = {}
+    for module_path in sorted(set(original) | set(candidate)):
+        before = dict(original.get(module_path, {}).get("components", []))
+        after = dict(candidate.get(module_path, {}).get("components", []))
+        changes[module_path] = {
+            "added": [{"purl": key, "version": after[key]} for key in sorted(after.keys() - before.keys())],
+            "removed": [{"purl": key, "version": before[key]} for key in sorted(before.keys() - after.keys())],
+            "version_changes": [{"purl": key, "from": before[key], "to": after[key]} for key in sorted(before.keys() & after.keys()) if before[key] != after[key]]
+        }
+    return changes
+
 def _update_npm(root: Path, package: dict, version: str) -> dict:
     name = package.get("name")
     namespace = package.get("namespace")
