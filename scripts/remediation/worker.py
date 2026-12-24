@@ -126,25 +126,37 @@ def _fresh_sbom(root: Path, output: Path) -> tuple[dict, dict]:
 
 
 def _osv_reassess(components: list[dict]) -> tuple[dict, dict]:
-    findings, queried, skipped, errors = [], 0, 0, []
+    findings, queries, skipped, errors = [], [], 0, []
     for component in components:
-        purl = component.get("purl")
-        version = component.get("version")
+        purl, version = component.get("purl"), component.get("version")
         if not purl or not version:
             skipped += 1
             continue
+        queries.append({"package": {"purl": purl}, "version": version})
+    if len(queries) > 5000:
+        return {"queried_components": 0, "skipped_components": skipped,
+                "vulnerability_matches": [], "errors": ["SBOM exceeds the 5000-component OSV query safety limit"]}, \
+               _check("inconclusive", "SBOM exceeds the configured OSV query safety limit.")
+    queried = 0
+    for offset in range(0, len(queries), 100):
+        batch = queries[offset:offset + 100]
         try:
-            result = _http_json("https://api.osv.dev/v1/query", {"package": {"purl": purl}, "version": version})
-            queried += 1
-            for vuln in result.get("vulns") or []:
-                findings.append({"purl": purl, "version": version, "id": vuln.get("id"),
-                                 "modified": vuln.get("modified")})
+            response = _http_json("https://api.osv.dev/v1/querybatch", {"queries": batch})
+            results = response.get("results")
+            if not isinstance(results, list) or len(results) != len(batch):
+                raise ValueError("OSV querybatch response count did not match request count")
+            queried += len(batch)
+            for query, result in zip(batch, results):
+                for vuln in (result or {}).get("vulns") or []:
+                    findings.append({"purl": query["package"]["purl"],
+                                     "version": query["version"], "id": vuln.get("id"),
+                                     "modified": vuln.get("modified")})
         except (HTTPError, URLError, TimeoutError, OSError, ValueError) as exc:
             errors.append(str(exc)[:500])
     report = {"queried_components": queried, "skipped_components": skipped,
               "vulnerability_matches": findings, "errors": errors}
     if errors:
-        check = _check("inconclusive", f"OSV reassessment had {len(errors)} query errors; {queried} components queried.")
+        check = _check("inconclusive", f"OSV reassessment had {len(errors)} batch errors; {queried} components queried.")
     elif findings:
         check = _check("failed", f"Fresh OSV reassessment found {len(findings)} vulnerability matches.")
     elif queried == 0:
@@ -152,7 +164,6 @@ def _osv_reassess(components: list[dict]) -> tuple[dict, dict]:
     else:
         check = _check("passed", f"No OSV matches returned for {queried} queried components; {skipped} components lacked a versioned PURL.")
     return report, check
-
 
 def execute(job: dict) -> dict:
     job_id, candidate = job["job_id"], job["candidate_version"]
