@@ -20,7 +20,7 @@ class CompatibilityWorkerUnitTests(unittest.TestCase):
                 worker._safe_repo("https://github.com/mountaingoat-oss/nifi")
 
     def test_osv_reassessment_passes_when_no_matches(self):
-        with patch.object(worker, "_http_json", return_value={"vulns": []}):
+        with patch.object(worker, "_http_json", return_value={"results": [{"vulns": []}]}):
             report, check = worker._osv_reassess([
                 {"purl": "pkg:maven/org.example/demo@1.2.3", "version": "1.2.3"}
             ])
@@ -29,7 +29,7 @@ class CompatibilityWorkerUnitTests(unittest.TestCase):
         self.assertEqual(report["vulnerability_matches"], [])
 
     def test_osv_reassessment_fails_when_a_match_is_found(self):
-        with patch.object(worker, "_http_json", return_value={"vulns": [{"id": "GHSA-example"}]}):
+        with patch.object(worker, "_http_json", return_value={"results": [{"vulns": [{"id": "GHSA-example"}]}]}):
             report, check = worker._osv_reassess([
                 {"purl": "pkg:npm/demo@1.2.3", "version": "1.2.3"}
             ])
