@@ -1679,6 +1679,26 @@ def create_compatibility_job(assessment_id: str, package_id: str,
             "status": "queued", "execution": "customer_controlled_worker_required"}
 
 
+@app.get("/api/assessments/{assessment_id}/packages/{package_id}/compatibility-jobs")
+def list_package_compatibility_jobs(assessment_id: str, package_id: str,
+                                    user: str = Depends(current_user)):
+    """List persisted validation jobs for a package in an immutable assessment."""
+    with database() as conn:
+        rows = conn.execute(text("""
+            SELECT job_id, candidate_version, source_commit, status, result_document,
+                   created_at, updated_at
+            FROM compatibility_jobs
+            WHERE assessment_id=:assessment AND package_id=:package
+            ORDER BY created_at DESC
+        """), {"assessment": assessment_id, "package": package_id}).all()
+    return {"assessment_id": assessment_id, "package_id": package_id, "jobs": [
+        {"job_id": row[0], "candidate_version": row[1], "source_commit": row[2],
+         "status": row[3], "result": json.loads(row[4]),
+         "created_at": str(row[5]), "updated_at": str(row[6])}
+        for row in rows
+    ]}
+
+
 @app.get("/api/compatibility/jobs/{job_id}")
 def get_compatibility_job(job_id: str, user: str = Depends(current_user)):
     with database() as conn:
