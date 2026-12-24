@@ -119,8 +119,8 @@ def _maven_components_from_tree(output: str) -> list[dict]:
     """Convert resolved Maven dependency-tree coordinates into CycloneDX components."""
     components, seen = [], set()
     for line in output.splitlines():
-        value = re.sub(r"^\\s*\\[INFO\\]\\s*", "", line).strip()
-        value = re.sub(r"^[|+\\\\- ]+", "", value)
+        value = line.split("[INFO]", 1)[-1].strip()
+        value = value.lstrip("|+\\\\- ").strip()
         value = value.split(" (", 1)[0].strip()
         parts = value.split(":")
         if len(parts) == 5:
