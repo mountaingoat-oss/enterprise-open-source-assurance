@@ -77,7 +77,7 @@ def main() -> None:
                 restart_policy="Never", automount_service_account_token=False,
                 containers=[container],
                 security_context=client.V1PodSecurityContext(
-                    run_as_non_root=True, run_as_user=10001, seccomp_profile={"type": "RuntimeDefault"}))
+                    run_as_non_root=True, run_as_user=10001, seccomp_profile=client.V1SeccompProfile(type="RuntimeDefault")))
             job_spec = client.V1Job(
                 metadata=client.V1ObjectMeta(name=name, namespace=NAMESPACE,
                     labels={"app": "eosa-compatibility-worker", "eosa-job-id": job_id}),
