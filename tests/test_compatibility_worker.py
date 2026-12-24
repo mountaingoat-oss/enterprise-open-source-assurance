@@ -28,6 +28,32 @@ class CompatibilityWorkerUnitTests(unittest.TestCase):
         self.assertEqual(len(components), 2)
         self.assertEqual(components[0]["purl"], "pkg:maven/org.example/library@1.2.3")
 
+    def test_maven_property_update_refuses_downgrade(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "pom.xml").write_text("""<project><properties><amqp-client.version>5.38.0</amqp-client.version></properties><dependencyManagement><dependencies><dependency><groupId>com.rabbitmq</groupId><artifactId>amqp-client</artifactId><version>${amqp-client.version}</version></dependency></dependencies></dependencyManagement></project>""")
+            with self.assertRaisesRegex(RuntimeError, "not newer"):
+                worker._update_maven(root, {"namespace": "com.rabbitmq", "name": "amqp-client"}, "5.37.0")
+            self.assertIn("<amqp-client.version>5.38.0</amqp-client.version>", (root / "pom.xml").read_text())
+
+    def test_maven_property_update_changes_only_managed_property(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            pom = root / "pom.xml"
+            pom.write_text("""<project><properties><amqp-client.version>5.38.0</amqp-client.version></properties><dependencyManagement><dependencies><dependency><groupId>com.rabbitmq</groupId><artifactId>amqp-client</artifactId><version>${amqp-client.version}</version></dependency></dependencies></dependencyManagement></project>""")
+            with patch.object(worker, "_run", return_value={"returncode": 0, "output": " M pom.xml"}):
+                update, evidence = worker._update_maven(root, {"namespace": "com.rabbitmq", "name": "amqp-client"}, "5.39.0")
+            self.assertIn("<amqp-client.version>5.39.0</amqp-client.version>", pom.read_text())
+            self.assertEqual(evidence["maven_declaration"]["previous_version"], "5.38.0")
+            self.assertEqual(evidence["maven_declaration"]["candidate_version"], "5.39.0")
+
+    def test_maven_transitive_dependency_without_declaration_is_not_injected(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "pom.xml").write_text("<project><dependencies></dependencies></project>")
+            with self.assertRaisesRegex(RuntimeError, "refusing an unscoped override"):
+                worker._update_maven(root, {"namespace": "com.rabbitmq", "name": "amqp-client"}, "5.39.0")
+
     def test_candidate_version_rejects_argument_like_values(self):
         with self.assertRaises(ValueError):
             worker._validated_version("--exec=unsafe")
