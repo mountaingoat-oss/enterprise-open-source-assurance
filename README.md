@@ -83,6 +83,10 @@ An OSV result indicating that no supported packages were detected is a coverage 
 - Automatic modification of customer or upstream source code.
 - Production penetration testing or active runtime probing without explicit scope and authorisation.
 
+## Architecture documentation
+
+Start with the [EOSA system and technology architecture](docs/architecture/system-overview.md) and the [architecture documentation index](docs/architecture/README.md). Architecture pages embed rendered Mermaid diagrams and document implemented behavior, trust boundaries, and known limitations. The [project context](project-context.md) records durable decisions and must be updated alongside material architecture changes.
+
 ## Repository layout
 
 ```text
