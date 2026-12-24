@@ -1823,6 +1823,45 @@ def submit_worker_result(job_id: str, request: CompatibilityResultRequest, http_
     return {"job_id":job_id, **result}
 
 
+@app.post("/api/internal/compatibility/jobs/{job_id}/release")
+def release_compatibility_claim(job_id: str, request: Request):
+    """Return a claimed job to the queue when Kubernetes Job creation failed."""
+    _worker_bearer(request, EOSA_WORKER_DISPATCHER_TOKEN)
+    with database() as conn:
+        row = conn.execute(text("SELECT result_document FROM compatibility_jobs WHERE job_id=:job AND status='running'"),
+                           {"job":job_id}).first()
+        if row is None:
+            raise HTTPException(409, "Only a running job claim can be released")
+        document = json.loads(row[0])
+        document.pop("worker_token_hash", None)
+        document["status"] = "queued"
+        updated = conn.execute(text("""UPDATE compatibility_jobs SET status='queued',
+            result_document=:doc,updated_at=CURRENT_TIMESTAMP WHERE job_id=:job AND status='running'"""),
+            {"doc":json.dumps(document),"job":job_id}).rowcount
+        if updated != 1:
+            raise HTTPException(409, "Job state changed before claim release")
+    return {"job_id":job_id,"status":"queued"}
+
+
+@app.post("/api/internal/compatibility/jobs/{job_id}/dispatcher-failure")
+def mark_compatibility_dispatcher_failure(job_id: str, request: Request):
+    """Fail closed when a Kubernetes validation Job exits without submitting evidence."""
+    _worker_bearer(request, EOSA_WORKER_DISPATCHER_TOKEN)
+    with database() as conn:
+        row = conn.execute(text("SELECT result_document FROM compatibility_jobs WHERE job_id=:job AND status='running'"),
+                           {"job":job_id}).first()
+        if row is None:
+            return {"job_id":job_id,"status":"unchanged"}
+        document = json.loads(row[0])
+        document.pop("worker_token_hash", None)
+        document.update({"status":"inconclusive","recommendation":None,
+                         "reason":"Kubernetes validation Job failed or expired before authenticated evidence submission."})
+        updated = conn.execute(text("""UPDATE compatibility_jobs SET status='inconclusive',
+            result_document=:doc,updated_at=CURRENT_TIMESTAMP WHERE job_id=:job AND status='running'"""),
+            {"doc":json.dumps(document),"job":job_id}).rowcount
+    return {"job_id":job_id,"status":"inconclusive" if updated else "unchanged"}
+
+
 @app.post("/api/graphs/ingest/github")
 async def ingest_graph_from_github(request: Request):
     """Persist an immutable, complete dependency-graph snapshot separately from findings."""
