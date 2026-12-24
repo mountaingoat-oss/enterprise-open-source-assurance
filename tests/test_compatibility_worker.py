@@ -67,6 +67,37 @@ class CompatibilityWorkerUnitTests(unittest.TestCase):
             self.assertEqual(evidence["maven_declaration"]["previous_version"], "5.38.0")
             self.assertEqual(evidence["maven_declaration"]["candidate_version"], "5.39.0")
 
+    def test_maven_property_owner_is_resolved_from_selected_module_parent_chain(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            module = root / "modules" / "selected"
+            module.mkdir(parents=True)
+            (root / "pom.xml").write_text("""<project><modelVersion>4.0.0</modelVersion><groupId>org.example</groupId><artifactId>root</artifactId><version>1</version><properties><shared.version>1.0.0</shared.version></properties></project>""")
+            module_pom = module / "pom.xml"
+            module_pom.write_text("""<project><modelVersion>4.0.0</modelVersion><parent><groupId>org.example</groupId><artifactId>root</artifactId><version>1</version><relativePath>../../pom.xml</relativePath></parent><artifactId>selected</artifactId><properties><shared.version>1.0.0</shared.version></properties><dependencyManagement><dependencies><dependency><groupId>org.example</groupId><artifactId>library</artifactId><version>${shared.version}</version></dependency></dependencies></dependencyManagement></project>""")
+            context = {"package_id": "canonical-package-id", "purl": "pkg:maven/org.example/library@1.0.0",
+                       "selected_paths": [{"module_path": "modules/selected", "nodes": [{"purl": "pkg:maven/org.example/library@1.0.0"}]}]}
+            package = {"namespace": "org.example", "name": "library", "purl": context["purl"]}
+            with patch.object(worker, "_run", return_value={"returncode": 0, "output": " M modules/selected/pom.xml"}):
+                _, evidence = worker._update_maven(root, package, "1.1.0", context)
+            self.assertIn("<shared.version>1.1.0</shared.version>", module_pom.read_text())
+            self.assertIn("<shared.version>1.0.0</shared.version>", (root / "pom.xml").read_text())
+            self.assertEqual(evidence["maven_declarations"][0]["pom"], "modules/selected/pom.xml")
+
+    def test_maven_parent_property_owner_is_used_when_child_does_not_override(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            module = root / "modules" / "selected"
+            module.mkdir(parents=True)
+            (root / "pom.xml").write_text("""<project><modelVersion>4.0.0</modelVersion><groupId>org.example</groupId><artifactId>root</artifactId><version>1</version><properties><library.version>1.0.0</library.version></properties><dependencyManagement><dependencies><dependency><groupId>org.example</groupId><artifactId>library</artifactId><version>${library.version}</version></dependency></dependencies></dependencyManagement></project>""")
+            (module / "pom.xml").write_text("""<project><modelVersion>4.0.0</modelVersion><parent><groupId>org.example</groupId><artifactId>root</artifactId><version>1</version><relativePath>../../pom.xml</relativePath></parent><artifactId>selected</artifactId></project>""")
+            context = {"package_id": "canonical-package-id", "purl": "pkg:maven/org.example/library@1.0.0",
+                       "selected_paths": [{"module_path": "modules/selected", "nodes": [{"purl": "pkg:maven/org.example/library@1.0.0"}]}]}
+            package = {"namespace": "org.example", "name": "library", "purl": context["purl"]}
+            with patch.object(worker, "_run", return_value={"returncode": 0, "output": " M pom.xml"}):
+                _, evidence = worker._update_maven(root, package, "1.1.0", context)
+            self.assertIn("<library.version>1.1.0</library.version>", (root / "pom.xml").read_text())
+            self.assertEqual(evidence["maven_declarations"][0]["pom"], "pom.xml")
     def test_maven_transitive_dependency_without_declaration_is_not_injected(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
