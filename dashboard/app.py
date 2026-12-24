@@ -1667,9 +1667,41 @@ def create_compatibility_job(assessment_id: str, package_id: str,
         if package_id not in known_ids:
             raise HTTPException(404, "Package identity was not found in this assessment inventory")
         source_commit = str(evidence[0])
+        package = next((item for item in packages
+                        if isinstance(item, dict)
+                        and str(item.get("package_id") or item.get("id") or "") == package_id), None)
+        if package is None:
+            raise HTTPException(404, "Package identity was not found in this assessment inventory")
+
+        # Resolve the repository once, when a user creates the job. PostgreSQL
+        # extracts this scalar in the database so the API never materializes the
+        # potentially large normalized graph during dispatcher polling.
+        if IS_POSTGRES:
+            repository_rows = conn.execute(text("""
+                SELECT DISTINCT COALESCE(
+                    graph_document::jsonb ->> 'source_repository',
+                    graph_document::jsonb -> 'metadata' ->> 'source_repository'
+                )
+                FROM normalized_graph_snapshots
+                WHERE assessment_id=:id
+            """), {"id": assessment_id}).all()
+            repositories = {str(row[0]).strip() for row in repository_rows if row[0]}
+        else:
+            graph_rows = conn.execute(text("""
+                SELECT graph_document FROM normalized_graph_snapshots
+                WHERE assessment_id=:id
+            """), {"id": assessment_id}).all()
+            repositories = {
+                value for row in graph_rows
+                if (value := _graph_source_repository(row[0]))
+            }
+        if len(repositories) != 1:
+            raise HTTPException(422, "Assessment must have exactly one validated source repository")
+        source_repository = next(iter(repositories))
         job_id = str(uuid.uuid4())
         initial = {"status": "queued", "candidate_version": request.candidate_version,
-                   "source_commit": source_commit, "checks": {}, "recommendation": None}
+                   "source_commit": source_commit, "source_repository": source_repository,
+                   "package": package, "checks": {}, "recommendation": None}
         conn.execute(text("""INSERT INTO compatibility_jobs
             (job_id,assessment_id,package_id,candidate_version,source_commit,status,result_document,created_by)
             VALUES (:job,:assessment,:package,:candidate,:commit,'queued',:document,:user)"""),
@@ -1755,44 +1787,52 @@ def claim_compatibility_job(request: Request):
     if not allowed:
         raise HTTPException(503, "EOSA_ALLOWED_SOURCE_REPOSITORIES is not configured")
     with database() as conn:
-        rows = conn.execute(text("""
-            SELECT j.job_id,j.assessment_id,j.package_id,j.candidate_version,j.source_commit,
-                   j.result_document,i.inventory_document,g.graph_document
-            FROM compatibility_jobs j
-            JOIN assessment_inventory i ON i.assessment_id=j.assessment_id
-            LEFT JOIN normalized_graph_snapshots g ON g.assessment_id=j.assessment_id
-            WHERE j.status='queued' ORDER BY j.created_at ASC LIMIT 20
-        """)).all()
-        for row in rows:
-            job_id, assessment_id, package_id, candidate, commit, result_doc, inventory_doc, graph_doc = row
-            source_repo = _graph_source_repository(graph_doc) if graph_doc else None
-            if not source_repo or source_repo not in allowed:
-                reason = ("Assessment source repository is missing from normalized graph evidence."
-                          if not source_repo else "Assessment source repository is not in EOSA_ALLOWED_SOURCE_REPOSITORIES.")
-                conn.execute(text("""UPDATE compatibility_jobs SET status='inconclusive',
-                    result_document=:doc,updated_at=CURRENT_TIMESTAMP
-                    WHERE job_id=:job AND status='queued'"""), {
-                    "job":job_id,"doc":json.dumps({"status":"inconclusive","reason":reason,"recommendation":None})})
-                continue
-            inventory = json.loads(inventory_doc)
-            package = next((p for p in inventory.get("canonical_packages", [])
-                            if isinstance(p, dict) and str(p.get("package_id") or p.get("id") or "") == package_id), None)
-            if package is None:
-                conn.execute(text("""UPDATE compatibility_jobs SET status='inconclusive',
-                    result_document=:doc,updated_at=CURRENT_TIMESTAMP
-                    WHERE job_id=:job AND status='queued'"""), {
-                    "job":job_id,"doc":json.dumps({"status":"inconclusive","reason":"Package missing from canonical inventory","recommendation":None})})
-                continue
-            job_token = secrets.token_urlsafe(32)
-            result = json.loads(result_doc)
-            result.update({"status":"running","worker_token_hash":hashlib.sha256(job_token.encode()).hexdigest()})
-            updated = conn.execute(text("""UPDATE compatibility_jobs SET status='running',
+        lock_clause = " FOR UPDATE SKIP LOCKED" if IS_POSTGRES else ""
+        row = conn.execute(text("""
+            SELECT job_id,assessment_id,package_id,candidate_version,source_commit,result_document
+            FROM compatibility_jobs
+            WHERE status='queued'
+            ORDER BY created_at ASC
+            LIMIT 1
+        """ + lock_clause)).first()
+        if row is None:
+            return {"job": None}
+
+        job_id, assessment_id, package_id, candidate, commit, result_doc = row
+        result = json.loads(result_doc)
+        source_repo = result.get("source_repository")
+        package = result.get("package")
+        if not isinstance(source_repo, str) or source_repo not in allowed:
+            reason = ("Queued job is missing its captured source repository metadata."
+                      if not source_repo else
+                      "Assessment source repository is not in EOSA_ALLOWED_SOURCE_REPOSITORIES.")
+            result.update({"status":"inconclusive","reason":reason,"recommendation":None})
+            conn.execute(text("""UPDATE compatibility_jobs SET status='inconclusive',
                 result_document=:doc,updated_at=CURRENT_TIMESTAMP
-                WHERE job_id=:job AND status='queued'"""), {"doc":json.dumps(result),"job":job_id}).rowcount
-            if updated == 1:
-                return {"job":{"job_id":job_id,"assessment_id":assessment_id,"package_id":package_id,
-                    "candidate_version":candidate,"source_commit":commit,"source_repository":source_repo,
-                    "package":package,"worker_token":job_token}}
+                WHERE job_id=:job AND status='queued'"""),
+                {"job":job_id,"doc":json.dumps(result)})
+            return {"job": None}
+        if not isinstance(package, dict):
+            result.update({"status":"inconclusive","reason":"Queued job is missing its captured package metadata.",
+                           "recommendation":None})
+            conn.execute(text("""UPDATE compatibility_jobs SET status='inconclusive',
+                result_document=:doc,updated_at=CURRENT_TIMESTAMP
+                WHERE job_id=:job AND status='queued'"""),
+                {"job":job_id,"doc":json.dumps(result)})
+            return {"job": None}
+
+        job_token = secrets.token_urlsafe(32)
+        result.update({"status":"running",
+                       "worker_token_hash":hashlib.sha256(job_token.encode()).hexdigest()})
+        updated = conn.execute(text("""UPDATE compatibility_jobs SET status='running',
+            result_document=:doc,updated_at=CURRENT_TIMESTAMP
+            WHERE job_id=:job AND status='queued'"""),
+            {"doc":json.dumps(result),"job":job_id}).rowcount
+        if updated != 1:
+            return {"job": None}
+        return {"job":{"job_id":job_id,"assessment_id":assessment_id,"package_id":package_id,
+            "candidate_version":candidate,"source_commit":commit,"source_repository":source_repo,
+            "package":package,"worker_token":job_token}}
     return {"job":None}
 
 

@@ -2,6 +2,7 @@ import json
 import os
 import tempfile
 import unittest
+from unittest.mock import patch
 
 _tmp = tempfile.TemporaryDirectory()
 os.environ["AUTH_DISABLED"] = "true"
@@ -611,6 +612,61 @@ class DashboardApiTests(unittest.TestCase):
                 "SELECT COUNT(*) FROM assessment_upload_chunks WHERE assessment_id=:id"),
                 {"id": assessment_id}).scalar_one()
         self.assertEqual(remaining, 0)
+
+    def test_compatibility_claim_uses_captured_job_metadata(self):
+        assessment_id = "compatibility-claim-metadata-test"
+        package = {"package_id": "pkg-1", "name": "demo", "version": "1.0.0",
+                   "ecosystem": "npm", "purl": "pkg:npm/demo@1.0.0"}
+        commit = "b" * 40
+        graph = {"source_repository": "mountaingoat-oss/nifi"}
+        with dashboard_module.database() as conn:
+            conn.execute(dashboard_module.text("""
+                INSERT INTO assessment_inventory
+                (assessment_id,source_commit,product,inventory_document,vulnerability_document)
+                VALUES (:id,:commit,:product,:inventory,:vulnerabilities)
+            """), {"id": assessment_id, "commit": commit, "product": "test",
+                  "inventory": json.dumps({"canonical_packages": [package]}),
+                  "vulnerabilities": json.dumps({"findings": []})})
+            conn.execute(dashboard_module.text("""
+                INSERT INTO assessment_evidence
+                (assessment_id,source_commit,product,evidence_document)
+                VALUES (:id,:commit,:product,:document)
+            """), {"id": assessment_id, "commit": commit, "product": "test",
+                  "document": json.dumps({"sbom": {}, "reconciliation": {}, "normalisation": {}})})
+            conn.execute(dashboard_module.text("""
+                INSERT INTO normalized_graph_snapshots
+                (assessment_id,ecosystem,source_commit,product,graph_document,module_count,node_count,edge_count)
+                VALUES (:id,'npm',:commit,'test',:graph,0,0,0)
+            """), {"id": assessment_id, "commit": commit, "graph": json.dumps(graph)})
+
+        created = self.client.post(
+            f"/api/assessments/{assessment_id}/packages/pkg-1/compatibility",
+            json={"candidate_version": "1.2.0"})
+        self.assertEqual(created.status_code, 200, created.text)
+
+        # A claim must be self-contained: removing the source documents after
+        # creation must not affect dispatcher polling or require large joins.
+        with dashboard_module.database() as conn:
+            conn.execute(dashboard_module.text(
+                "DELETE FROM assessment_inventory WHERE assessment_id=:id"),
+                {"id": assessment_id})
+            conn.execute(dashboard_module.text(
+                "DELETE FROM normalized_graph_snapshots WHERE assessment_id=:id"),
+                {"id": assessment_id})
+
+        dashboard_module.EOSA_WORKER_DISPATCHER_TOKEN = "test-dispatcher-token"
+        with patch.dict(os.environ, {"EOSA_ALLOWED_SOURCE_REPOSITORIES": "mountaingoat-oss/nifi"}):
+            claimed = self.client.post(
+                "/api/internal/compatibility/claim",
+                headers={"Authorization": "Bearer test-dispatcher-token"})
+        self.assertEqual(claimed.status_code, 200, claimed.text)
+        job = claimed.json()["job"]
+        self.assertEqual(job["package"], package)
+        self.assertEqual(job["source_repository"], "mountaingoat-oss/nifi")
+        self.assertEqual(job["candidate_version"], "1.2.0")
+        self.assertTrue(job["worker_token"])
+        status = self.client.get(f"/api/compatibility/jobs/{created.json()['job_id']}")
+        self.assertEqual(status.json()["status"], "running")
 
 if __name__ == "__main__":
     unittest.main()
