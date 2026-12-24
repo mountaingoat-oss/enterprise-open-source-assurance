@@ -316,34 +316,48 @@ def execute(job: dict) -> dict:
         evidence["checked_out_commit"] = actual
 
         if ecosystem in {"maven", "mvn"} or str(package.get("purl") or "").startswith("pkg:maven/"):
-            update, declaration = _update_maven(root, package, candidate)
+            dependency_context = job.get("dependency_context") or {}
+            selected_modules = _selected_maven_modules(root, dependency_context)
+            original_graph, original_logs = _maven_module_snapshot(root, selected_modules)
+            evidence["original_dependency_graph"] = original_graph
+            evidence["original_dependency_resolution"] = original_logs
+            update, declaration = _update_maven(root, package, candidate, dependency_context)
             evidence["candidate_update"] = update["output"][-10000:]
             evidence.update(declaration)
-            resolution = _run(["mvn", "-B", "-ntp", "dependency:tree", "-Dverbose"], root, 1200)
-            resolved_components = _maven_components_from_tree(resolution["output"])
-            evidence["maven_resolved_component_count"] = len(resolved_components)
-            checks["dependency_resolution"] = _check("passed" if resolution["returncode"] == 0 else "failed",
-                "Maven dependency tree completed." if resolution["returncode"] == 0 else "Maven dependency resolution failed.",
-                [resolution["output"][-5000:]])
-            conflict_markers = ("omitted for conflict", "version conflict")
-            conflict_seen = any(marker in resolution["output"].lower() for marker in conflict_markers)
-            conflict_status = ("failed" if resolution["returncode"] != 0 else
-                               "inconclusive" if conflict_seen else "passed")
-            checks["dependency_conflicts"] = _check(conflict_status,
-                "Maven dependency tree reported dependency conflict/mediation markers; manual review is required."
-                if conflict_seen else ("Maven dependency tree completed." if resolution["returncode"] == 0
-                                       else "Maven dependency tree failed."),
-                [resolution["output"][-5000:]])
-            build = _run(["mvn", "-B", "-ntp", "-DskipTests", "package"], root, 2400)
-            checks["build"] = _check("passed" if build["returncode"] == 0 else "failed",
-                "Maven package build completed." if build["returncode"] == 0 else "Maven package build failed.",
-                [build["output"][-10000:]])
-            tests = _run(["mvn", "-B", "-ntp", "test"], root, 2400)
-            reports = list(root.glob("**/target/surefire-reports/TEST-*.xml"))
-            test_status = "passed" if tests["returncode"] == 0 and reports else ("not_configured" if tests["returncode"] == 0 else "failed")
-            checks["unit_tests"] = _check(test_status,
-                f"Maven test command returned {tests['returncode']}; {len(reports)} Surefire report files found.",
-                [tests["output"][-10000:]])
+            candidate_graph, candidate_logs = _maven_module_snapshot(root, selected_modules)
+            evidence["candidate_dependency_graph"] = candidate_graph
+            evidence["candidate_dependency_resolution"] = candidate_logs
+            graph_diff = _diff_maven_snapshots(original_graph, candidate_graph)
+            evidence["dependency_graph_diff"] = graph_diff
+            for snapshot in candidate_graph.values():
+                for purl, resolved_version in snapshot["components"]:
+                    resolved_components.append({"type": "library", "name": purl.rsplit("/", 1)[-1].split("@", 1)[0], "version": resolved_version, "purl": purl, "bom-ref": purl, "scope": "required"})
+            checks["dependency_resolution"] = _check("passed", "Maven dependency trees resolved for all canonical selected modules.", [json.dumps(candidate_logs)[:12000]])
+            changed = any(bool(item["added"] or item["removed"] or item["version_changes"]) for item in graph_diff.values())
+            checks["dependency_conflicts"] = _check("inconclusive" if changed else "passed", "Original and candidate dependency graphs differ; review the recorded graph diff and mediation evidence." if changed else "Original and candidate dependency component versions are identical.", [json.dumps(graph_diff)[:12000]])
+            build_results = []
+            test_results = []
+            for module in selected_modules:
+                build = _run(["mvn", "-B", "-ntp", "-f", module["pom"], "-am", "-DskipTests", "package"], root, 2400)
+                build_results.append({"module_path": module["module_path"], "returncode": build["returncode"], "output": build["output"][-6000:]})
+                tests = _run(["mvn", "-B", "-ntp", "-f", module["pom"], "-am", "test"], root, 2400)
+                reports = list((root / module["module_path"]).glob("target/surefire-reports/TEST-*.xml"))
+                totals = {"tests": 0, "failures": 0, "errors": 0, "skipped": 0}
+                for report in reports:
+                    try:
+                        suite = ET.parse(report).getroot()
+                        for key in totals:
+                            totals[key] += int(suite.attrib.get(key, "0"))
+                    except (ET.ParseError, ValueError):
+                        totals["errors"] += 1
+                test_results.append({"module_path": module["module_path"], "returncode": tests["returncode"], "reports": len(reports), "totals": totals, "output": tests["output"][-6000:]})
+            build_failed = any(item["returncode"] != 0 for item in build_results)
+            checks["build"] = _check("failed" if build_failed else "passed", "Module-scoped Maven package builds: " + str(len(build_results)) + " modules; failures=" + str(sum(1 for item in build_results if item["returncode"] != 0)) + ".", [json.dumps(build_results)[:18000]])
+            test_failed = any(item["returncode"] != 0 or item["totals"]["failures"] or item["totals"]["errors"] for item in test_results)
+            report_count = sum(item["reports"] for item in test_results)
+            test_count = sum(item["totals"]["tests"] for item in test_results)
+            test_status = "failed" if test_failed else ("passed" if report_count and test_count else "not_configured")
+            checks["unit_tests"] = _check(test_status, "Module-scoped Maven tests: reports=" + str(report_count) + "; tests=" + str(test_count) + ".", [json.dumps(test_results)[:18000]])
         elif ecosystem == "npm" or str(package.get("purl") or "").startswith("pkg:npm/"):
             update = _update_npm(root, package, candidate)
             evidence["candidate_update"] = update["output"][-10000:]
