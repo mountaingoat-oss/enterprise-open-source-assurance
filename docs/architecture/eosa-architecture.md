@@ -87,7 +87,7 @@ For every package/advisory pair, EOSA preserves advisory affected-range/version 
 
 Advisory matching, version assessment, applicability, reachability, and exploitability are separate dimensions. A package may have multiple advisory matches. A match is not proof of applicability, execution, reachability, or exploitability.
 
-### Stage 4 — impact and module attribution
+### Impact analysis — separate downstream capability (not a numbered job in the current unified workflow)
 
 Maven impact analysis uses the reactor transitive graph and exact Maven coordinate/version matching to map findings to module-local selected dependency paths. Selected paths establish dependency presence only. Omitted/conflicting occurrences remain evidence and are excluded from selected-path traversal. A no-match result is not an unaffected verdict.
 
@@ -95,7 +95,9 @@ The canonical inventory's module associations define remediation scope. The NiFi
 
 The normalized graph contract is intended to support ecosystem-neutral impact traversal. Current impact implementation is Maven-oriented. npm graph collection and associations exist, but equivalent npm vulnerability-to-module impact and compatibility validation are incomplete until implemented and tested.
 
-### Stage 5 — dashboard ingestion and read models
+**Workflow boundary:** the current .github/workflows/eosa-unified-assessment.yml does not invoke scripts/vulnerability_impact.py as a numbered assessment job. The workflow's Stage 4 performs bounded inventory/vulnerability ingestion, attaches retained SBOM/OSV evidence, persists Maven and normalized ecosystem graphs, writes the assessment manifest, and uploads the unified artifact. Impact analysis is a separately runnable capability and should not be represented as a completed step in the current end-to-end workflow.
+
+### Workflow Stage 4 — dashboard ingestion, graph persistence, and read models
 
 The workflow uploads canonical inventory and vulnerability assessment in bounded chunks to the EOSA API using HTTPS and a bearer ingestion token. SBOM/advisory evidence and graph snapshots use separate ingestion contracts/endpoints. API validation checks assessment identity, source commit, payload shape, and graph schema/completeness. Graph snapshots are stored separately from finding-register state.
 
@@ -103,7 +105,7 @@ dashboard/app.py is the FastAPI application. It serves static dashboard workspac
 
 dashboard/inventory_read_model.py provides relational package/advisory read paths. The PostgreSQL read model has package, module-association, observation, finding, query-outcome, and metadata tables. It is populated from retained assessment documents by a separate bounded backfill process. Backfill must preserve source assessment documents and reconcile row counts before processing additional assessments.
 
-### Stage 6 — finding disposition and remediation lifecycle
+### Finding disposition and remediation lifecycle — platform domain workflow
 
 Scanner/OSV observations are separate from reviewer disposition and remediation progress.
 
@@ -116,7 +118,7 @@ Scanner/OSV observations are separate from reviewer disposition and remediation 
 
 The Finding & Remediation Register is the persistent domain record. Reviewer identity, rationale, timestamps, evidence references, and exception review dates are required. It contains sensitive customer evidence.
 
-### Stage 7 — candidate discovery and compatibility validation
+### Candidate discovery and compatibility validation — platform domain workflow
 
 Candidate discovery and compatibility validation are distinct:
 
@@ -132,7 +134,7 @@ Required checks: dependency_resolution, dependency_conflicts, build, unit_tests,
 
 PR #167 implements the empty-relativePath parent-chain correction. It does not solve ownership of the transitive amqp-client dependency across both module associations. The next implementation must resolve actual editable owner(s) for every associated path, validate every affected module, and remain inconclusive if ownership cannot be proven.
 
-### Stage 8 — evidence and audit
+### Evidence and audit — cross-cutting capability
 
 Current workflow artifacts have 90-day GitHub Actions retention. Evidence includes source commit, assessment ID, tool/collector metadata, canonical inventory, normalized graphs, OSV query outcomes, advisory/version assessments, and ingestion references. Evidence manifests and schemas exist. The target final validator checks identity consistency, package/query coverage, graph references, module coverage, completeness, dashboard persistence, and artifact digests before marking an assessment complete.
 
