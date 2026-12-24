@@ -1,0 +1,72 @@
+# Kubernetes compatibility workers
+
+## Architecture
+
+EOSA keeps build execution outside the API process. A single dispatcher Deployment polls the authenticated internal claim endpoint and creates one disposable Kubernetes Job per compatibility request in the `eosa-workers` namespace. Each Job checks out the assessment's immutable GitHub commit, updates the selected Maven/npm dependency, runs dependency resolution/build/tests, generates a fresh CycloneDX SBOM with Syft, queries OSV for versioned PURLs, submits structured evidence using a job-scoped token, and exits. Kubernetes TTL cleanup removes completed Jobs and Pods.
+
+## Prerequisites
+
+- k3s with a CNI that enforces Kubernetes NetworkPolicy.
+- The EOSA API Service is named `eosa-api` in namespace `eosa-api`, listening on port 8000. Adjust `deploy/compatibility-workers.yaml` if your Service differs.
+- The assessment's normalized dependency graph retains `source_repository` as `owner/repository` or a GitHub HTTPS URL.
+- The source repository must be public and explicitly allowlisted. This first worker image does not support private Git credentials.
+- A dedicated high-entropy dispatcher token shared between the API and dispatcher.
+
+## Configure API
+
+Create a Secret in the API namespace and add these environment variables to the API Deployment:
+
+```bash
+TOKEN="$(openssl rand -hex 32)"
+sudo kubectl -n eosa-api create secret generic eosa-worker-api \
+  --from-literal=dispatcher-token="$TOKEN" \
+  --from-literal=allowed-source-repositories="mountaingoat-oss/nifi" \
+  --dry-run=client -o yaml | sudo kubectl apply -f -
+```
+
+Add to the API container:
+
+- `EOSA_WORKER_DISPATCHER_TOKEN` from Secret key `dispatcher-token`.
+- `EOSA_ALLOWED_SOURCE_REPOSITORIES` from Secret key `allowed-source-repositories`.
+
+The dispatcher Secret in `eosa-workers` must contain the same token and allowlist:
+
+```bash
+sudo kubectl -n eosa-workers create secret generic eosa-worker-config \
+  --from-literal=dispatcher-token="$TOKEN" \
+  --from-literal=allowed-source-repositories="mountaingoat-oss/nifi" \
+  --dry-run=client -o yaml | sudo kubectl apply -f -
+```
+
+Keep the token in a password manager/secret manager; do not commit it to Git or shell history. Use a secure secret-generation/deployment process in production.
+
+## Build and deploy
+
+The worker image is published by `.github/workflows/publish-eosa-worker.yml` as `worker-latest` and `worker-<commit-sha>`.
+
+After the worker image is published and the API has the required environment variables:
+
+```bash
+sudo kubectl apply -f deploy/compatibility-workers.yaml
+sudo kubectl -n eosa-workers rollout status deployment/eosa-worker-dispatcher --timeout=180s
+sudo kubectl -n eosa-workers get pods
+```
+
+## Security controls
+
+- Dispatcher has namespaced RBAC limited to Job create/get/list/delete.
+- Worker Pods have no Kubernetes service-account token, run non-root, drop Linux capabilities, disable privilege escalation, and have CPU/memory/deadline limits.
+- Workers receive a short-lived per-job bearer token; only its SHA-256 hash is stored in the job result document.
+- Worker egress is limited to the EOSA API, cluster DNS and public HTTP(S). The NetworkPolicy must be enforced by the installed CNI.
+- Source repositories are allowlisted. No GitHub write token, application secret, or production credential is passed to the worker.
+- Jobs are never auto-merged and the evaluator never sets a recommended version.
+
+## Current implementation limits
+
+- Public GitHub source repositories only; private source checkout needs a separate short-lived read-only credential design.
+- Maven updates currently use the Maven Versions plugin against declared dependencies. A transitive-only dependency or multi-module edge case may fail closed rather than being force-pinned.
+- npm updates currently operate on the root package manifest/lockfile; workspace-specific targeting is not yet implemented.
+- The first OSV reassessment checks versioned PURLs from the fresh Syft SBOM. A match anywhere in the candidate inventory fails the required security check, which is deliberately conservative.
+- SBOM evidence is represented in the job record by its SHA-256, component count and format; the full SBOM file itself is not yet retained in an external artifact store. The OSV match summary and command output summaries are retained.
+- NetworkPolicy egress allows public TCP 80/443, not an FQDN allowlist. For stronger isolation, deploy an egress proxy with domain allowlisting and dedicated worker nodes.
+- The initial dispatcher has no lease expiry/requeue controller for nodes lost mid-job. An interrupted running job requires operator review before retry.
