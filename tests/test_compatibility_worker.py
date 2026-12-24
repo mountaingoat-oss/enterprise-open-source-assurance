@@ -84,6 +84,29 @@ class CompatibilityWorkerUnitTests(unittest.TestCase):
             self.assertIn("<shared.version>1.0.0</shared.version>", (root / "pom.xml").read_text())
             self.assertEqual(evidence["maven_declarations"][0]["pom"], "modules/selected/pom.xml")
 
+    def test_empty_maven_parent_relative_path_retains_selected_module_pom(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            module = root / 'modules' / 'selected'
+            module.mkdir(parents=True)
+            module_pom = module / 'pom.xml'
+            module_pom.write_text('''<project><modelVersion>4.0.0</modelVersion><parent><groupId>org.external</groupId><artifactId>parent</artifactId><version>2</version><relativePath/></parent><artifactId>selected</artifactId><properties><library.version>1.0.0</library.version></properties><dependencies><dependency><groupId>org.example</groupId><artifactId>library</artifactId><version>${library.version}</version></dependency></dependencies></project>''')
+            chain = worker._maven_parent_chain(root, module_pom)
+            self.assertEqual(chain, [module_pom.resolve()])
+            owner, value = worker._maven_property_owner(chain, 'library.version')
+            self.assertEqual(owner, module_pom.resolve())
+            self.assertEqual(value, '1.0.0')
+
+    def test_empty_maven_parent_relative_path_does_not_invent_external_owner(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            module = root / 'modules' / 'selected'
+            module.mkdir(parents=True)
+            module_pom = module / 'pom.xml'
+            module_pom.write_text('''<project><modelVersion>4.0.0</modelVersion><parent><groupId>org.external</groupId><artifactId>parent</artifactId><version>2</version><relativePath/></parent><artifactId>selected</artifactId><dependencies><dependency><groupId>org.example</groupId><artifactId>library</artifactId><version>${library.version}</version></dependency></dependencies></project>''')
+            chain = worker._maven_parent_chain(root, module_pom)
+            with self.assertRaisesRegex(RuntimeError, 'has no editable definition'):
+                worker._maven_property_owner(chain, 'library.version')
     def test_maven_parent_property_owner_is_used_when_child_does_not_override(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
