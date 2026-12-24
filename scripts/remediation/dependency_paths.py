@@ -10,6 +10,7 @@ from typing import Any
 
 MAX_PATHS_PER_OCCURRENCE = 25
 MAX_TOTAL_OCCURRENCES = 500
+MAX_PATH_STATES = 10000
 
 
 def _node_evidence(node: dict[str, Any]) -> dict[str, Any]:
@@ -27,7 +28,12 @@ def _simple_paths(adjacency: dict[str, list[str]], roots: list[str],
     queue = deque((root, [root]) for root in roots)
     found: list[list[str]] = []
     truncated = False
+    explored = 0
     while queue:
+        explored += 1
+        if explored > MAX_PATH_STATES:
+            truncated = True
+            break
         current, path = queue.popleft()
         if current == target:
             if len(found) < limit:
@@ -56,6 +62,7 @@ def build_dependency_context(package_id: str, package_purl: str,
             "missing_occurrences": 0, "occurrences_seen": 0,
             "max_paths_per_occurrence": MAX_PATHS_PER_OCCURRENCE,
             "max_total_occurrences": MAX_TOTAL_OCCURRENCES,
+            "max_path_states": MAX_PATH_STATES,
         },
     }
     metadata = context["path_enumeration"]
@@ -79,6 +86,8 @@ def build_dependency_context(package_id: str, package_purl: str,
             selector = str(association.get("module_selector") or record.get("module_selector") or "")
             module = modules.get(selector)
             if module is None:
+                metadata["missing_occurrences"] += 1
+                metadata["complete"] = False
                 continue
             occurrence_index = record.get("occurrence_index")
             if occurrence_index is None:
