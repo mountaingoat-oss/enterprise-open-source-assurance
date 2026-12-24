@@ -21,13 +21,29 @@ POLL_SECONDS = int(os.environ.get("EOSA_DISPATCH_POLL_SECONDS", "5"))
 ALLOWED_REPOSITORIES = os.environ.get("EOSA_ALLOWED_SOURCE_REPOSITORIES", "")
 
 
+def _reconcile_failed_jobs(batch, headers):
+    jobs = batch.list_namespaced_job(namespace=NAMESPACE,
+        label_selector="app=eosa-compatibility-worker")
+    for item in jobs.items:
+        failed = getattr(item.status, "failed", 0) or 0
+        active = getattr(item.status, "active", 0) or 0
+        job_id = (item.metadata.labels or {}).get("eosa-job-id")
+        if failed and not active and job_id:
+            try:
+                response = httpx.post(API_URL + "/api/internal/compatibility/jobs/" + job_id + "/dispatcher-failure",
+                                      headers=headers, timeout=15)
+                response.raise_for_status()
+            except Exception as exc:
+                print(f"failed-job reconciliation error for {job_id}: {exc}", flush=True)
+
+
 def main() -> None:
     config.load_incluster_config()
     batch = client.BatchV1Api()
-    core = client.CoreV1Api()
     headers = {"Authorization": "Bearer " + DISPATCHER_TOKEN}
     while True:
         try:
+            _reconcile_failed_jobs(batch, headers)
             response = httpx.post(API_URL + "/api/internal/compatibility/claim",
                                   headers=headers, timeout=20)
             response.raise_for_status()
@@ -74,9 +90,15 @@ def main() -> None:
             try:
                 batch.create_namespaced_job(namespace=NAMESPACE, body=job_spec)
             except client.ApiException as exc:
-                # A duplicate name indicates an earlier dispatcher attempt. Do
-                # not create a second execution for the same durable job.
+                # A duplicate name means the prior create succeeded. For other
+                # errors, release only when Kubernetes confirms the Job is absent.
                 if exc.status != 409:
+                    try:
+                        batch.read_namespaced_job(name=name, namespace=NAMESPACE)
+                    except client.ApiException as read_error:
+                        if read_error.status == 404:
+                            httpx.post(API_URL + "/api/internal/compatibility/jobs/" + job_id + "/release",
+                                       headers=headers, timeout=15).raise_for_status()
                     raise
         except Exception as exc:
             print(f"dispatcher loop error: {exc}", flush=True)
