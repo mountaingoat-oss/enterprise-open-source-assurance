@@ -29,6 +29,14 @@ Add to the API container:
 - `EOSA_WORKER_DISPATCHER_TOKEN` from Secret key `dispatcher-token`.
 - `EOSA_ALLOWED_SOURCE_REPOSITORIES` from Secret key `allowed-source-repositories`.
 
+Apply the API environment patch and restart the API so the internal worker routes receive the secret-backed configuration:
+
+```bash
+sudo kubectl patch deployment eosa-api -n eosa-api --type=strategic \
+  --patch-file deploy/eosa-api-worker-env.patch.yaml
+sudo kubectl -n eosa-api rollout status deployment/eosa-api --timeout=180s
+```
+
 The dispatcher Secret in `eosa-workers` must contain the same token and allowlist:
 
 ```bash
