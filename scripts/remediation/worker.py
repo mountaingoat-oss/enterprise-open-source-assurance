@@ -92,7 +92,12 @@ def _maven_parent_chain(root: Path, module_pom: Path) -> list[Path]:
         relative = next((item for item in parent if _xml_local(item) == 'relativePath'), None)
         relative_value = (relative.text or '').strip() if relative is not None else '../pom.xml'
         if relative is not None and not relative_value:
-            raise RuntimeError('Maven parent uses an empty relativePath; external parent ownership cannot be edited safely')
+            # Maven's empty relativePath explicitly disables local parent lookup.
+            # Keep the selected module POM in the chain and stop here: declarations
+            # and properties owned by this module remain editable. If the dependency
+            # or version is inherited from the external parent/BOM, downstream lookup
+            # will fail closed because no local owner exists in this chain.
+            break
         candidate = (current.parent / relative_value).resolve()
         if candidate.is_dir(): candidate = candidate / 'pom.xml'
         if not candidate.is_file():
