@@ -4,6 +4,60 @@
 
 EOSA keeps build execution outside the API process. A single dispatcher Deployment polls the authenticated internal claim endpoint and creates one disposable Kubernetes Job per compatibility request in the `eosa-workers` namespace. Each Job checks out the assessment's immutable GitHub commit, updates the selected Maven/npm dependency, runs dependency resolution/build/tests, generates a fresh CycloneDX SBOM with Syft, queries OSV for versioned PURLs, submits structured evidence using a job-scoped token, and exits. Kubernetes TTL cleanup removes completed Jobs and Pods.
 
+## Deployment topology
+
+```mermaid
+flowchart TB
+  subgraph K3s["Customer-managed k3s cluster"]
+    subgraph Api["Namespace: eosa-api"]
+      API["EOSA API Deployment"]
+      DB[("EOSA Database")]
+      API <--> DB
+    end
+    subgraph Workers["Namespace: eosa-workers"]
+      D["Dispatcher Deployment"]
+      J["Kubernetes Job"]
+      P["Disposable Worker Pod"]
+      D -->|"Create / observe / clean up"| J --> P
+    end
+    API -->|"Authenticated claim endpoint"| D
+    P -->|"Job-scoped token: result submission"| API
+  end
+  subgraph Egress["Outbound dependencies — restricted"]
+    GH["GitHub source repository"]
+    MC["Maven Central"]
+    NR["npm Registry"]
+    OSV["OSV API"]
+  end
+  P --> GH
+  P --> MC
+  P --> NR
+  P --> OSV
+```
+
+## Worker execution sequence
+
+```mermaid
+sequenceDiagram
+  participant API as EOSA API
+  participant D as Dispatcher
+  participant K as Kubernetes
+  participant P as Worker Pod
+  participant E as External Sources
+
+  API->>D: Expose queued job through claim endpoint
+  D->>API: Claim job with dispatcher credential
+  D->>K: Create Job with job-scoped token
+  K->>P: Schedule disposable Pod
+  P->>E: Checkout pinned source and resolve dependencies
+  P->>P: Apply candidate and run build/tests
+  P->>P: Generate CycloneDX SBOM
+  P->>E: Query OSV for candidate inventory
+  P->>API: Submit structured checks and evidence
+  P->>K: Exit
+  K->>K: TTL cleanup of completed Job/Pod
+```
+
 ## Prerequisites
 
 - k3s with a CNI that enforces Kubernetes NetworkPolicy.

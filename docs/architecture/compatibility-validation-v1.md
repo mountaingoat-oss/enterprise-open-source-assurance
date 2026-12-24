@@ -12,6 +12,96 @@ EOSA's API never executes application build scripts. Customer-controlled workers
 4. The worker submits structured check evidence to the authenticated result endpoint.
 5. EOSA validates the evidence contract and computes a conservative aggregate. It never auto-approves or sets a recommended version.
 
+## Compatibility validation architecture
+
+The diagram shows the control plane, dispatcher, per-request Kubernetes Job, isolated worker, external dependency/advisory sources, and evidence return path. The namespaces shown are the current k3s deployment namespaces.
+
+```mermaid
+flowchart TB
+  Reviewer["Reviewer — EOSA UI"]
+  subgraph Cluster["Self-hosted k3s cluster"]
+    subgraph ApiNs["Namespace: eosa-api"]
+      API["EOSA API — FastAPI"]
+      DB[("EOSA Database — PostgreSQL")]
+      API <--> DB
+    end
+    subgraph WorkerNs["Namespace: eosa-workers"]
+      Dispatcher["Worker Dispatcher"]
+      Job["Kubernetes Job — one per request"]
+      Pod["Ephemeral Validation Worker Pod"]
+      Dispatcher -->|"Create Job"| Job --> Pod
+    end
+    API -->|"Queued validation job"| Dispatcher
+    Pod -->|"Checks, evidence, logs"| API
+  end
+  subgraph External["Restricted outbound dependencies"]
+    GitHub["GitHub — pinned source commit"]
+    Maven["Maven Central"]
+    Npm["npm Registry"]
+    OSV["OSV — vulnerability data"]
+  end
+  Reviewer -->|"Start validation"| API
+  API -->|"Job state / result"| Reviewer
+  Pod -->|"Checkout exact commit"| GitHub
+  Pod -->|"Resolve dependencies"| Maven
+  Pod -->|"Resolve dependencies"| Npm
+  Pod -->|"Fresh SBOM PURLs"| OSV
+```
+
+## Validation sequence
+
+```mermaid
+sequenceDiagram
+  actor Reviewer
+  participant UI as EOSA UI
+  participant API as EOSA API
+  participant DB as EOSA Database
+  participant D as Worker Dispatcher
+  participant K as Kubernetes Job
+  participant W as Disposable Worker
+
+  Reviewer->>UI: Select package and candidate version
+  UI->>API: Create validation request
+  API->>DB: Persist queued job, package, candidate and source commit
+  D->>API: Claim queued job
+  D->>K: Create isolated Kubernetes Job
+  K->>W: Start disposable worker
+  W->>W: Checkout pinned commit
+  W->>W: Resolve ownership and apply candidate
+  W->>W: Resolve dependencies, build and run tests
+  W->>W: Generate fresh CycloneDX SBOM
+  W->>W: Reassess SBOM packages against OSV
+  W->>API: Submit check evidence, metadata and logs
+  API->>DB: Persist evidence and aggregate result
+  UI->>API: Poll job status and result
+  API-->>UI: Compatibility decision with evidence
+  UI-->>Reviewer: Display result and per-check status
+```
+
+## Evidence flow and decision boundary
+
+```mermaid
+flowchart LR
+  Inputs["Pinned source + candidate + module scope"]
+  Resolve["Dependency ownership and resolution"]
+  Conflict["Dependency conflict analysis"]
+  Build["Build"]
+  Tests["Unit / integration tests"]
+  SBOM["Fresh CycloneDX SBOM"]
+  OSV["OSV reassessment"]
+  Evidence["Structured evidence + execution logs"]
+  Evaluate["Conservative evidence evaluator"]
+  Decision{"All required checks complete?"}
+  Passed["Passed — eligible for human review"]
+  Failed["Failed — required check failed"]
+  Inconclusive["Inconclusive — missing or unresolved evidence"]
+
+  Inputs --> Resolve --> Conflict --> Build --> Tests --> SBOM --> OSV --> Evidence --> Evaluate --> Decision
+  Decision -->|"Yes, all passed"| Passed
+  Decision -->|"Any required check failed"| Failed
+  Decision -->|"Missing, not_run or inconclusive"| Inconclusive
+```
+
 ## API
 
 - `POST /api/assessments/{assessment_id}/packages/{package_id}/compatibility`
@@ -37,3 +127,7 @@ Each check has `status` (`passed`, `failed`, `not_run`, `not_configured`, or `in
 ## Current implementation boundary
 
 The k3s worker increment adds a dispatcher Deployment, one disposable Kubernetes Job per request, job-scoped worker authentication, Maven/npm candidate update and build/test execution, fresh Syft CycloneDX generation, batched OSV reassessment, evidence metadata submission, dashboard polling and job history. The worker is deliberately conservative: missing tests, dependency mediation, OSV query errors, unsupported workspaces, or incomplete evidence keep the result inconclusive or failed. Full SBOM file retention, private repository credentials, npm workspace-specific targeting, Maven transitive-only targeting, stale-lease recovery after abrupt node loss, and FQDN-based egress policy remain follow-up work. See [k3s compatibility workers](k3s-compatibility-workers.md) for deployment and security configuration.
+
+## Multi-module dependency ownership requirement
+
+A candidate must be evaluated against every canonical application-module association for the package. Resolve each module's dependency path and owning declaration independently, determine whether one proven upstream declaration controls multiple paths or separate changes are needed, and validate every affected module. Preserve selected and omitted/conflicting graph occurrences as evidence. If ownership cannot be established safely, stop with an inconclusive result rather than applying an unscoped transitive override.

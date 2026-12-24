@@ -4,6 +4,32 @@ This file records durable architecture decisions, implementation constraints, an
 
 ## Decision log
 
+### 2026-12-24 — Architecture documentation and diagram maintenance standard
+
+**Decision**
+
+Architecture documentation is maintained as version-controlled source alongside implementation. The architecture index is `docs/architecture/README.md`; the system and technology overview is `docs/architecture/system-overview.md`.
+
+**Diagram conventions**
+
+- Embed Mermaid diagrams directly in the Markdown document that explains the architecture. GitHub renders these diagrams in the document view and keeps their source reviewable in pull requests.
+- Store presentation-quality SVG assets under `docs/architecture/images/` and embed them using relative paths when precise visual composition is required.
+- Keep diagram source version-controlled and update it in the same pull request as the behavior or architecture change it represents.
+- Explicitly label trust boundaries, namespaces, external dependencies, asynchronous transitions, and evidence flows.
+- Mark planned behavior separately from implemented behavior. A diagram is not evidence that a component is deployed.
+- Update the relevant architecture document and this project context when a material decision or behavior changes.
+
+**Initial documentation implementation**
+
+- Added an architecture documentation index and change checklist.
+- Added system context, technology responsibility, k3s topology, and evidence lifecycle diagrams.
+- Added compatibility-validation architecture, sequence, and decision-flow diagrams.
+- Added k3s worker topology and execution sequence diagrams.
+
+**Ongoing requirement**
+
+Every material architecture, data-model, workflow, security-boundary, or deployment change must update the relevant diagram/document and this decision log in the same change set.
+
 ### 2026-12-24 — Maven compatibility validation must respect all canonical module associations
 
 **Context**
