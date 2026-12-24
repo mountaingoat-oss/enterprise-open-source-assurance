@@ -19,6 +19,19 @@ class CompatibilityWorkerUnitTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 worker._safe_repo("https://github.com/mountaingoat-oss/nifi")
 
+    def test_maven_dependency_tree_is_added_as_resolved_components(self):
+        tree = "\n".join([
+            "[INFO] +- org.example:library:jar:1.2.3:compile",
+            "[INFO] |  +- org.example:transitive:jar:2.0.0:test",
+        ])
+        components = worker._maven_components_from_tree(tree)
+        self.assertEqual(len(components), 2)
+        self.assertEqual(components[0]["purl"], "pkg:maven/org.example/library@1.2.3")
+
+    def test_candidate_version_rejects_argument_like_values(self):
+        with self.assertRaises(ValueError):
+            worker._validated_version("--exec=unsafe")
+
     def test_osv_reassessment_passes_when_no_matches(self):
         with patch.object(worker, "_http_json", return_value={"results": [{"vulns": []}]}):
             report, check = worker._osv_reassess([
