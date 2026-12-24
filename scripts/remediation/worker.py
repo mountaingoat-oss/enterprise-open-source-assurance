@@ -198,8 +198,14 @@ def execute(job: dict) -> dict:
             checks["dependency_resolution"] = _check("passed" if resolution["returncode"] == 0 else "failed",
                 "Maven dependency tree completed." if resolution["returncode"] == 0 else "Maven dependency resolution failed.",
                 [resolution["output"][-5000:]])
-            checks["dependency_conflicts"] = _check("passed" if resolution["returncode"] == 0 else "failed",
-                "Maven dependency tree completed; inspect retained output for mediation warnings.",
+            conflict_markers = ("omitted for conflict", "version conflict")
+            conflict_seen = any(marker in resolution["output"].lower() for marker in conflict_markers)
+            conflict_status = ("failed" if resolution["returncode"] != 0 else
+                               "inconclusive" if conflict_seen else "passed")
+            checks["dependency_conflicts"] = _check(conflict_status,
+                "Maven dependency tree reported dependency conflict/mediation markers; manual review is required."
+                if conflict_seen else ("Maven dependency tree completed." if resolution["returncode"] == 0
+                                       else "Maven dependency tree failed."),
                 [resolution["output"][-5000:]])
             build = _run(["mvn", "-B", "-ntp", "-DskipTests", "package"], root, 2400)
             checks["build"] = _check("passed" if build["returncode"] == 0 else "failed",
