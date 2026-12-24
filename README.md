@@ -124,3 +124,14 @@ No licence has been selected yet. Until a licence is added, do not assume that t
 ## Web dashboard (private prototype)
 
 The dashboard supports local SQLite development and a private Render + Neon deployment with Google OIDC email allowlisting. See [Render + Neon deployment instructions](docs/deployment/render-neon.md) and [Dashboard architecture](docs/architecture/dashboard-v1.md). Do not use this single-tenant prototype for confidential customer findings until security review, role separation, backup/restore validation and operational controls are complete.
+
+
+## Architecture and engineering decisions
+
+The current architecture and durable project decisions are maintained in:
+
+- [Consolidated EOSA system architecture](docs/architecture/eosa-architecture.md) — end-to-end system, assessment stages, data flows, deployment diagrams, implementation status and known gaps.
+- [Architecture decision register](docs/architecture/decisions.md) — major decisions, constraints and follow-up requirements.
+- [Architecture documentation index](docs/architecture/README.md) — component design references and ADRs.
+
+These documents distinguish implemented behavior from partial implementation and future direction. Update them alongside material architecture changes.

@@ -1,72 +1,38 @@
 # Project Status
 
-**As of:** 2026-12-13  
-**Milestone:** First NiFi assessment workflow, evidence pipeline, and persistent Finding & Remediation Register prototype implemented in PR #21.
+**As of:** 2026-12-24  
+**Baseline:** Repository main branch reviewed for the consolidated architecture documentation.
 
-## Implemented
+## Current product architecture
 
-- Product positioning, scope, non-goals, and customer-controlled execution principles.
-- Initial Apache NiFi assessment profile.
-- Manual GitHub Actions assessment workflow using a separately checked-out target repository.
-- Gitleaks secret-pattern detection with report redaction.
-- OSV-Scanner source dependency scan and supplementary scan of the generated SBOM.
-- Syft CycloneDX JSON SBOM generation.
-- Package reconciliation diagnostics comparing Syft and OSV package identifiers.
-- Vulnerability normalisation that deduplicates package/advisory observations across the two OSV scan paths while retaining scanner provenance.
-- Evidence manifest generation with source identity, installed tool versions, timestamps, SHA-256 hashes, and JSON Schema validation.
-- Markdown assessment summary, vulnerability report, and seven-day Actions artifact retention.
-- Unit tests and pull-request CI validation.
-- Renovate configuration for dependency update proposals; updates require review and validation.
+EOSA now has an integrated assessment and dashboard prototype:
 
-## Proposed in PR #20
+- Unified NiFi GitHub Actions workflow pins one immutable source commit and fans out Syft SBOM generation, Maven dependency graph collection, and whole-repository ecosystem discovery.
+- Canonical inventory reconciles SBOM and dependency observations into an assessment-scoped package population.
+- Maven and supported npm package-lock v2/v3 projects produce normalized dependency graphs and module associations. Python, Go, Rust, Yarn, and pnpm are discovered but do not yet have integrated graph collectors.
+- Direct OSV assessment queries every canonical package exactly once and records explicit query outcomes plus advisory-level installed-version assessments.
+- Maven impact analysis maps findings to exact module-local selected dependency paths while preserving omitted/conflicting occurrences. npm module attribution exists; equivalent npm impact analysis remains incomplete.
+- Authenticated chunked ingestion feeds the FastAPI dashboard/API. PostgreSQL stores assessment/finding data, graph snapshots, and the derived inventory/advisory read model.
+- Finding disposition and remediation lifecycle are separate. Candidate version discovery is separate from compatibility validation.
+- A K3s dispatcher creates disposable compatibility worker Jobs. The API does not execute application build scripts.
+- API and worker container images are built/published separately.
 
-- Deterministic finding identifiers and a separate customer-maintained triage ledger.
-- Explicit triage states and allowed transitions.
-- Append-only decision history with reviewer, rationale, timestamp and evidence references.
-- Review-by date for accepted exceptions.
-- JSON Schema validation contract and Markdown queue.
-- Local CLI helper to record a decision without changing raw scanner observations.
+See [Consolidated EOSA Architecture](architecture/eosa-architecture.md) and [Architecture Decision Register](architecture/decisions.md) for the complete architecture, diagrams, decision rationale, and implementation matrix.
 
-## Current scanner toolchain
+## Key constraints and open work
 
-| Tool | Pinned version | Purpose |
-|---|---:|---|
-| Gitleaks | 8.30.1 | Secret-pattern detection |
-| OSV-Scanner | 2.7.1 | Dependency vulnerability matching |
-| Syft | 1.57.2 | CycloneDX SBOM generation |
+1. Complete Maven transitive dependency ownership resolution across every canonical module association. PR #167 fixes empty Maven relativePath handling but does not solve the amqp-client ownership case across nifi-code-coverage and nifi-graph-processors.
+2. Extend impact analysis and compatibility validation to npm and additional ecosystems.
+3. Implement graph collectors for Python, Go, Rust, Yarn, and pnpm; until then discovery results are coverage evidence only.
+4. Complete cross-stage evidence finalization checks and dashboard/read-model reconciliation.
+5. Improve worker private-repository support, FQDN egress restrictions, interrupted-job lease recovery, and full SBOM artifact retention.
+6. Maintain customer-controlled execution, evidence custody, and human approval as trust-boundary requirements.
 
-The workflow verifies downloaded assets against checksum files published with those releases. This does not independently authenticate the checksum files.
+## Operational reminders
 
-## Current assessment interpretation
-
-- OSV source-scan and SBOM-scan groups are scanner observations, not confirmed applicable vulnerabilities.
-- Normalised findings are deduplicated package/advisory records, not confirmed exploitable vulnerabilities.
-- Gitleaks detections are potential secret matches and require validation.
-- SBOM output is a component inventory, not a security verdict.
-- Package reconciliation is diagnostic; exact PURL differences are investigation leads, not proof of missing coverage.
-- Applicability, reachability, remediation, and accepted-risk decisions are reviewer responsibilities.
-
-## Not yet implemented or validated
-
-- Cross-assessment triage ledger import and identity reconciliation.
-- Reviewer authorisation and evidence-reference resolution.
-- Secret finding validation and response workflow.
-- Licence inventory and policy evaluation.
-- SAST with an agreed ruleset and false-positive handling.
-- Container image assessment.
-- Build provenance and reproducible-build verification.
-- Runtime and operational-readiness assessment.
-- Evidence signing and customer-controlled long-term evidence storage.
-- Production-grade isolated customer runners and independent security review.
-
-## Next engineering priorities
-
-1. Review Finding Triage v0.1 against representative OSV findings.
-2. Investigate unknown package versions before applicability decisions.
-3. Add secret finding validation and classification.
-4. Add licence inventory and policy evaluation.
-5. Validate the complete workflow against a pinned NiFi revision after scanner/toolchain changes.
-
-## Prototype limitations
-
-The workflow uses GitHub-hosted runners and seven-day artifact retention. It is intended for public-source prototyping, not confidential customer source or production credentials. Customer-controlled execution, isolation, evidence retention, signing and cross-run decision continuity remain necessary before enterprise deployment.
+- Use the existing PostgreSQL instance in namespace eosa-postgres and database eosa; do not create another PostgreSQL StatefulSet/PVC.
+- GitHub Actions must call the authenticated EOSA API over HTTPS and must never connect directly to PostgreSQL.
+- Inventory read-model backfill is a separate bounded operation. Preserve source assessment documents and reconcile read-model counts before processing additional assessments.
+- Do not treat missing findings in a later assessment as closed or verified.
+- Do not treat a candidate version, successful build, dependency graph change, or selected dependency path as proof of compatibility, applicability, reachability, or exploitability.
+- Compatibility validation must cover all canonical module associations and fail closed when declaration ownership is ambiguous.
