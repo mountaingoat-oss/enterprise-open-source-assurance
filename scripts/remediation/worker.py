@@ -207,8 +207,9 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
             if props is None: continue
             if any(_xml_local(item) == property_name for item in list(props)):
                 consumers.append(str(pom.relative_to(root)))
-        if len(consumers) > 1:
-            raise RuntimeError('Maven property ' + property_name + ' is defined in multiple POMs: ' + ', '.join(consumers) + '; selected owner is ' + str(owner.relative_to(root)) + '. Split or scope the property before automatic update')
+        # Same-named properties in different POMs are separate Maven model properties.
+        # The selected module's parent chain above identifies the effective owner; do not
+        # reject unrelated definitions elsewhere in the reactor.
         _replace_maven_property(owner, property_name, target['current'], version, root)
         updates.append({'pom': str(owner.relative_to(root)), 'property': property_name,
                         'previous_version': target['current'], 'candidate_version': version,
