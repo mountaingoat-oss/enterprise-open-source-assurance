@@ -21,6 +21,38 @@ class CompatibilityWorkerUnitTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "selected paths"):
                 worker._selected_maven_modules(Path(temporary), {"package_id": "p", "purl": "pkg:maven/a/b@1", "selected_paths": []})
 
+    def test_associated_maven_modules_include_omitted_occurrence_modules(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for module in ("selected", "omitted"):
+                path = root / module
+                path.mkdir()
+                (path / "pom.xml").write_text("<project/>")
+            context = {
+                "path_enumeration": {"complete": True, "truncated": False},
+                "selected_paths": [{"module_path": "selected", "nodes": [{"purl": "pkg:maven/org.example/library@1.0.0"}]}],
+                "associated_occurrences": [
+                    {"module_path": "selected", "resolution_status": "selected"},
+                    {"module_path": "omitted", "resolution_status": "omitted", "omission_reason": "conflict: 2.0.0"},
+                ],
+            }
+            modules = worker._associated_maven_modules(root, context)
+            self.assertEqual([item["module_path"] for item in modules], ["omitted", "selected"])
+
+    def test_incomplete_occurrence_enumeration_fails_closed(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            module = root / "selected"
+            module.mkdir()
+            (module / "pom.xml").write_text("<project/>")
+            context = {
+                "package_id": "p", "purl": "pkg:maven/org.example/library@1.0.0",
+                "path_enumeration": {"complete": False, "truncated": True},
+                "selected_paths": [{"module_path": "selected", "nodes": [{"purl": "pkg:maven/org.example/library@1.0.0"}]}],
+            }
+            with self.assertRaisesRegex(RuntimeError, "enumeration is incomplete"):
+                worker._selected_maven_modules(root, context)
+
     def test_maven_snapshot_diff_detects_version_change(self):
         before = {"module": {"components": [("pkg:maven/org.example/library@1.0.0", "1.0.0")]}}
         after = {"module": {"components": [("pkg:maven/org.example/library@1.1.0", "1.1.0")]}}
