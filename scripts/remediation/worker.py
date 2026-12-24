@@ -72,21 +72,51 @@ def _validated_version(version: str) -> str:
 
 
 def _update_maven(root: Path, package: dict, version: str) -> tuple[dict, dict]:
+    """Safely update one unambiguous Maven version property after downgrade checks."""
+    from scripts.vulnerability_applicability import maven_compare
     group, artifact = package.get("namespace"), package.get("name")
     version = _validated_version(version)
     if not group or not artifact or not re.fullmatch(r"[A-Za-z0-9_.-]+", str(group)) or not re.fullmatch(r"[A-Za-z0-9_.-]+", str(artifact)):
         raise ValueError("Maven package is missing groupId or artifactId")
-    command = ["mvn", "-B", "-ntp", "versions:use-dep-version",
-               f"-Dincludes={group}:{artifact}", f"-DdepVersion={version}",
-               "-DforceVersion=true", "-DprocessDependencies=true", "-DgenerateBackupPoms=false"]
-    update = _run(command, root, 900)
+    matches = []
+    for pom in root.rglob("pom.xml"):
+        if "target" in pom.parts: continue
+        try: project = ET.parse(pom).getroot()
+        except ET.ParseError as exc: raise RuntimeError(f"Cannot safely inspect Maven POM {pom.relative_to(root)}: {exc}") from exc
+        props = next((x for x in project if x.tag.rsplit("}", 1)[-1] == "properties"), None)
+        property_values = {x.tag.rsplit("}", 1)[-1]: (x.text or "").strip() for x in props} if props is not None else {}
+        for parent in project.iter():
+            if parent.tag.rsplit("}", 1)[-1] != "dependencies": continue
+            for dep in parent:
+                if dep.tag.rsplit("}", 1)[-1] != "dependency": continue
+                fields = {x.tag.rsplit("}", 1)[-1]: (x.text or "").strip() for x in dep}
+                if fields.get("groupId") != group or fields.get("artifactId") != artifact: continue
+                raw = fields.get("version", "")
+                ref = re.fullmatch(r"\$\{([A-Za-z0-9_.-]+)\}", raw)
+                if ref:
+                    prop = ref.group(1); current = property_values.get(prop, "")
+                    if not current: raise RuntimeError("Maven property " + prop + " is unresolved in " + str(pom.relative_to(root)))
+                    matches.append({"pom": pom, "property": prop, "current": current})
+                elif raw: matches.append({"pom": pom, "property": None, "current": raw})
+    if not matches: raise RuntimeError(f"No explicit Maven declaration for {group}:{artifact} was found; refusing an unscoped override")
+    versions = {x["current"] for x in matches}
+    if len(versions) != 1: raise RuntimeError(f"Multiple Maven declarations for {group}:{artifact} have different versions {sorted(versions)}; module-scoped resolution is required")
+    current = next(iter(versions)); comparison = maven_compare(version, current)
+    if comparison is None: raise RuntimeError(f"Cannot compare candidate {version} with declared Maven version {current}; refusing an unverified update")
+    if comparison <= 0: raise RuntimeError(f"Candidate {version} is not newer than the declared Maven version {current}; refusing a downgrade or no-op")
+    properties = {x["property"] for x in matches}
+    if None in properties or len(properties) != 1: raise RuntimeError(f"Maven declaration for {group}:{artifact} is not backed by one unambiguous property; refusing a broad dependency rewrite")
+    prop = next(iter(properties)); pom_files = {x["pom"] for x in matches}
+    if len(pom_files) != 1: raise RuntimeError(f"Maven property {prop} is declared across multiple POMs; refusing an ambiguous update")
+    pom = next(iter(pom_files)); source = pom.read_text()
+    pattern = re.compile(r"(<" + re.escape(prop) + r">)\s*" + re.escape(current) + r"\s*(</" + re.escape(prop) + r">)")
+    updated_source, count = pattern.subn(lambda m: m.group(1) + version + m.group(2), source, count=1)
+    if count != 1: raise RuntimeError(f"Could not safely locate exact Maven property {prop} in {pom.relative_to(root)}")
+    pom.write_text(updated_source)
+    update = {"returncode": 0, "output": f"Updated {pom.relative_to(root)} property {prop}: {current} -> {version}"}
     changed = _run(["git", "status", "--porcelain"], root, 30)
-    if update["returncode"] != 0:
-        raise RuntimeError("Maven candidate update failed: " + update["output"][-3000:])
-    if not changed["output"].strip():
-        raise RuntimeError("Maven candidate was not found as an editable declared dependency; refusing to add an unscoped override")
-    return update, {"dependency_resolution": None}
-
+    if not changed["output"].strip(): raise RuntimeError("Maven property update produced no source changes")
+    return update, {"dependency_resolution": None, "maven_declaration": {"pom": str(pom.relative_to(root)), "property": prop, "previous_version": current, "candidate_version": version}}
 
 def _update_npm(root: Path, package: dict, version: str) -> dict:
     name = package.get("name")
