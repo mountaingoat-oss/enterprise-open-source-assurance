@@ -126,7 +126,7 @@ def _maven_property_owner(chain: list[Path], property_name: str) -> tuple[Path, 
 def _replace_maven_property(pom: Path, property_name: str, current: str, candidate: str, root: Path) -> None:
     source = pom.read_text()
     tag = r'(?:[A-Za-z_][A-Za-z0-9_.-]*:)?' + re.escape(property_name)
-    pattern = re.compile(r'(<' + tag + r'\\b[^>]*>)\\s*' + re.escape(current) + r'\s*(</' + tag + r'\s*>)')
+    pattern = re.compile(r'(<'+tag+r'\b[^>]*>)\s*'+re.escape(current)+r'\s*(</'+tag+r'\s*>)')
     updated, count = pattern.subn(lambda match: match.group(1) + candidate + match.group(2), source, count=1)
     if count != 1:
         raise RuntimeError('Could not locate exactly one editable property ' + property_name + ' in ' + str(pom.relative_to(root)))
