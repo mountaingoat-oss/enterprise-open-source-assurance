@@ -1678,7 +1678,7 @@ def create_compatibility_job(assessment_id: str, package_id: str,
              "document": json.dumps(initial), "user": user})
     return {"job_id": job_id, "assessment_id": assessment_id, "package_id": package_id,
             "candidate_version": request.candidate_version, "source_commit": source_commit,
-            "status": "queued", "execution": "customer_controlled_worker_required"}
+            "status": "queued", "execution": "kubernetes_job"}
 
 
 @app.get("/api/assessments/{assessment_id}/packages/{package_id}/compatibility-jobs")
@@ -1695,7 +1695,7 @@ def list_package_compatibility_jobs(assessment_id: str, package_id: str,
         """), {"assessment": assessment_id, "package": package_id}).all()
     return {"assessment_id": assessment_id, "package_id": package_id, "jobs": [
         {"job_id": row[0], "candidate_version": row[1], "source_commit": row[2],
-         "status": row[3], "result": json.loads(row[4]),
+         "status": row[3], "result": {k:v for k,v in json.loads(row[4]).items() if k != "worker_token_hash"},
          "created_at": str(row[5]), "updated_at": str(row[6])}
         for row in rows
     ]}
@@ -1711,31 +1711,14 @@ def get_compatibility_job(job_id: str, user: str = Depends(current_user)):
         raise HTTPException(404, "Compatibility job not found")
     return {"job_id": row[0], "assessment_id": row[1], "package_id": row[2],
             "candidate_version": row[3], "source_commit": row[4], "status": row[5],
-            "result": json.loads(row[6]), "created_at": str(row[7]), "updated_at": str(row[8])}
+            "result": {k:v for k,v in json.loads(row[6]).items() if k != "worker_token_hash"}, "created_at": str(row[7]), "updated_at": str(row[8])}
 
 
 @app.post("/api/compatibility/jobs/{job_id}/results")
 def submit_compatibility_result(job_id: str, request: CompatibilityResultRequest,
                                 user: str = Depends(current_user)):
-    """Persist worker evidence and calculate a fail-closed aggregate."""
-    with database() as conn:
-        row = conn.execute(text("""SELECT candidate_version,source_commit,status
-            FROM compatibility_jobs WHERE job_id=:job"""), {"job": job_id}).first()
-        if row is None:
-            raise HTTPException(404, "Compatibility job not found")
-        if row[2] in {"passed", "passed_with_warnings", "failed", "inconclusive"}:
-            raise HTTPException(409, "Compatibility job already has a terminal result")
-        if request.candidate_version != row[0] or request.source_commit.lower() != row[1].lower():
-            raise HTTPException(409, "Worker result candidate or source commit does not match the job")
-        try:
-            result = evaluate_compatibility(request.checks, source_commit=row[1],
-                                            candidate_version=row[0])
-        except ValueError as exc:
-            raise HTTPException(422, str(exc)) from exc
-        conn.execute(text("""UPDATE compatibility_jobs SET status=:status,
-            result_document=:document,updated_at=CURRENT_TIMESTAMP WHERE job_id=:job"""),
-            {"status": result["status"], "document": json.dumps(result), "job": job_id})
-    return {"job_id": job_id, **result}
+    """Browser users cannot impersonate the isolated validation worker."""
+    raise HTTPException(403, "Compatibility results can only be submitted by the authenticated job worker.")
 
 
 # Internal worker control plane. Dispatcher and execution Pods use separate credentials.
