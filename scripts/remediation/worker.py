@@ -15,6 +15,7 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
+from urllib.parse import quote
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -114,13 +115,48 @@ def _update_npm(root: Path, package: dict, version: str) -> dict:
     return update
 
 
-def _fresh_sbom(root: Path, output: Path) -> tuple[dict, dict]:
+def _maven_components_from_tree(output: str) -> list[dict]:
+    """Convert resolved Maven dependency-tree coordinates into CycloneDX components."""
+    components, seen = [], set()
+    for line in output.splitlines():
+        value = re.sub(r"^\\s*\\[INFO\\]\\s*", "", line).strip()
+        value = re.sub(r"^[|+\\\\- ]+", "", value)
+        value = value.split(" (", 1)[0].strip()
+        parts = value.split(":")
+        if len(parts) == 5:
+            group, artifact, _kind, version, _scope = parts
+        elif len(parts) == 6:
+            group, artifact, _kind, _classifier, version, _scope = parts
+        else:
+            continue
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+", group) or not re.fullmatch(r"[A-Za-z0-9_.-]+", artifact):
+            continue
+        if not version or version.startswith("omitted"):
+            continue
+        purl = "pkg:maven/" + quote(group, safe="") + "/" + quote(artifact, safe="") + "@" + quote(version, safe=".+-_")
+        if purl in seen:
+            continue
+        seen.add(purl)
+        components.append({"type":"library","name":artifact,"version":version,
+                           "purl":purl,"bom-ref":purl,"scope":"required"})
+    return components
+
+
+def _fresh_sbom(root: Path, output: Path, extra_components: list[dict] | None = None) -> tuple[dict, dict]:
     result = _run(["syft", "dir:" + str(root), "-o", "cyclonedx-json=" + str(output)], root, 900)
     if result["returncode"] != 0 or not output.is_file():
         raise RuntimeError("Syft SBOM generation failed: " + result["output"][-3000:])
     raw = output.read_bytes()
     sbom = json.loads(raw)
     components = sbom.get("components") or []
+    known = {item.get("purl") for item in components if isinstance(item, dict) and item.get("purl")}
+    for component in extra_components or []:
+        if component.get("purl") not in known:
+            components.append(component)
+            known.add(component.get("purl"))
+    sbom["components"] = components
+    raw = json.dumps(sbom, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    output.write_bytes(raw)
     return sbom, {"file": output.name, "sha256": hashlib.sha256(raw).hexdigest(),
                   "component_count": len(components), "format": "CycloneDX JSON"}
 
@@ -172,6 +208,7 @@ def execute(job: dict) -> dict:
     package = job["package"]
     ecosystem = str(package.get("ecosystem") or package.get("type") or "").lower()
     checks: dict[str, dict] = {}
+    resolved_components: list[dict] = []
     evidence: dict = {"source_repository": repository, "source_commit": source_commit,
                       "candidate_version": candidate, "ecosystem": ecosystem}
     with tempfile.TemporaryDirectory(prefix="eosa-compat-") as temporary:
@@ -195,6 +232,8 @@ def execute(job: dict) -> dict:
             update, _ = _update_maven(root, package, candidate)
             evidence["candidate_update"] = update["output"][-10000:]
             resolution = _run(["mvn", "-B", "-ntp", "dependency:tree", "-Dverbose"], root, 1200)
+            resolved_components = _maven_components_from_tree(resolution["output"])
+            evidence["maven_resolved_component_count"] = len(resolved_components)
             checks["dependency_resolution"] = _check("passed" if resolution["returncode"] == 0 else "failed",
                 "Maven dependency tree completed." if resolution["returncode"] == 0 else "Maven dependency resolution failed.",
                 [resolution["output"][-5000:]])
@@ -241,7 +280,7 @@ def execute(job: dict) -> dict:
             raise RuntimeError(f"Unsupported package ecosystem: {ecosystem}")
 
         sbom_path = Path(temporary) / "candidate-sbom.cdx.json"
-        sbom, sbom_meta = _fresh_sbom(root, sbom_path)
+        sbom, sbom_meta = _fresh_sbom(root, sbom_path, extra_components=resolved_components)
         osv_report, security_check = _osv_reassess(sbom.get("components") or [])
         checks["security_reassessment"] = security_check
         evidence["fresh_sbom"] = sbom_meta
