@@ -216,8 +216,15 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
                         'selected_modules': sorted(target['modules']), 'property_definitions': consumers})
     changed = _run(['git', 'status', '--porcelain'], root, 30)
     if not changed['output'].strip(): raise RuntimeError('Maven declaration update produced no source changes')
-    return {'returncode': 0, 'output': json.dumps(updates)}, {
-        'maven_declarations': updates,
+    evidence = {'maven_declarations': updates,
+        'canonical_dependency_context': {'package_id': dependency_context.get('package_id'),
+            'purl': canonical_purl, 'selected_modules': [item['module_path'] for item in selected_modules]}}
+    if len(updates) == 1:
+        # Preserve the established single-declaration evidence contract for existing consumers.
+        evidence['maven_declaration'] = {key: updates[0][key] for key in ('pom', 'property', 'previous_version', 'candidate_version')}
+    return {'returncode': 0, 'output': json.dumps(updates)}, evidence
+
+# 
         'canonical_dependency_context': {'package_id': dependency_context.get('package_id'),
             'purl': canonical_purl, 'selected_modules': [item['module_path'] for item in selected_modules]}}
 
