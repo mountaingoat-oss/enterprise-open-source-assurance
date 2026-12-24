@@ -72,56 +72,153 @@ def _validated_version(version: str) -> str:
     return version
 
 
+def _xml_local(element) -> str:
+    return element.tag.rsplit('}', 1)[-1] if isinstance(element.tag, str) else ''
+
+def _maven_parent_chain(root: Path, module_pom: Path) -> list[Path]:
+    """Return module-to-parent POM chain using Maven relativePath semantics."""
+    chain, current, seen = [], module_pom.resolve(), set()
+    while current not in seen:
+        seen.add(current)
+        if root.resolve() not in current.parents and current != root.resolve():
+            raise RuntimeError('Maven parent POM resolves outside the pinned repository')
+        if not current.is_file():
+            raise RuntimeError('Maven parent POM is unavailable: ' + str(current.relative_to(root)))
+        chain.append(current)
+        project = ET.parse(current).getroot()
+        parent = next((item for item in project if _xml_local(item) == 'parent'), None)
+        if parent is None:
+            break
+        relative = next((item for item in parent if _xml_local(item) == 'relativePath'), None)
+        relative_value = (relative.text or '').strip() if relative is not None else '../pom.xml'
+        if relative is not None and not relative_value:
+            raise RuntimeError('Maven parent uses an empty relativePath; external parent ownership cannot be edited safely')
+        candidate = (current.parent / relative_value).resolve()
+        if candidate.is_dir(): candidate = candidate / 'pom.xml'
+        if not candidate.is_file():
+            raise RuntimeError('Maven parent POM cannot be resolved locally for ' + str(current.relative_to(root)))
+        current = candidate
+    return chain
+
+def _maven_dependency_declarations(pom: Path, group: str, artifact: str) -> list[dict]:
+    project = ET.parse(pom).getroot()
+    found = []
+    for section in project.iter():
+        if _xml_local(section) not in {'dependencies'}: continue
+        for dependency in list(section):
+            if _xml_local(dependency) != 'dependency': continue
+            fields = {_xml_local(item): (item.text or '').strip() for item in dependency}
+            if fields.get('groupId') == group and fields.get('artifactId') == artifact:
+                found.append({'version': fields.get('version', ''), 'scope': fields.get('scope', ''),
+                              'type': fields.get('type', 'jar'), 'classifier': fields.get('classifier', '')})
+    return found
+
+def _maven_property_owner(chain: list[Path], property_name: str) -> tuple[Path, str]:
+    for pom in chain:
+        project = ET.parse(pom).getroot()
+        properties = next((item for item in project if _xml_local(item) == 'properties'), None)
+        if properties is None: continue
+        for item in list(properties):
+            if _xml_local(item) == property_name:
+                return pom, (item.text or '').strip()
+    raise RuntimeError('Maven property ' + property_name + ' has no editable definition in the selected module parent chain')
+
+def _replace_maven_property(pom: Path, property_name: str, current: str, candidate: str, root: Path) -> None:
+    source = pom.read_text()
+    tag = r'(?:[A-Za-z_][A-Za-z0-9_.-]*:)?' + re.escape(property_name)
+    pattern = re.compile(r'(<' + tag + r'\\b[^>]*>)\\s*' + re.escape(current) + r'\\s*(</' + tag + r'\\s*>)')
+    updated, count = pattern.subn(lambda match: match.group(1) + candidate + match.group(2), source, count=1)
+    if count != 1:
+        raise RuntimeError('Could not locate exactly one editable property ' + property_name + ' in ' + str(pom.relative_to(root)))
+    pom.write_text(updated)
+
 def _update_maven(root: Path, package: dict, version: str, dependency_context: dict) -> tuple[dict, dict]:
-    """Safely update one unambiguous Maven version property after downgrade checks."""
+    """Resolve Maven declaration/property ownership from canonical selected module paths."""
     from scripts.vulnerability_applicability import maven_compare
-    group, artifact = package.get("namespace"), package.get("name")
+    group, artifact = package.get('namespace'), package.get('name')
     version = _validated_version(version)
     selected_modules = _selected_maven_modules(root, dependency_context)
-    canonical_purl = str(package.get("purl") or "")
-    if canonical_purl != str(dependency_context.get("purl") or ""):
-        raise RuntimeError("Worker package PURL does not match canonical inventory dependency context")
-    if not group or not artifact or not re.fullmatch(r"[A-Za-z0-9_.-]+", str(group)) or not re.fullmatch(r"[A-Za-z0-9_.-]+", str(artifact)):
-        raise ValueError("Maven package is missing groupId or artifactId")
-    matches = []
-    for pom in root.rglob("pom.xml"):
-        if "target" in pom.parts: continue
-        try: project = ET.parse(pom).getroot()
-        except ET.ParseError as exc: raise RuntimeError(f"Cannot safely inspect Maven POM {pom.relative_to(root)}: {exc}") from exc
-        props = next((x for x in project if x.tag.rsplit("}", 1)[-1] == "properties"), None)
-        property_values = {x.tag.rsplit("}", 1)[-1]: (x.text or "").strip() for x in props} if props is not None else {}
-        for parent in project.iter():
-            if parent.tag.rsplit("}", 1)[-1] != "dependencies": continue
-            for dep in parent:
-                if dep.tag.rsplit("}", 1)[-1] != "dependency": continue
-                fields = {x.tag.rsplit("}", 1)[-1]: (x.text or "").strip() for x in dep}
-                if fields.get("groupId") != group or fields.get("artifactId") != artifact: continue
-                raw = fields.get("version", "")
-                ref = re.fullmatch(r"\$\{([A-Za-z0-9_.-]+)\}", raw)
-                if ref:
-                    prop = ref.group(1); current = property_values.get(prop, "")
-                    if not current: raise RuntimeError("Maven property " + prop + " is unresolved in " + str(pom.relative_to(root)))
-                    matches.append({"pom": pom, "property": prop, "current": current})
-                elif raw: matches.append({"pom": pom, "property": None, "current": raw})
-    if not matches: raise RuntimeError(f"No explicit Maven declaration for {group}:{artifact} was found; refusing an unscoped override")
-    versions = {x["current"] for x in matches}
-    if len(versions) != 1: raise RuntimeError(f"Multiple Maven declarations for {group}:{artifact} have different versions {sorted(versions)}; module-scoped resolution is required")
-    current = next(iter(versions)); comparison = maven_compare(version, current)
-    if comparison is None: raise RuntimeError(f"Cannot compare candidate {version} with declared Maven version {current}; refusing an unverified update")
-    if comparison <= 0: raise RuntimeError(f"Candidate {version} is not newer than the declared Maven version {current}; refusing a downgrade or no-op")
-    properties = {x["property"] for x in matches}
-    if None in properties or len(properties) != 1: raise RuntimeError(f"Maven declaration for {group}:{artifact} is not backed by one unambiguous property; refusing a broad dependency rewrite")
-    prop = next(iter(properties)); pom_files = {x["pom"] for x in matches}
-    if len(pom_files) != 1: raise RuntimeError(f"Maven property {prop} is declared across multiple POMs; refusing an ambiguous update")
-    pom = next(iter(pom_files)); source = pom.read_text()
-    pattern = re.compile(r"(<" + re.escape(prop) + r">)\s*" + re.escape(current) + r"\s*(</" + re.escape(prop) + r">)")
-    updated_source, count = pattern.subn(lambda m: m.group(1) + version + m.group(2), source, count=1)
-    if count != 1: raise RuntimeError(f"Could not safely locate exact Maven property {prop} in {pom.relative_to(root)}")
-    pom.write_text(updated_source)
-    update = {"returncode": 0, "output": f"Updated {pom.relative_to(root)} property {prop}: {current} -> {version}"}
-    changed = _run(["git", "status", "--porcelain"], root, 30)
-    if not changed["output"].strip(): raise RuntimeError("Maven property update produced no source changes")
-    return update, {"maven_declaration": {"pom": str(pom.relative_to(root)), "property": prop, "previous_version": current, "candidate_version": version}, "canonical_dependency_context": {"package_id": dependency_context.get("package_id"), "purl": canonical_purl, "selected_modules": [item["module_path"] for item in selected_modules]}}
+    canonical_purl = str(package.get('purl') or '')
+    if canonical_purl != str(dependency_context.get('purl') or ''):
+        raise RuntimeError('Worker package PURL does not match canonical inventory dependency context')
+    if not group or not artifact:
+        raise ValueError('Maven package is missing groupId or artifactId')
+    targets = {}
+    for module in selected_modules:
+        chain = _maven_parent_chain(root, Path(module['pom']))
+        declarations = []
+        for pom in chain:
+            declarations.extend((pom, item) for item in _maven_dependency_declarations(pom, str(group), str(artifact)))
+        if not declarations:
+            raise RuntimeError('No Maven declaration for ' + str(group) + ':' + str(artifact) + ' exists in selected module/parent chain ' + module['module_path'] + '; transitive dependency ownership requires an upstream dependency change')
+        # Prefer the nearest declaration in the module's inheritance chain.
+        declaration_pom, declaration = declarations[0]
+        raw_version = declaration.get('version') or ''
+        if not raw_version:
+            # Version is supplied by dependencyManagement; find the nearest managed declaration.
+            managed = []
+            for pom in chain:
+                project = ET.parse(pom).getroot()
+                for section in project.iter():
+                    if _xml_local(section) != 'dependencyManagement': continue
+                    for deps in section.iter():
+                        if _xml_local(deps) != 'dependencies': continue
+                        for dep in list(deps):
+                            if _xml_local(dep) != 'dependency': continue
+                            fields = {_xml_local(item): (item.text or '').strip() for item in dep}
+                            if fields.get('groupId') == group and fields.get('artifactId') == artifact and fields.get('version'):
+                                managed.append((pom, fields['version']))
+                if managed: break
+            if not managed: raise RuntimeError('No explicit or managed version declaration found for selected module ' + module['module_path'])
+            declaration_pom, raw_version = managed[0]
+        reference = re.fullmatch(r'\\$\\{([A-Za-z0-9_.-]+)\\}', raw_version)
+        if reference:
+            property_name = reference.group(1)
+            owner, effective_declared = _maven_property_owner(chain, property_name)
+            if not effective_declared: raise RuntimeError('Maven property ' + property_name + ' is empty in its owning POM')
+            current = effective_declared
+            target_key = (str(owner), property_name)
+            targets[target_key] = {'pom': owner, 'property': property_name, 'current': current, 'modules': set()}
+        else:
+            current = raw_version
+            target_key = (str(declaration_pom), '__literal__:' + str(group) + ':' + str(artifact))
+            targets[target_key] = {'pom': declaration_pom, 'property': None, 'current': current, 'modules': set(), 'declaration_pom': declaration_pom}
+        targets[target_key]['modules'].add(module['module_path'])
+    if not targets: raise RuntimeError('No editable Maven declaration was resolved from canonical selected paths')
+    updates = []
+    for target in targets.values():
+        current = target['current']
+        comparison = maven_compare(version, current)
+        if comparison is None: raise RuntimeError('Cannot compare candidate ' + version + ' with effective declared Maven version ' + current)
+        if comparison <= 0: raise RuntimeError('Candidate ' + version + ' is not newer than effective declared Maven version ' + current + '; refusing downgrade or no-op')
+    # A property can be shared with modules outside the selected paths. Record all consumers;
+    # do not silently widen the change beyond the canonical selected scope.
+    for target in targets.values():
+        owner = target['pom']
+        if target['property'] is None:
+            raise RuntimeError('Selected Maven dependency uses a literal version in ' + str(target.get('declaration_pom', owner).relative_to(root)) + '; literal declaration editing is not yet supported safely')
+        property_name = target['property']
+        consumers = []
+        for pom in root.rglob('pom.xml'):
+            if 'target' in pom.parts: continue
+            try: project = ET.parse(pom).getroot()
+            except ET.ParseError: continue
+            props = next((item for item in project if _xml_local(item) == 'properties'), None)
+            if props is None: continue
+            if any(_xml_local(item) == property_name for item in list(props)):
+                consumers.append(str(pom.relative_to(root)))
+        if len(consumers) > 1:
+            raise RuntimeError('Maven property ' + property_name + ' is defined in multiple POMs: ' + ', '.join(consumers) + '; selected owner is ' + str(owner.relative_to(root)) + '. Split or scope the property before automatic update')
+        _replace_maven_property(owner, property_name, target['current'], version, root)
+        updates.append({'pom': str(owner.relative_to(root)), 'property': property_name,
+                        'previous_version': target['current'], 'candidate_version': version,
+                        'selected_modules': sorted(target['modules']), 'property_definitions': consumers})
+    changed = _run(['git', 'status', '--porcelain'], root, 30)
+    if not changed['output'].strip(): raise RuntimeError('Maven declaration update produced no source changes')
+    return {'returncode': 0, 'output': json.dumps(updates)}, {
+        'maven_declarations': updates,
+        'canonical_dependency_context': {'package_id': dependency_context.get('package_id'),
+            'purl': canonical_purl, 'selected_modules': [item['module_path'] for item in selected_modules]}}
 
 def _selected_maven_modules(root: Path, dependency_context: dict) -> list[dict]:
     """Validate canonical selected paths and resolve their reactor module POMs."""
