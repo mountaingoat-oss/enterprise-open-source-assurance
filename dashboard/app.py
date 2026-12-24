@@ -1694,53 +1694,18 @@ def create_compatibility_job(assessment_id: str, package_id: str,
             WHERE assessment_id=:assessment
             ORDER BY ecosystem
         """), {"assessment": assessment_id}).all()
-        dependency_context = {
-            "assessment_id": assessment_id, "package_id": package_id,
-            "purl": package_purl, "module_associations": module_associations,
-            "selected_paths": [], "graph_sources": []
-        }
-        from collections import deque
+        from scripts.remediation.dependency_paths import build_dependency_context
+        graph_inputs = []
         for graph_ecosystem, graph_commit, graph_raw in graph_rows:
             graph = json.loads(graph_raw) if isinstance(graph_raw, str) else graph_raw
-            dependency_context["graph_sources"].append({
-                "ecosystem": graph_ecosystem, "source_commit": graph_commit,
-                "schema_version": graph.get("schema_version"),
-                "collection_status": graph.get("collection_status")
-            })
-            if str(graph_commit).lower() != source_commit.lower():
-                raise HTTPException(409, "Normalized dependency graph commit differs from assessment source commit")
-            nodes = {node.get("node_id"): node for node in graph.get("nodes", []) if isinstance(node, dict) and node.get("node_id")}
-            targets = {node_id for node_id, node in nodes.items() if node.get("canonical_package_id") == package_id or node.get("purl") == package_purl}
-            for module in graph.get("modules", []):
-                adjacency = {}
-                for edge in graph.get("edges", []):
-                    if edge.get("resolution_status") != "selected":
-                        continue
-                    selector = (edge.get("attributes") or {}).get("module_selector")
-                    if selector is not None and selector != module.get("module_path"):
-                        continue
-                    if edge.get("from_node_id") in nodes and edge.get("to_node_id") in nodes:
-                        adjacency.setdefault(edge["from_node_id"], []).append(edge["to_node_id"])
-                queue = deque((root, [root]) for root in module.get("root_node_ids", []) if root in nodes)
-                seen_depth = {}
-                while queue and len(dependency_context["selected_paths"]) < 100:
-                    current, path_nodes = queue.popleft()
-                    if current in seen_depth and seen_depth[current] < len(path_nodes):
-                        continue
-                    seen_depth[current] = len(path_nodes)
-                    if current in targets:
-                        dependency_context["selected_paths"].append({
-                            "ecosystem": graph_ecosystem, "module_id": module.get("module_id"),
-                            "module_name": module.get("module_name"), "module_path": module.get("module_path"),
-                            "nodes": [{"node_id": node_id, "purl": nodes[node_id].get("purl"),
-                                       "package_name": nodes[node_id].get("package_name"),
-                                       "version": nodes[node_id].get("version"),
-                                       "attributes": nodes[node_id].get("attributes") or {}} for node_id in path_nodes]
-                        })
-                        continue
-                    for next_id in sorted(set(adjacency.get(current, []))):
-                        if next_id not in path_nodes:
-                            queue.append((next_id, path_nodes + [next_id]))
+            graph_inputs.append((str(graph_ecosystem), str(graph_commit), graph))
+        try:
+            dependency_context = build_dependency_context(
+                package_id, package_purl, module_associations, graph_inputs, source_commit
+            )
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        dependency_context["assessment_id"] = assessment_id
         if IS_POSTGRES and not module_associations:
             raise HTTPException(422, "Canonical inventory has no module associations for this package")
         if IS_POSTGRES and not dependency_context["selected_paths"]:

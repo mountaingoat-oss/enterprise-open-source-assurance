@@ -131,3 +131,18 @@ The k3s worker increment adds a dispatcher Deployment, one disposable Kubernetes
 ## Multi-module dependency ownership requirement
 
 A candidate must be evaluated against every canonical application-module association for the package. Resolve each module's dependency path and owning declaration independently, determine whether one proven upstream declaration controls multiple paths or separate changes are needed, and validate every affected module. Preserve selected and omitted/conflicting graph occurrences as evidence. If ownership cannot be established safely, stop with an inconclusive result rather than applying an unscoped transitive override.
+
+
+
+## Canonical dependency occurrence handling
+
+Compatibility job creation reconstructs dependency paths from each canonical inventory module association and its exact normalized-graph edge occurrence (module selector plus occurrence index). The API stores two distinct collections:
+
+- `selected_paths`: effective dependency paths. These alone are eligible to drive Maven declaration edits.
+- `associated_occurrences`: every matched canonical occurrence, including omitted/conflicting edges, with its module, edge identity, resolution status, omission reason, and ordered node path.
+
+Path reconstruction walks selected edges from the module roots to the associated edge's source node, then appends that exact associated edge. This preserves an omitted edge as evidence without treating it as an effective dependency. Multiple simple routes are retained up to the configured per-occurrence and total bounds. The context records completeness and truncation metadata; the worker refuses Maven remediation when enumeration is incomplete.
+
+The worker resolves all associated Maven module POMs for original/candidate dependency-tree snapshots, builds, and tests. It edits only modules represented by selected paths. An omitted occurrence therefore expands validation scope, not edit scope. Maven mediation in that module is checked through its actual resolved dependency tree. The worker continues to fail closed when no editable declaration/property owner can be proven.
+
+For the NiFi `amqp-client` example, `nifi-code-coverage` remains in validation scope with its omitted 5.35.0 occurrence and conflict reason; `nifi-graph-processors` remains in selected edit scope. The selected effective version in the first module must be established from its dependency tree before deciding which upstream declaration can safely change.
