@@ -70,3 +70,22 @@ The next compatibility-validation change must resolve dependency ownership acros
 - Never invent an editable Maven owner or perform an unscoped transitive version override.
 - Compatibility is established only after dependency resolution, conflict analysis, builds, tests, and required reassessments complete for every affected module.
 - Keep original and candidate dependency graphs as separate evidence artifacts.
+
+
+## 2026-12-24 — Consolidated architecture baseline
+
+The repository architecture review is consolidated in [docs/architecture/eosa-architecture.md](docs/architecture/eosa-architecture.md), with the decision register in [docs/architecture/decisions.md](docs/architecture/decisions.md) and navigation in [docs/architecture/README.md](docs/architecture/README.md).
+
+The current system model includes the pinned-source GitHub Actions assessment pipeline; Syft SBOM; Maven and npm dependency graph collection; whole-repository ecosystem discovery; canonical inventory; direct OSV query/version assessment; module impact; authenticated chunked API ingestion; PostgreSQL dashboard/read models; persistent finding disposition/remediation; and the K3s dispatcher/disposable compatibility worker architecture.
+
+Important current-state distinctions:
+- Maven and npm graph collection are integrated; Python, Go, Rust, Yarn and pnpm are discovery-only pending collectors.
+- Maven impact analysis is implemented; equivalent npm impact/compatibility analysis remains incomplete.
+- Canonical inventory is authoritative for Stage 3, with exactly one OSV query outcome per canonical package.
+- A package may have multiple application-module associations. Compatibility scope must include every association, including omitted/conflicting graph occurrences.
+- Candidate version discovery is separate from compatibility validation; required checks must complete and human approval remains mandatory.
+- PR #167 correctly handles an empty Maven relativePath by retaining the selected module's own POM and stopping local parent traversal. It does not resolve the transitive amqp-client declaration owner across both nifi-code-coverage and nifi-graph-processors. This remains an explicit follow-up: determine the real owner(s), validate all affected modules, and fail closed if ownership is ambiguous.
+- The dashboard inventory read model is derived from immutable assessment documents and requires a controlled, separate backfill/reconciliation process.
+- API and worker are separate runtime images; the API does not execute builds. Worker jobs are disposable, allowlisted, and currently public-repository-only.
+
+For future changes, update the consolidated architecture and decision register in the same PR as any material architecture change. Distinguish implemented behavior, partial implementation, and future direction.
