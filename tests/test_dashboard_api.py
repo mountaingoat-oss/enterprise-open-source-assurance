@@ -668,5 +668,74 @@ class DashboardApiTests(unittest.TestCase):
         status = self.client.get(f"/api/compatibility/jobs/{created.json()['job_id']}")
         self.assertEqual(status.json()["status"], "running")
 
+
+    def test_dependency_search_and_occurrence_paths_cover_entire_module(self):
+        assessment_id = "dependency-explorer-test"
+        root = "org.example:root:jar:1.0"
+        parent = "org.example:wrapper:jar:2.0:compile"
+        target = "org.example:rare-artifact:jar:3.0:compile"
+        nodes = [{"coordinate": root}, {"coordinate": parent}]
+        nodes.extend({"coordinate": f"org.example:package-{i}:jar:1.0:compile"} for i in range(120))
+        nodes.append({"coordinate": target, "package_name": "rare-artifact",
+                      "version": "3.0", "purl": "pkg:maven/org.example/rare-artifact@3.0"})
+        edges = [{"edge_id": "e-root-parent", "from": root, "to": parent,
+                  "resolution_status": "selected", "scope": "compile"}]
+        edges.extend({"edge_id": f"e-{i}", "from": root, "to": f"org.example:package-{i}:jar:1.0:compile",
+                      "resolution_status": "selected"} for i in range(120))
+        edges.extend([
+            {"edge_id": "e-target-selected", "from": parent, "to": target,
+             "resolution_status": "selected", "scope": "compile", "occurrence_index": 120},
+            {"edge_id": "e-target-omitted", "from": parent, "to": target,
+             "resolution_status": "omitted", "omission_reason": "conflict: 3.1",
+             "scope": "compile", "occurrence_index": 121},
+        ])
+        graph = {
+            "source_commit": "c" * 40,
+            "module_results": [{
+                "module": "org.example:demo:1.0", "module_selector": "demo",
+                "nodes": nodes, "edges": edges,
+            }],
+        }
+        with dashboard_module.database() as conn:
+            conn.execute(dashboard_module.text("""
+                INSERT INTO graph_snapshots
+                (assessment_id,source_commit,product,schema_version,graph_document,node_count,edge_count,module_count)
+                VALUES (:id,:commit,'Apache NiFi','test',:document,:nodes,:edges,1)
+            """), {"id": assessment_id, "commit": graph["source_commit"],
+                  "document": json.dumps(graph), "nodes": len(nodes), "edges": len(edges)})
+
+        search = self.client.get(f"/api/graphs/{assessment_id}/dependencies",
+                                 params={"selector": "demo", "q": "rare-artifact"})
+        self.assertEqual(search.status_code, 200, search.text)
+        self.assertEqual(search.json()["total"], 1)
+        self.assertEqual(search.json()["dependencies"][0]["coordinate"], target)
+        self.assertEqual(search.json()["dependencies"][0]["occurrence_count"], 2)
+        self.assertEqual(search.json()["dependencies"][0]["omitted_occurrences"], 1)
+
+        paths = self.client.get(f"/api/graphs/{assessment_id}/dependency-paths",
+                                params={"selector": "demo", "coordinate": target})
+        self.assertEqual(paths.status_code, 200, paths.text)
+        self.assertEqual(len(paths.json()["occurrences"]), 2)
+        self.assertEqual({item["resolution_status"] for item in paths.json()["occurrences"]},
+                         {"selected", "omitted"})
+        omitted = next(item for item in paths.json()["occurrences"]
+                       if item["resolution_status"] == "omitted")
+        self.assertEqual(omitted["omission_reason"], "conflict: 3.1")
+        self.assertIn([root, parent, target], omitted["paths"])
+
+        beyond_first_hundred = self.client.get(
+            f"/api/graphs/{assessment_id}/dependencies",
+            params={"selector": "demo", "q": "rare-artifact", "offset": 0, "limit": 10})
+        self.assertEqual(beyond_first_hundred.status_code, 200)
+        self.assertEqual(beyond_first_hundred.json()["dependencies"][0]["coordinate"], target)
+
+    def test_dependency_search_validates_query_and_module(self):
+        response = self.client.get("/api/graphs/missing/dependencies",
+                                   params={"selector": "demo", "q": "x"})
+        self.assertEqual(response.status_code, 400)
+        missing = self.client.get("/api/graphs/missing/dependencies",
+                                  params={"selector": "demo", "q": "valid-query"})
+        self.assertEqual(missing.status_code, 404)
+
 if __name__ == "__main__":
     unittest.main()
