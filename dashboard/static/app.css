@@ -138,3 +138,26 @@
 .assessment-outcome-card:hover{transform:translateY(-1px);box-shadow:0 3px 12px rgba(15,23,42,.08)}
 @media(max-width:900px){.assessment-outcome-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:520px){.assessment-outcome-grid{grid-template-columns:1fr}.assessment-outcome-card{padding:11px 13px}.assessment-outcome-card>strong{font-size:23px}}
+
+
+/* Complete dependency search and occurrence path explorer */
+.dependency-search-panel{margin:16px 0;padding:16px;border:1px solid var(--border,#d8dee8);border-radius:12px;background:var(--panel,#fff)}
+.dependency-search-panel>label{display:block;font-weight:700;margin-bottom:8px}
+.dependency-search-panel>.search{width:100%;box-sizing:border-box}
+.dependency-search-panel>small{display:block;color:var(--muted,#687386);margin:7px 0 12px}
+.dependency-search-results{display:grid;gap:8px;max-height:460px;overflow:auto}
+.dependency-result{display:flex;align-items:center;justify-content:space-between;gap:16px;text-align:left;padding:12px;border:1px solid var(--border,#d8dee8);border-radius:9px;background:var(--surface,#fff);color:inherit;cursor:pointer}
+.dependency-result:hover{border-color:var(--accent,#5478bd);background:var(--surface-hover,#f7f9fc)}
+.dependency-result>span{display:grid;gap:4px;min-width:0}
+.dependency-result small{display:block;color:var(--muted,#687386);overflow-wrap:anywhere}
+.dependency-result-meta{text-align:right;flex:0 0 auto}
+.dependency-occurrence{border:1px solid var(--border,#d8dee8);border-radius:10px;padding:13px;margin:12px 0}
+.dependency-occurrence>header{display:flex;justify-content:space-between;align-items:center;gap:12px}
+.dependency-occurrence-meta{display:flex;flex-wrap:wrap;gap:8px 16px;margin:10px 0;color:var(--muted,#687386);font-size:12px}
+.dependency-occurrence p{margin:8px 0;color:var(--muted,#687386)}
+.dependency-path{display:grid;justify-items:start;gap:5px;padding:10px 0;border-top:1px solid var(--border,#e4e8ef)}
+.dependency-path code{display:block;max-width:100%;white-space:normal;overflow-wrap:anywhere;padding:5px 8px;border-radius:6px;background:var(--surface-muted,#f3f5f8);font-size:12px}
+.path-arrow{padding-left:12px;color:var(--muted,#687386);font-size:12px}
+.dependency-path-summary{padding:10px 12px;border-radius:8px;background:var(--surface-muted,#f3f5f8);font-size:13px}
+.tag.warning{background:#fff2d8;color:#8a5700}
+@media(max-width:720px){.dependency-result{align-items:flex-start;flex-direction:column}.dependency-result-meta{text-align:left}}
