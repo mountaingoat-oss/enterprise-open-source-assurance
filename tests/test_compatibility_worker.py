@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from scripts.remediation import worker
+from scripts.remediation.compatibility import evaluate_compatibility
 
 
 class CompatibilityWorkerUnitTests(unittest.TestCase):
@@ -235,6 +236,27 @@ class CompatibilityWorkerUnitTests(unittest.TestCase):
             import json
             manifest = json.loads((root / "package.json").read_text())
             self.assertEqual(manifest["overrides"]["left-pad"], "1.3.0")
+
+
+    def test_worker_bounds_each_evidence_entry_to_api_contract(self):
+        checks = {
+            name: worker._check("passed", "ok", ["x" * 12000])
+            for name in ("dependency_resolution", "dependency_conflicts", "build",
+                         "unit_tests", "security_reassessment")
+        }
+        self.assertTrue(all(len(item["evidence"][0]) == 2000 for item in checks.values()))
+        result = evaluate_compatibility(
+            checks, source_commit="a" * 40, candidate_version="5.39.0")
+        self.assertEqual(result["checks"]["dependency_resolution"]["status"], "passed")
+
+    def test_api_submission_error_includes_response_body(self):
+        from io import BytesIO
+        from urllib.error import HTTPError
+        error = HTTPError("https://eosa.invalid/results", 422, "Unprocessable Entity",
+                          {}, BytesIO(b'{"detail":"dependency_resolution.evidence must be an array"}'))
+        with patch.object(worker, "urlopen", side_effect=error):
+            with self.assertRaisesRegex(RuntimeError, "dependency_resolution.evidence"):
+                worker._api_submit("https://eosa.invalid", "job-id", "token", {})
 
 
 if __name__ == "__main__":

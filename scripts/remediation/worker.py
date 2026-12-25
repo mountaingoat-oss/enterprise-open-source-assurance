@@ -35,7 +35,11 @@ def _run(command: list[str], cwd: Path, timeout: int = 1800) -> dict:
 
 
 def _check(status: str, summary: str, evidence: list[str] | None = None) -> dict:
-    return {"status": status, "summary": summary[:2000], "evidence": (evidence or [])[:50]}
+    # The API compatibility contract limits each evidence string to 2,000 chars.
+    # Truncate each entry here so verbose Maven/SBOM logs cannot invalidate the
+    # entire result payload with HTTP 422.
+    bounded_evidence = [str(item)[:2000] for item in (evidence or [])[:50]]
+    return {"status": status, "summary": summary[:2000], "evidence": bounded_evidence}
 
 
 def _http_json(url: str, payload: dict) -> dict:
@@ -53,8 +57,15 @@ def _api_submit(api_url: str, job_id: str, token: str, payload: dict) -> None:
     request = Request(api_url.rstrip("/") + "/api/internal/compatibility/jobs/" + job_id + "/results",
                       data=json.dumps(payload).encode(), method="POST", headers={
         "Content-Type": "application/json", "Authorization": "Bearer " + token})
-    with urlopen(request, timeout=60) as response:
-        response.read()
+    try:
+        with urlopen(request, timeout=60) as response:
+            response.read()
+    except HTTPError as exc:
+        # urllib raises HTTPError for non-2xx responses; retain the API's
+        # structured validation detail in the Kubernetes worker log.
+        body = exc.read(8000).decode("utf-8", "replace").strip()
+        detail = body[:4000] if body else "No response body"
+        raise RuntimeError(f"Compatibility result submission failed: HTTP {exc.code} {exc.reason}: {detail}") from exc
 
 
 def _safe_repo(value: str) -> str:
