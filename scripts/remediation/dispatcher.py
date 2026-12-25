@@ -33,6 +33,13 @@ def _reconcile_failed_jobs(batch, headers):
                 response = httpx.post(API_URL + "/api/internal/compatibility/jobs/" + job_id + "/dispatcher-failure",
                                       headers=headers, timeout=15)
                 response.raise_for_status()
+                # The API transition is idempotent. Remove the terminal Kubernetes
+                # Job after the report is accepted so it is not reconciled on every
+                # five-second dispatcher poll. Keep it if the API call fails; the
+                # next poll can safely retry the report.
+                batch.delete_namespaced_job(
+                    name=item.metadata.name, namespace=NAMESPACE,
+                    propagation_policy="Background")
             except Exception as exc:
                 print(f"failed-job reconciliation error for {job_id}: {exc}", flush=True)
 
