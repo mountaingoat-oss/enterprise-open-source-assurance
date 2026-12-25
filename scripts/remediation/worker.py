@@ -137,6 +137,45 @@ def _replace_maven_property(pom: Path, property_name: str, current: str, candida
         raise RuntimeError('Could not locate exactly one editable property ' + property_name + ' in ' + str(pom.relative_to(root)))
     pom.write_text(updated)
 
+def _add_maven_dependency_management_override(pom: Path, group: str, artifact: str,
+                                               version: str) -> None:
+    """Add a module-scoped dependencyManagement override for a graph-proven transitive dependency."""
+    source = pom.read_text()
+    project = ET.fromstring(source)  # Reject malformed POMs before editing.
+    namespace = ""
+    if project.tag.startswith("{"):
+        namespace = project.tag.split("}", 1)[0] + "}"
+    dependency = (
+        "<dependency><groupId>" + group + "</groupId>"
+        "<artifactId>" + artifact + "</artifactId>"
+        "<version>" + version + "</version></dependency>"
+    )
+    # Keep the override in the selected module POM. This intentionally avoids
+    # changing a reactor-wide parent or an unrelated imported BOM.
+    dm_pattern = re.compile(r"<(?P<prefix>[A-Za-z_][\\w.-]*:)?dependencyManagement\\b[^>]*>(?P<body>.*?)</(?P=prefix)dependencyManagement\\s*>", re.S)
+    dm_match = dm_pattern.search(source)
+    if dm_match:
+        body = dm_match.group("body")
+        deps_pattern = re.compile(r"<(?P<prefix>[A-Za-z_][\\w.-]*:)?dependencies\\b[^>]*>(?P<body>.*?)</(?P=prefix)dependencies\\s*>", re.S)
+        deps_match = deps_pattern.search(body)
+        if deps_match:
+            new_body = body[:deps_match.end("body")] + dependency + body[deps_match.end("body"):]
+            replacement = dm_match.group(0)[:dm_match.start("body") - dm_match.start()] + new_body + dm_match.group(0)[dm_match.end("body") - dm_match.start():]
+        else:
+            prefix = dm_match.group("prefix") or ""
+            replacement = dm_match.group(0)[:dm_match.end("body") - dm_match.start()] + "<" + prefix + "dependencies>" + dependency + "</" + prefix + "dependencies>" + dm_match.group(0)[dm_match.end("body") - dm_match.start():]
+        updated = source[:dm_match.start()] + replacement + source[dm_match.end():]
+    else:
+        project_close = re.search(r"</(?P<prefix>[A-Za-z_][\\w.-]*:)?project\\s*>", source)
+        if not project_close:
+            raise RuntimeError("Could not locate the closing project element in selected module POM")
+        prefix = project_close.group("prefix") or ""
+        block = "<" + prefix + "dependencyManagement><" + prefix + "dependencies>" + dependency + "</" + prefix + "dependencies></" + prefix + "dependencyManagement>"
+        updated = source[:project_close.start()] + block + source[project_close.start():]
+    ET.fromstring(updated)  # Validate the resulting XML before writing.
+    pom.write_text(updated)
+
+
 def _update_maven(root: Path, package: dict, version: str, dependency_context: dict) -> tuple[dict, dict]:
     """Resolve Maven declaration/property ownership from canonical selected module paths."""
     from scripts.vulnerability_applicability import maven_compare
@@ -155,7 +194,24 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
         for pom in chain:
             declarations.extend((pom, item) for item in _maven_dependency_declarations(pom, str(group), str(artifact)))
         if not declarations:
-            raise RuntimeError('No Maven declaration for ' + str(group) + ':' + str(artifact) + ' exists in selected module/parent chain ' + module['module_path'] + '; refusing an unscoped override: transitive dependency ownership requires an upstream dependency change')
+            # The canonical selected graph path proves this transitive component is
+            # present in this module. A module-local dependencyManagement override
+            # is the scoped Maven mechanism for changing its resolved version when
+            # no direct declaration exists in the module/parent chain.
+            installed_match = re.search(r"@([^@]+)$", canonical_purl)
+            installed_version = installed_match.group(1) if installed_match else ""
+            if not installed_version:
+                raise RuntimeError("Cannot determine installed Maven version from canonical package PURL for " + module["module_path"])
+            comparison = maven_compare(version, installed_version)
+            if comparison is None or comparison <= 0:
+                raise RuntimeError("Candidate " + version + " is not newer than graph-resolved installed version " + installed_version + " for " + module["module_path"])
+            module_pom = Path(module["pom"])
+            _add_maven_dependency_management_override(module_pom, str(group), str(artifact), version)
+            target_key = (str(module_pom), "__dependency_management__:" + str(group) + ":" + str(artifact))
+            targets[target_key] = {"pom": module_pom, "property": None, "current": installed_version,
+                                   "modules": {module["module_path"]}, "declaration_pom": module_pom,
+                                   "scoped_override": True}
+            continue
         # Prefer the nearest declaration in the module's inheritance chain.
         declaration_pom, declaration = declarations[0]
         raw_version = declaration.get('version') or ''
