@@ -2853,7 +2853,7 @@ def graph_dependency_search(assessment_id: str, selector: str, q: str = "",
         searchable = " ".join(str(node.get(k) or "") for k in
                               ("coordinate", "purl", "canonical_package_id", "package_name",
                                "group_id", "artifact_id", "version")).lower()
-        if query and query not in searchable:
+        if not query or query not in searchable:
             continue
         incoming = [e for e in module_edges if e.get("to") == coordinate]
         matches.append({
