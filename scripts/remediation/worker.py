@@ -152,11 +152,11 @@ def _add_maven_dependency_management_override(pom: Path, group: str, artifact: s
     )
     # Keep the override in the selected module POM. This intentionally avoids
     # changing a reactor-wide parent or an unrelated imported BOM.
-    dm_pattern = re.compile(r"<(?P<prefix>[A-Za-z_][\\w.-]*:)?dependencyManagement\\b[^>]*>(?P<body>.*?)</(?P=prefix)dependencyManagement\\s*>", re.S)
+    dm_pattern = re.compile(r"<(?P<prefix>(?:[A-Za-z_][\\w.-]*:)?)dependencyManagement\\b[^>]*>(?P<body>.*?)</(?P=prefix)dependencyManagement\\s*>", re.S)
     dm_match = dm_pattern.search(source)
     if dm_match:
         body = dm_match.group("body")
-        deps_pattern = re.compile(r"<(?P<prefix>[A-Za-z_][\\w.-]*:)?dependencies\\b[^>]*>(?P<body>.*?)</(?P=prefix)dependencies\\s*>", re.S)
+        deps_pattern = re.compile(r"<(?P<prefix>(?:[A-Za-z_][\\w.-]*:)?)dependencies\\b[^>]*>(?P<body>.*?)</(?P=prefix)dependencies\\s*>", re.S)
         deps_match = deps_pattern.search(body)
         if deps_match:
             new_body = body[:deps_match.end("body")] + dependency + body[deps_match.end("body"):]
@@ -166,7 +166,7 @@ def _add_maven_dependency_management_override(pom: Path, group: str, artifact: s
             replacement = dm_match.group(0)[:dm_match.end("body") - dm_match.start()] + "<" + prefix + "dependencies>" + dependency + "</" + prefix + "dependencies>" + dm_match.group(0)[dm_match.end("body") - dm_match.start():]
         updated = source[:dm_match.start()] + replacement + source[dm_match.end():]
     else:
-        project_close = re.search(r"</(?P<prefix>[A-Za-z_][\\w.-]*:)?project\\s*>", source)
+        project_close = re.search(r"</(?P<prefix>(?:[A-Za-z_][\\w.-]*:)?)project\\s*>", source)
         if not project_close:
             raise RuntimeError("Could not locate the closing project element in selected module POM")
         prefix = project_close.group("prefix") or ""
