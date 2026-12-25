@@ -723,6 +723,35 @@ class DashboardApiTests(unittest.TestCase):
         self.assertEqual(omitted["omission_reason"], "conflict: 3.1")
         self.assertIn([root, parent, target], omitted["paths"])
 
+        # Remediation must consume the same occurrence/path resolver as Graph Explorer.
+        associations = [
+            {"module_selector": "demo", "record": {
+                "ecosystem": "maven", "module_selector": "demo",
+                "occurrence_index": 120, "resolution_status": "selected",
+            }},
+            {"module_selector": "demo", "record": {
+                "ecosystem": "maven", "module_selector": "demo",
+                "occurrence_index": 121, "resolution_status": "omitted",
+                "omission_reason": "conflict: 3.1",
+            }},
+        ]
+        with dashboard_module.database() as conn:
+            context = dashboard_module._build_graph_explorer_dependency_context(
+                assessment_id, "pkg-rare", "pkg:maven/org.example/rare-artifact@3.0",
+                associations, graph["source_commit"], conn,
+            )
+        self.assertTrue(context["path_enumeration"]["complete"])
+        self.assertEqual(
+            {item["resolution_status"] for item in context["associated_occurrences"]},
+            {"selected", "omitted"},
+        )
+        self.assertEqual(len(context["selected_paths"]), 1)
+        self.assertEqual(
+            next(item for item in context["associated_occurrences"]
+                 if item["resolution_status"] == "omitted")["omission_reason"],
+            "conflict: 3.1",
+        )
+
         beyond_first_hundred = self.client.get(
             f"/api/graphs/{assessment_id}/dependencies",
             params={"selector": "demo", "q": "rare-artifact", "offset": 0, "limit": 10})
