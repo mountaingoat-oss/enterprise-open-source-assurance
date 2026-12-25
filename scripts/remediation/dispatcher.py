@@ -23,7 +23,7 @@ ALLOWED_REPOSITORIES = os.environ.get("EOSA_ALLOWED_SOURCE_REPOSITORIES", "")
 
 def _reconcile_failed_jobs(batch, headers):
     jobs = batch.list_namespaced_job(namespace=NAMESPACE,
-        label_selector="app=eosa-compatibility-worker")
+        label_selector="app=eosa-compatibility-worker,eosa-reconciled!=true")
     for item in jobs.items:
         failed = getattr(item.status, "failed", 0) or 0
         active = getattr(item.status, "active", 0) or 0
@@ -33,13 +33,11 @@ def _reconcile_failed_jobs(batch, headers):
                 response = httpx.post(API_URL + "/api/internal/compatibility/jobs/" + job_id + "/dispatcher-failure",
                                       headers=headers, timeout=15)
                 response.raise_for_status()
-                # The API transition is idempotent. Remove the terminal Kubernetes
-                # Job after the report is accepted so it is not reconciled on every
-                # five-second dispatcher poll. Keep it if the API call fails; the
-                # next poll can safely retry the report.
-                batch.delete_namespaced_job(
+                # Retain the terminal Job and its Pod logs for diagnosis, but
+                # label it reconciled so subsequent polls do not report it again.
+                batch.patch_namespaced_job(
                     name=item.metadata.name, namespace=NAMESPACE,
-                    propagation_policy="Background")
+                    body={"metadata": {"labels": {"eosa-reconciled": "true"}}})
             except Exception as exc:
                 print(f"failed-job reconciliation error for {job_id}: {exc}", flush=True)
 
