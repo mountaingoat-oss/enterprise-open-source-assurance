@@ -1647,6 +1647,139 @@ class CompatibilityResultRequest(BaseModel):
     evidence: dict[str, Any] = Field(default_factory=dict)
 
 
+def _build_graph_explorer_dependency_context(
+    assessment_id: str, package_id: str, package_purl: str,
+    module_associations: list[dict], source_commit: str, conn,
+) -> dict:
+    """Build remediation evidence from the same module/occurrence resolver as Graph Explorer."""
+    graph_row = conn.execute(text(
+        "SELECT source_commit FROM graph_snapshots WHERE assessment_id=:id"
+    ), {"id": assessment_id}).first()
+    if graph_row is None:
+        raise LookupError("Graph Explorer snapshot is unavailable")
+    graph_commit = str(graph_row[0] or "")
+    if graph_commit.lower() != source_commit.lower():
+        raise HTTPException(409, "Graph Explorer snapshot commit differs from assessment source commit")
+
+    context = {
+        "assessment_id": assessment_id, "package_id": package_id, "purl": package_purl,
+        "module_associations": module_associations,
+        "selected_paths": [], "associated_occurrences": [],
+        "graph_sources": [{"source": "dependency_graph_explorer", "source_commit": graph_commit}],
+        "path_enumeration": {
+            "complete": True, "truncated": False, "missing_occurrences": 0,
+            "occurrences_seen": 0, "max_paths_per_occurrence": 100,
+            "max_total_occurrences": 500,
+        },
+    }
+    metadata = context["path_enumeration"]
+    for association in module_associations:
+        record = association.get("record") or {}
+        selector = str(association.get("module_selector") or record.get("module_selector") or "").strip()
+        if not selector:
+            metadata["missing_occurrences"] += 1
+            metadata["complete"] = False
+            continue
+        module = _dependency_module(assessment_id, selector, conn)
+        nodes = {str(node.get("coordinate")): node for node in module.get("nodes", [])
+                 if isinstance(node, dict) and node.get("coordinate")}
+        targets = [
+            coordinate for coordinate, node in nodes.items()
+            if str(node.get("canonical_package_id") or "") == package_id
+            or str(node.get("purl") or "") == package_purl
+        ]
+        if not targets and record.get("edge_to"):
+            edge_target = str(record.get("edge_to"))
+            if edge_target in nodes:
+                targets = [edge_target]
+        if not targets:
+            metadata["missing_occurrences"] += 1
+            metadata["complete"] = False
+            continue
+
+        matched_occurrences = []
+        for coordinate in sorted(set(targets)):
+            result = _dependency_occurrence_paths(module, coordinate, 100)
+            if result.get("truncated"):
+                metadata["truncated"] = True
+                metadata["complete"] = False
+            for occurrence in result.get("occurrences", []):
+                expected_index = record.get("occurrence_index")
+                if expected_index is not None and occurrence.get("occurrence_index") is not None:
+                    if str(expected_index) != str(occurrence.get("occurrence_index")):
+                        continue
+                expected_from = str(record.get("edge_from") or "")
+                expected_to = str(record.get("edge_to") or "")
+                if expected_from and str(occurrence.get("from") or "") != expected_from:
+                    continue
+                if expected_to and str(occurrence.get("to") or "") != expected_to:
+                    continue
+                matched_occurrences.append((coordinate, occurrence))
+        if not matched_occurrences:
+            metadata["missing_occurrences"] += 1
+            metadata["complete"] = False
+            continue
+
+        for coordinate, occurrence in matched_occurrences:
+            status = str(occurrence.get("resolution_status") or record.get("resolution_status") or "unknown")
+            paths = occurrence.get("paths") or []
+            if not paths:
+                metadata["missing_occurrences"] += 1
+                metadata["complete"] = False
+                continue
+            for path_coordinates in paths:
+                path_nodes = []
+                for path_coordinate in path_coordinates:
+                    node = nodes.get(str(path_coordinate))
+                    if node is None:
+                        metadata["missing_occurrences"] += 1
+                        metadata["complete"] = False
+                        path_nodes = []
+                        break
+                    is_target = str(path_coordinate) == coordinate
+                    path_nodes.append({
+                        "node_id": node.get("node_id"),
+                        "purl": node.get("purl") or (package_purl if is_target else None),
+                        "canonical_package_id": node.get("canonical_package_id") or (package_id if is_target else None),
+                        "package_name": node.get("package_name") or node.get("artifact_id") or node.get("coordinate"),
+                        "version": node.get("version"),
+                        "attributes": node.get("attributes") or {},
+                        "coordinate": node.get("coordinate"),
+                    })
+                if not path_nodes:
+                    continue
+                item = {
+                    "ecosystem": str(record.get("ecosystem") or "maven").lower(),
+                    "association": record, "module_selector": selector,
+                    "module_id": association.get("module_id"),
+                    "module_name": module.get("module") or association.get("module_name"),
+                    "module_path": selector,
+                    "occurrence_index": occurrence.get("occurrence_index"),
+                    "dependency_path_reference": record.get("dependency_path_reference"),
+                    "resolution_status": status,
+                    "omission_reason": occurrence.get("omission_reason") or record.get("omission_reason"),
+                    "edge_id": occurrence.get("edge_id"),
+                    "edge_from": occurrence.get("from"), "edge_to": occurrence.get("to"),
+                    "scope": occurrence.get("scope"),
+                    "nodes": path_nodes,
+                }
+                context["associated_occurrences"].append(item)
+                metadata["occurrences_seen"] += 1
+                if status == "selected":
+                    context["selected_paths"].append({
+                        "ecosystem": item["ecosystem"], "module_id": item["module_id"],
+                        "module_name": item["module_name"], "module_path": selector,
+                        "nodes": path_nodes,
+                    })
+                if metadata["occurrences_seen"] >= metadata["max_total_occurrences"]:
+                    metadata["truncated"] = True
+                    metadata["complete"] = False
+                    return context
+    if metadata["missing_occurrences"]:
+        metadata["complete"] = False
+    return context
+
+
 @app.post("/api/assessments/{assessment_id}/packages/{package_id}/compatibility")
 def create_compatibility_job(assessment_id: str, package_id: str,
                              request: CompatibilityJobRequest,
@@ -1688,24 +1821,32 @@ def create_compatibility_job(assessment_id: str, package_id: str,
             {"module_selector": str(selector), "record": json.loads(document) if isinstance(document, str) else document}
             for selector, document in association_rows
         ]
-        graph_rows = conn.execute(text("""
-            SELECT ecosystem, source_commit, graph_document
-            FROM normalized_graph_snapshots
-            WHERE assessment_id=:assessment
-            ORDER BY ecosystem
-        """), {"assessment": assessment_id}).all()
-        from scripts.remediation.dependency_paths import build_dependency_context
-        graph_inputs = []
-        for graph_ecosystem, graph_commit, graph_raw in graph_rows:
-            graph = json.loads(graph_raw) if isinstance(graph_raw, str) else graph_raw
-            graph_inputs.append((str(graph_ecosystem), str(graph_commit), graph))
         try:
-            dependency_context = build_dependency_context(
-                package_id, package_purl, module_associations, graph_inputs, source_commit
-            )
+            # Prefer the exact occurrence/path implementation used by Dependency Graph Explorer.
+            # Keep normalized-graph reconstruction only as a compatibility fallback for assessments
+            # that predate the persisted Graph Explorer snapshot.
+            try:
+                dependency_context = _build_graph_explorer_dependency_context(
+                    assessment_id, package_id, package_purl, module_associations,
+                    source_commit, conn,
+                )
+            except LookupError:
+                graph_rows = conn.execute(text("""
+                    SELECT ecosystem, source_commit, graph_document
+                    FROM normalized_graph_snapshots
+                    WHERE assessment_id=:assessment
+                    ORDER BY ecosystem
+                """), {"assessment": assessment_id}).all()
+                from scripts.remediation.dependency_paths import build_dependency_context
+                graph_inputs = []
+                for graph_ecosystem, graph_commit, graph_raw in graph_rows:
+                    graph = json.loads(graph_raw) if isinstance(graph_raw, str) else graph_raw
+                    graph_inputs.append((str(graph_ecosystem), str(graph_commit), graph))
+                dependency_context = build_dependency_context(
+                    package_id, package_purl, module_associations, graph_inputs, source_commit
+                )
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
-        dependency_context["assessment_id"] = assessment_id
         if IS_POSTGRES and not module_associations:
             raise HTTPException(422, "Canonical inventory has no module associations for this package")
         if IS_POSTGRES and not dependency_context["selected_paths"]:
