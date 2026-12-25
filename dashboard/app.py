@@ -1736,10 +1736,11 @@ def _build_graph_explorer_dependency_context(
                         metadata["complete"] = False
                         path_nodes = []
                         break
+                    is_target = str(path_coordinate) == coordinate
                     path_nodes.append({
                         "node_id": node.get("node_id"),
-                        "purl": node.get("purl"),
-                        "canonical_package_id": node.get("canonical_package_id"),
+                        "purl": node.get("purl") or (package_purl if is_target else None),
+                        "canonical_package_id": node.get("canonical_package_id") or (package_id if is_target else None),
                         "package_name": node.get("package_name") or node.get("artifact_id") or node.get("coordinate"),
                         "version": node.get("version"),
                         "attributes": node.get("attributes") or {},
