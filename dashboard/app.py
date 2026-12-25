@@ -2747,6 +2747,148 @@ def graph_module_detail(assessment_id: str, selector: str,
     raise HTTPException(404, "Module not found in this graph snapshot")
 
 
+
+def _dependency_module(assessment_id: str, selector: str, conn):
+    if IS_POSTGRES:
+        exists = conn.execute(text("SELECT 1 FROM graph_snapshots WHERE assessment_id=:id"),
+                              {"id": assessment_id}).fetchone()
+        if not exists:
+            raise HTTPException(404, "Dependency graph not found for assessment")
+        ensure_graph_module_index(conn, assessment_id)
+        row = conn.execute(text("""
+            SELECT module FROM graph_module_snapshots
+            WHERE assessment_id=:id AND module_selector=:selector
+        """), {"id": assessment_id, "selector": selector}).first()
+        if row is None:
+            raise HTTPException(404, "Module not found in this graph snapshot")
+        module = row[0]
+        return json.loads(module) if isinstance(module, str) else module
+    graph = _load_graph(conn, assessment_id)
+    module = next((m for m in graph.get("module_results", [])
+                   if selector in {m.get("module_selector"), m.get("module")}), None)
+    if module is None:
+        raise HTTPException(404, "Module not found in this graph snapshot")
+    return module
+
+
+def _dependency_occurrence_paths(module: dict, coordinate: str, limit: int = 25):
+    """Return selected root-to-parent paths plus every exact incoming occurrence."""
+    nodes = {n.get("coordinate") for n in module.get("nodes", []) if n.get("coordinate")}
+    if coordinate not in nodes:
+        raise HTTPException(404, "Dependency coordinate not found in module")
+    edges = [e for e in module.get("edges", [])
+             if e.get("from") in nodes and e.get("to") in nodes]
+    incoming = [e for e in edges if e.get("to") == coordinate]
+    if not incoming:
+        return {"paths": [], "occurrences": [], "complete": True, "truncated": False}
+    selected = [e for e in edges if e.get("resolution_status", "selected") != "omitted"]
+    parents = {}
+    for edge in selected:
+        parents.setdefault(edge["to"], []).append(edge["from"])
+    roots = set()
+    for node in nodes:
+        if not parents.get(node):
+            roots.add(node)
+    # A dependency tree can have multiple roots. Walk backwards from each
+    # occurrence's parent, retaining every bounded simple path to a root.
+    paths, occurrences = [], []
+    max_paths = max(1, min(int(limit), 100))
+    truncated = False
+    for edge in incoming:
+        parent = edge["from"]
+        queue = [(parent, [parent])]
+        parent_paths = []
+        states = 0
+        while queue:
+            current, reverse_path = queue.pop(0)
+            states += 1
+            if states > 10000 or len(parent_paths) >= max_paths:
+                truncated = True
+                break
+            ancestors = [p for p in parents.get(current, []) if p not in reverse_path]
+            if not ancestors:
+                parent_paths.append(list(reversed(reverse_path)))
+                continue
+            for ancestor in ancestors:
+                queue.append((ancestor, reverse_path + [ancestor]))
+        if not parent_paths:
+            parent_paths = [[parent]]
+        occurrence_paths = []
+        for path in parent_paths:
+            full = path + [coordinate]
+            occurrence_paths.append(full)
+            if len(paths) < max_paths:
+                paths.append({"nodes": full, "edge": edge})
+            else:
+                truncated = True
+        occurrences.append({
+            "edge_id": edge.get("edge_id"),
+            "from": edge.get("from"), "to": edge.get("to"),
+            "resolution_status": edge.get("resolution_status", "selected"),
+            "omission_reason": edge.get("omission_reason"),
+            "scope": edge.get("scope"),
+            "occurrence_index": edge.get("occurrence_index"),
+            "attributes": edge.get("attributes") or {},
+            "paths": occurrence_paths,
+        })
+    return {"paths": paths, "occurrences": occurrences,
+            "complete": not truncated, "truncated": truncated}
+
+
+@app.get("/api/graphs/{assessment_id}/dependencies")
+def graph_dependency_search(assessment_id: str, selector: str, q: str = "",
+                            offset: int = 0, limit: int = 50,
+                            user: str = Depends(current_user)):
+    if offset < 0 or limit < 1 or limit > 100:
+        raise HTTPException(400, "Use offset >= 0 and limit between 1 and 100")
+    query = q.strip().lower()
+    if query and len(query) < 2:
+        raise HTTPException(400, "Enter at least two characters to search dependencies")
+    with database() as conn:
+        module = _dependency_module(assessment_id, selector, conn)
+    matches = []
+    module_edges = module.get("edges", [])
+    for node in module.get("nodes", []):
+        coordinate = str(node.get("coordinate") or "")
+        searchable = " ".join(str(node.get(k) or "") for k in
+                              ("coordinate", "purl", "canonical_package_id", "package_name",
+                               "group_id", "artifact_id", "version")).lower()
+        if not query or query not in searchable:
+            continue
+        incoming = [e for e in module_edges if e.get("to") == coordinate]
+        matches.append({
+            "coordinate": coordinate, "purl": node.get("purl"),
+            "canonical_package_id": node.get("canonical_package_id"),
+            "package_name": node.get("package_name") or node.get("artifact_id") or coordinate,
+            "version": node.get("version"),
+            "occurrence_count": len(incoming),
+            "selected_occurrences": sum(e.get("resolution_status", "selected") != "omitted" for e in incoming),
+            "omitted_occurrences": sum(e.get("resolution_status") == "omitted" for e in incoming),
+        })
+    matches.sort(key=lambda item: (item["package_name"].lower(), item["coordinate"]))
+    return {"assessment_id": assessment_id, "selector": selector, "query": query,
+            "module": module.get("module"),
+            "node_count": len(module.get("nodes", [])),
+            "edge_count": len(module_edges),
+            "selected_edge_count": sum(e.get("resolution_status", "selected") != "omitted" for e in module_edges),
+            "omitted_edge_count": sum(e.get("resolution_status") == "omitted" for e in module_edges),
+            "total": len(matches), "offset": offset, "limit": limit,
+            "dependencies": matches[offset:offset + limit]}
+
+
+@app.get("/api/graphs/{assessment_id}/dependency-paths")
+def graph_dependency_paths(assessment_id: str, selector: str, coordinate: str,
+                           limit: int = 25, user: str = Depends(current_user)):
+    if limit < 1 or limit > 100:
+        raise HTTPException(400, "limit must be between 1 and 100")
+    with database() as conn:
+        module = _dependency_module(assessment_id, selector, conn)
+    result = _dependency_occurrence_paths(module, coordinate, limit)
+    return {"assessment_id": assessment_id, "selector": selector,
+            "coordinate": coordinate, "module": module.get("module"),
+            **result}
+
+
 @app.get("/api/graphs/{assessment_id}/risk-index")
 def graph_risk_index(assessment_id: str, selector: str = "", user: str = Depends(current_user)):
     """Return vulnerability correlation for one module; omit selector only for legacy full-index clients."""
