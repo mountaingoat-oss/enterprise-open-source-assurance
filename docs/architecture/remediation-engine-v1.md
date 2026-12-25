@@ -10,6 +10,10 @@
 6. Compare baseline and candidate validation results.
 7. Validate the resolved graph after the proposed change and retain machine-readable evidence.
 
+## Dependency occurrence source of truth
+
+Compatibility-job creation reuses the Dependency Graph Explorer module resolver and occurrence-path reconstruction. It captures every matching selected and omitted occurrence for each canonical module association, preserving occurrence index, scope, omission reason and root-to-package path evidence. The captured evidence is stored with the durable job so dispatcher polling does not reload graph snapshots. Normalized-graph reconstruction remains a compatibility fallback only for assessments without a persisted Graph Explorer snapshot. A present Graph Explorer snapshot with incomplete occurrence evidence fails closed rather than silently switching discovery sources.
+
 ## Validation sequence
 
 - Record source commit, JDK, Maven version, settings/profile inputs and graph digest.
