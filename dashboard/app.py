@@ -2842,19 +2842,20 @@ def graph_dependency_search(assessment_id: str, selector: str, q: str = "",
     if offset < 0 or limit < 1 or limit > 100:
         raise HTTPException(400, "Use offset >= 0 and limit between 1 and 100")
     query = q.strip().lower()
-    if len(query) < 2:
+    if query and len(query) < 2:
         raise HTTPException(400, "Enter at least two characters to search dependencies")
     with database() as conn:
         module = _dependency_module(assessment_id, selector, conn)
     matches = []
+    module_edges = module.get("edges", [])
     for node in module.get("nodes", []):
         coordinate = str(node.get("coordinate") or "")
         searchable = " ".join(str(node.get(k) or "") for k in
                               ("coordinate", "purl", "canonical_package_id", "package_name",
                                "group_id", "artifact_id", "version")).lower()
-        if query not in searchable:
+        if query and query not in searchable:
             continue
-        incoming = [e for e in module.get("edges", []) if e.get("to") == coordinate]
+        incoming = [e for e in module_edges if e.get("to") == coordinate]
         matches.append({
             "coordinate": coordinate, "purl": node.get("purl"),
             "canonical_package_id": node.get("canonical_package_id"),
@@ -2866,6 +2867,11 @@ def graph_dependency_search(assessment_id: str, selector: str, q: str = "",
         })
     matches.sort(key=lambda item: (item["package_name"].lower(), item["coordinate"]))
     return {"assessment_id": assessment_id, "selector": selector, "query": query,
+            "module": module.get("module"),
+            "node_count": len(module.get("nodes", [])),
+            "edge_count": len(module_edges),
+            "selected_edge_count": sum(e.get("resolution_status", "selected") != "omitted" for e in module_edges),
+            "omitted_edge_count": sum(e.get("resolution_status") == "omitted" for e in module_edges),
             "total": len(matches), "offset": offset, "limit": limit,
             "dependencies": matches[offset:offset + limit]}
 
