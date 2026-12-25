@@ -56,6 +56,10 @@
 .ri-note{font-size:13px;line-height:1.65}
 .ri-empty{font-size:14px}
 
+.ri-evidence-section{margin:10px 0;border:1px solid #c8d5e6;border-radius:7px;background:#fff;overflow:hidden}
+.ri-evidence-section summary{cursor:pointer;padding:9px 12px;font-size:12px;font-weight:750;color:#24364d}
+.ri-evidence-output{margin:0;padding:12px;max-height:360px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;background:#f5f8fc;color:#24364d;font:12px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace}
+.ri-history-details{margin-top:12px}
 </style>
 </head>
 <body>
@@ -188,18 +192,45 @@ async function watchCompatibilityJob(jobId,note,button,version){
  }
  note.insertAdjacentHTML("beforeend","<br>Still running. Refresh the page or reopen this package to check status.");
 }
+function renderEvidenceSection(title,value){
+ if(value===undefined||value===null)return "";
+ let rendered;
+ try{rendered=typeof value==="string"?value:JSON.stringify(value,null,2)}catch(_){rendered=String(value)}
+ if(!rendered.trim())return "";
+ const limit=24000,wasTruncated=rendered.length>limit;
+ return '<details class="ri-evidence-section"><summary>'+esc(title)+'</summary><pre class="ri-evidence-output">'+esc(rendered.slice(0,limit))+(wasTruncated?'\\n[Output truncated in dashboard; stored evidence is retained.]':'')+'</pre></details>';
+}
+function renderCheckEvidence(name,check){
+ const evidence=Array.isArray(check?.evidence)?check.evidence:[];
+ if(!evidence.length)return "";
+ return evidence.map((item,index)=>renderEvidenceSection(name.replaceAll("_"," ")+" evidence "+(index+1),item)).join("");
+}
 function renderCompatibilityJob(job){
- const result=job.result||{},checks=result.checks||{};
+ const result=job.result||{},checks=result.checks||{},evidence=result.evidence||{};
  const rows=Object.entries(checks).map(([name,value])=>'<li><b>'+esc(name.replaceAll("_"," "))+'</b>: '+esc(value.status||"unknown")+' — '+esc(value.summary||"No summary supplied")+'</li>').join("");
- const evidence=result.evidence||{},sbom=evidence.fresh_sbom;
+ const sbom=evidence.fresh_sbom,osv=evidence.osv_reassessment;
+ const checkEvidence=Object.entries(checks).map(([name,value])=>renderCheckEvidence(name,value)).join("");
+ const diagnostics=[
+  renderEvidenceSection("Dependency graph differences",evidence.dependency_graph_diff),
+  renderEvidenceSection("Original dependency graph",evidence.original_dependency_graph),
+  renderEvidenceSection("Candidate dependency graph",evidence.candidate_dependency_graph),
+  renderEvidenceSection("Original Maven dependency resolution",evidence.original_dependency_resolution),
+  renderEvidenceSection("Candidate Maven dependency resolution",evidence.candidate_dependency_resolution),
+  renderEvidenceSection("OSV reassessment details",osv),
+  renderEvidenceSection("Candidate update details",evidence.candidate_update),
+  renderEvidenceSection("Canonical module scope",evidence.canonical_module_scope)
+ ].join("")+checkEvidence;
  const details=(rows?'<ul class="ri-compat-checks">'+rows+'</ul>':'<p class="muted">No validation checks were recorded for this job.</p>')+
   (sbom?'<p class="muted">Fresh SBOM: '+esc(sbom.component_count??"unknown")+' components · SHA-256 '+esc(sbom.sha256||"not supplied")+'</p>':'')+
-  (result.failure_reason?'<p><b>Failure reason:</b> '+esc(result.failure_reason)+'</p>':'');
+  (osv?'<p class="muted">OSV: '+esc(osv.queried_components??0)+' queried · '+esc(osv.skipped_components??0)+' skipped · '+esc((osv.errors||[]).length)+' batch errors · '+esc(osv.vulnerability_match_count??0)+' vulnerability matches</p>':'')+
+  (result.failure_reason?'<p><b>Failure reason:</b> '+esc(result.failure_reason)+'</p>':'')+
+  (diagnostics||'<p class="muted">Detailed execution evidence was not supplied for this job.</p>');
  return '<section class="ri-note ri-compat-history-item"><div class="ri-compat-history-heading"><b>'+esc(job.candidate_version)+'</b> · '+esc(job.status)+'</div>'+
   '<small>Job: '+esc(job.job_id)+' · '+esc(job.created_at)+'</small>'+
   '<button type="button" class="ri-action ri-history-toggle" data-history-job="'+esc(job.job_id)+'" aria-expanded="false">Show validation details</button>'+
   '<div class="ri-history-details" data-history-details="'+esc(job.job_id)+'" hidden>'+details+'</div></section>';
 }
+
 async function loadCompatibilityHistory(packageId,target){
  if(!target)return;
  try{
