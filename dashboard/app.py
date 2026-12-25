@@ -2082,8 +2082,17 @@ def mark_compatibility_dispatcher_failure(job_id: str, request: Request):
             return {"job_id":job_id,"status":"unchanged"}
         document = json.loads(row[0])
         document.pop("worker_token_hash", None)
-        document.update({"status":"inconclusive","recommendation":None,
-                         "reason":"Kubernetes validation Job failed or expired before authenticated evidence submission."})
+        # Preserve the existing job document and attach dispatcher diagnostics.
+        # This keeps captured package/dependency context and any prior failure
+        # metadata available instead of replacing the whole record with a generic
+        # message on every reconciliation attempt.
+        document["status"] = "inconclusive"
+        document["recommendation"] = None
+        document.setdefault("reason", "Kubernetes validation Job failed or expired before authenticated evidence submission.")
+        document["dispatcher_failure"] = {
+            "reason": "Kubernetes validation Job failed or expired before authenticated evidence submission.",
+            "reported_at": datetime.now(timezone.utc).isoformat(),
+        }
         updated = conn.execute(text("""UPDATE compatibility_jobs SET status='inconclusive',
             result_document=:doc,updated_at=CURRENT_TIMESTAMP WHERE job_id=:job AND status='running'"""),
             {"doc":json.dumps(document),"job":job_id}).rowcount
