@@ -32,7 +32,50 @@ async function selectGraph(id){if(!id)return;activeGraph=id;activeModule=null;ac
 async function searchModules(){if(!activeGraph)return;try{const d=await api("/api/graphs/"+encodeURIComponent(activeGraph)+"/modules?"+new URLSearchParams({q:$("moduleSearch").value.trim(),limit:"250"}));modulesCache=d.modules;$("moduleCount").textContent=d.total+" matching modules · showing "+d.modules.length;renderModules()}catch(e){$("moduleList").textContent=e.message}}
 function renderModules(){const items=modulesCache;$("moduleList").innerHTML=items.map(m=>'<button class="module-item '+(activeModule===(m.module_selector||m.module)?"active":"")+'" data-selector="'+esc(m.module_selector||m.module)+'"><b>'+esc(m.module_selector||m.module)+'</b><small>'+m.node_count+' nodes · '+m.edge_count+' edges</small></button>').join("")||'<div class="empty">No modules match.</div>';$("moduleList").querySelectorAll("button").forEach(b=>b.onclick=()=>selectModule(b.dataset.selector))}
 let moduleSearchDebounce;$("moduleSearch").oninput=()=>{clearTimeout(moduleSearchDebounce);moduleSearchDebounce=setTimeout(searchModules,250)};
-async function selectModule(selector){const requestId=++moduleRequestId,graphId=activeGraph;activeModule=selector;renderModules();$("moduleTitle").textContent="Loading module…";$("moduleSubtitle").textContent=selector;$("graphCanvas").innerHTML='<div class="empty">Loading dependency details…</div>';$("selectedCount").textContent="—";$("omittedCount").textContent="—";try{const [d,risk]=await Promise.all([api("/api/graphs/"+encodeURIComponent(graphId)+"/modules/detail?selector="+encodeURIComponent(selector)),api("/api/graphs/"+encodeURIComponent(graphId)+"/risk-index?selector="+encodeURIComponent(selector))]);if(requestId!==moduleRequestId||graphId!==activeGraph||selector!==activeModule)return;const m=d?.module;if(!m)throw new Error("The module detail API returned no module data.");const n=Array.isArray(m.nodes)?m.nodes:[],e=Array.isArray(m.edges)?m.edges:[];activeModuleData=m;graphRiskIndex=risk.matches||{};selectedDependency=null;$("moduleTitle").textContent=m.module||selector;$("moduleSubtitle").textContent=selector+" · "+n.length+" nodes · "+e.length+" edge occurrences";$("selectedCount").textContent=e.filter(x=>x.resolution_status!=="omitted").length;$("omittedCount").textContent=e.filter(x=>x.resolution_status==="omitted").length;drawGraph(n,e,m.module);$("pathResult").textContent="Enter coordinates from the selected module."}catch(e){if(requestId!==moduleRequestId||graphId!==activeGraph||selector!==activeModule)return;$("moduleTitle").textContent="Unable to load module";$("moduleSubtitle").textContent=selector;$("graphCanvas").innerHTML='<div class="empty">Unable to load dependency details: '+esc(e.message)+'</div>';$("pathResult").textContent="Module details could not be loaded."}}
+async function selectModule(selector){const requestId=++moduleRequestId,graphId=activeGraph;activeModule=selector;renderModules();$("moduleTitle").textContent="Loading module…";$("moduleSubtitle").textContent=selector;$("graphCanvas").innerHTML='<div class="empty">Loading dependency details…</div>';$("selectedCount").textContent="—";$("omittedCount").textContent="—";try{const [d,risk]=await Promise.all([api("/api/graphs/"+encodeURIComponent(graphId)+"/modules/detail?selector="+encodeURIComponent(selector)),api("/api/graphs/"+encodeURIComponent(graphId)+"/risk-index?selector="+encodeURIComponent(selector))]);if(requestId!==moduleRequestId||graphId!==activeGraph||selector!==activeModule)return;const m=d?.module;if(!m)throw new Error("The module detail API returned no module data.");const n=Array.isArray(m.nodes)?m.nodes:[],e=Array.isArray(m.edges)?m.edges:[];activeModuleData=m;graphRiskIndex=risk.matches||{};selectedDependency=null;$("moduleTitle").textContent=m.module||selector;$("moduleSubtitle").textContent=selector+" · "+n.length+" nodes · "+e.length+" edge occurrences";$("selectedCount").textContent=e.filter(x=>x.resolution_status!=="omitted").length;$("omittedCount").textContent=e.filter(x=>x.resolution_status==="omitted").length;renderDependencySearch();$("pathResult").textContent="Enter coordinates from the selected module."}catch(e){if(requestId!==moduleRequestId||graphId!==activeGraph||selector!==activeModule)return;$("moduleTitle").textContent="Unable to load module";$("moduleSubtitle").textContent=selector;$("graphCanvas").innerHTML='<div class="empty">Unable to load dependency details: '+esc(e.message)+'</div>';$("pathResult").textContent="Module details could not be loaded."}}
+
+let dependencySearchTimer,dependencySearchRequest=0;
+const dependencySearchInput=$("dependencySearch");
+if(dependencySearchInput)dependencySearchInput.addEventListener("input",()=>{
+ clearTimeout(dependencySearchTimer);
+ dependencySearchTimer=setTimeout(searchModuleDependencies,250);
+});
+async function renderDependencySearch(){
+ const host=$("dependencySearchResults");
+ if(!host)return;
+ host.innerHTML='<div class="empty">Search by artifact, group, coordinate, version or PURL. Results include dependencies beyond the former 100-node display limit.</div>';
+ $("dependencySearchMeta").textContent=activeModuleData?(activeModuleData.nodes||[]).length+" nodes · "+(activeModuleData.edges||[]).length+" edge occurrences loaded":"Select a module first";
+ if(dependencySearchInput)dependencySearchInput.value="";
+}
+async function searchModuleDependencies(){
+ if(!activeGraph||!activeModule||!dependencySearchInput)return;
+ const q=dependencySearchInput.value.trim(),host=$("dependencySearchResults"),request=++dependencySearchRequest;
+ if(q.length<2){host.innerHTML='<div class="empty">Enter at least two characters.</div>';return}
+ host.innerHTML='<div class="empty">Searching complete module inventory…</div>';
+ try{
+  const params=new URLSearchParams({selector:activeModule,q,limit:"100"});
+  const d=await api("/api/graphs/"+encodeURIComponent(activeGraph)+"/dependencies?"+params);
+  if(request!==dependencySearchRequest||q!==dependencySearchInput.value.trim())return;
+  $("dependencySearchMeta").textContent=d.total+" matching dependencies · showing "+d.dependencies.length;
+  host.innerHTML=d.dependencies.map(item=>'<button type="button" class="dependency-result" data-coordinate="'+esc(item.coordinate)+'"><span><b>'+esc(item.package_name)+'</b><small>'+esc(item.coordinate)+'</small></span><span class="dependency-result-meta"><small>'+esc(item.version||"version unknown")+'</small><small>'+item.occurrence_count+' occurrence(s) · '+item.selected_occurrences+' selected · '+item.omitted_occurrences+' omitted</small></span></button>').join("")||'<div class="empty">No matching dependencies.</div>';
+  host.querySelectorAll("[data-coordinate]").forEach(button=>button.onclick=()=>loadDependencyPaths(button.dataset.coordinate));
+ }catch(e){if(request!==dependencySearchRequest)return;host.innerHTML='<div class="empty">'+esc(e.message)+'</div>'}
+}
+async function loadDependencyPaths(coordinate){
+ const host=$("dependencyInspector");
+ host.innerHTML='<div class="empty">Reconstructing dependency paths and occurrences…</div>';
+ try{
+  const params=new URLSearchParams({selector:activeModule,coordinate,limit:"50"});
+  const d=await api("/api/graphs/"+encodeURIComponent(activeGraph)+"/dependency-paths?"+params);
+  const occurrenceHtml=d.occurrences.map((occ,i)=>{
+   const status=occ.resolution_status==="omitted"?"Omitted":"Selected";
+   const paths=occ.paths.map(path=>'<div class="dependency-path">'+path.map((node,index)=>(index?'<span class="path-arrow">↓</span>':"")+'<code>'+esc(node)+'</code>').join("")+'</div>').join("");
+   return '<article class="dependency-occurrence"><header><b>Occurrence '+(i+1)+'</b><span class="tag '+(status==="Omitted"?"warning":"")+'">'+status+'</span></header><div class="dependency-occurrence-meta"><span>Edge: '+esc(occ.edge_id||"Unavailable")+'</span><span>Index: '+esc(occ.occurrence_index??"Unavailable")+'</span><span>Scope: '+esc(occ.scope||"Unknown")+'</span></div>'+(occ.omission_reason?'<p>Omission reason: <b>'+esc(occ.omission_reason)+'</b></p>':"")+paths+'</article>';
+  }).join("");
+  host.innerHTML='<div class="dependency-inspector-head"><div><span class="eyebrow">DEPENDENCY PATH INSPECTOR</span><h3>'+esc(coordinate)+'</h3></div><span class="scope-tag">'+esc(d.occurrences.length)+' occurrence(s)</span></div><div class="dependency-path-summary">'+(d.complete?'All paths within configured search bounds were returned.':'Path enumeration was truncated; review requires additional evidence.')+'</div>'+(occurrenceHtml||'<div class="empty">No incoming dependency occurrences were found. This may be a module root.</div>');
+ }catch(e){host.innerHTML='<div class="empty">'+esc(e.message)+'</div>'}
+}
+
 function dependencyRisk(selector,coordinate){const matches=graphRiskIndex[JSON.stringify([selector,coordinate])]||[];const statuses=matches.map(x=>String(x.impact?.applicability_status||"unknown").toLowerCase());if(statuses.includes("affected"))return "affected";if(statuses.length&&statuses.every(x=>x==="not_affected"))return "not-affected";if(statuses.length)return "unknown";return "no-finding";}
 function drawGraph(nodes,edges,moduleName){
  const rootCoordinate=edges.find(e=>e.from)?.from||moduleName;
