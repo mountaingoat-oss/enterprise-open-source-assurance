@@ -153,12 +153,49 @@ class CompatibilityWorkerUnitTests(unittest.TestCase):
                 _, evidence = worker._update_maven(root, package, "1.1.0", context)
             self.assertIn("<library.version>1.1.0</library.version>", (root / "pom.xml").read_text())
             self.assertEqual(evidence["maven_declarations"][0]["pom"], "pom.xml")
-    def test_maven_transitive_dependency_without_declaration_is_not_injected(self):
+    def test_maven_transitive_dependency_without_declaration_gets_module_scoped_override(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            (root / "pom.xml").write_text("<project><dependencies></dependencies></project>")
-            with self.assertRaisesRegex(RuntimeError, "refusing an unscoped override"):
-                worker._update_maven(root, {"namespace": "com.rabbitmq", "name": "amqp-client", "purl": "pkg:maven/org.example/library@1.0.0"}, "5.39.0", self._dependency_context())
+            module = root / "modules" / "selected"
+            module.mkdir(parents=True)
+            pom = module / "pom.xml"
+            pom.write_text("<project><modelVersion>4.0.0</modelVersion><artifactId>selected</artifactId></project>")
+            context = {
+                "package_id": "canonical-package-id",
+                "purl": "pkg:maven/com.rabbitmq/amqp-client@5.35.0",
+                "selected_paths": [{"module_path": "modules/selected", "nodes": [
+                    {"purl": "pkg:maven/org.example/root@1.0.0"},
+                    {"purl": "pkg:maven/com.rabbitmq/amqp-client@5.35.0"}]}],
+                "path_enumeration": {"complete": True, "truncated": False},
+            }
+            package = {"namespace": "com.rabbitmq", "name": "amqp-client", "purl": context["purl"]}
+            with patch.object(worker, "_run", return_value={"returncode": 0, "output": " M modules/selected/pom.xml"}):
+                _, evidence = worker._update_maven(root, package, "5.39.0", context)
+            content = pom.read_text()
+            self.assertIn("<dependencyManagement>", content)
+            self.assertIn("<groupId>com.rabbitmq</groupId>", content)
+            self.assertIn("<artifactId>amqp-client</artifactId>", content)
+            self.assertIn("<version>5.39.0</version>", content)
+            self.assertEqual(evidence["maven_declarations"][0]["change_type"],
+                             "module_scoped_dependency_management_override")
+            self.assertEqual(evidence["maven_declarations"][0]["selected_modules"],
+                             ["modules/selected"])
+
+    def test_maven_transitive_override_is_rejected_when_candidate_is_not_newer(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            module = root / "selected"
+            module.mkdir()
+            (module / "pom.xml").write_text("<project/>")
+            context = {
+                "package_id": "canonical-package-id",
+                "purl": "pkg:maven/com.rabbitmq/amqp-client@5.35.0",
+                "selected_paths": [{"module_path": "selected", "nodes": [
+                    {"purl": "pkg:maven/com.rabbitmq/amqp-client@5.35.0"}]}],
+            }
+            package = {"namespace": "com.rabbitmq", "name": "amqp-client", "purl": context["purl"]}
+            with self.assertRaisesRegex(RuntimeError, "not newer than graph-resolved installed version"):
+                worker._update_maven(root, package, "5.35.0", context)
 
     def test_candidate_version_rejects_argument_like_values(self):
         with self.assertRaises(ValueError):
