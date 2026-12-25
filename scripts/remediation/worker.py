@@ -256,6 +256,12 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
     # do not silently widen the change beyond the canonical selected scope.
     for target in targets.values():
         owner = target['pom']
+        if target.get('scoped_override'):
+            updates.append({'pom': str(owner.relative_to(root)), 'property': None,
+                            'previous_version': target['current'], 'candidate_version': version,
+                            'selected_modules': sorted(target['modules']), 'property_definitions': [],
+                            'change_type': 'module_scoped_dependency_management_override'})
+            continue
         if target['property'] is None:
             raise RuntimeError('Selected Maven dependency uses a literal version in ' + str(target.get('declaration_pom', owner).relative_to(root)) + '; literal declaration editing is not yet supported safely')
         property_name = target['property']
