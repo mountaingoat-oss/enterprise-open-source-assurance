@@ -188,14 +188,27 @@ async function watchCompatibilityJob(jobId,note,button,version){
  }
  note.insertAdjacentHTML("beforeend","<br>Still running. Refresh the page or reopen this package to check status.");
 }
+function renderCompatibilityJob(job){
+ const result=job.result||{},checks=result.checks||{};
+ const rows=Object.entries(checks).map(([name,value])=>'<li><b>'+esc(name.replaceAll("_"," "))+'</b>: '+esc(value.status||"unknown")+' — '+esc(value.summary||"No summary supplied")+'</li>').join("");
+ const evidence=result.evidence||{},sbom=evidence.fresh_sbom;
+ const details=(rows?'<ul class="ri-compat-checks">'+rows+'</ul>':'<p class="muted">No validation checks were recorded for this job.</p>')+
+  (sbom?'<p class="muted">Fresh SBOM: '+esc(sbom.component_count??"unknown")+' components · SHA-256 '+esc(sbom.sha256||"not supplied")+'</p>':'')+
+  (result.failure_reason?'<p><b>Failure reason:</b> '+esc(result.failure_reason)+'</p>':'');
+ return '<section class="ri-note ri-compat-history-item"><div class="ri-compat-history-heading"><b>'+esc(job.candidate_version)+'</b> · '+esc(job.status)+'</div>'+
+  '<small>Job: '+esc(job.job_id)+' · '+esc(job.created_at)+'</small>'+
+  '<button type="button" class="ri-action ri-history-toggle" data-history-job="'+esc(job.job_id)+'" aria-expanded="false">Show validation details</button>'+
+  '<div class="ri-history-details" data-history-details="'+esc(job.job_id)+'" hidden>'+details+'</div></section>';
+}
 async function loadCompatibilityHistory(packageId,target){
  if(!target)return;
  try{
   const data=await api("/api/assessments/"+encodeURIComponent(assessmentId)+"/packages/"+encodeURIComponent(packageId)+"/compatibility-jobs");
   if(!data.jobs?.length)return;
-  target.innerHTML='<div class="ri-detail-item wide"><b>Previous validation jobs</b>'+data.jobs.map(job=>'<div class="ri-note"><b>'+esc(job.candidate_version)+'</b> · '+esc(job.status)+'<br>Job: '+esc(job.job_id)+' · '+esc(job.created_at)+'</div>').join("")+'</div>';
+  target.innerHTML='<div class="ri-detail-item wide"><b>Previous validation jobs</b>'+data.jobs.map(renderCompatibilityJob).join("")+'</div>';
  }catch(error){target.innerHTML='<div class="ri-note">Validation history unavailable: '+esc(error.message)+'</div>'}
 }
+
 async function startCompat(packageId,version,button,target){button.disabled=true;button.textContent='Creating job…';try{const job=await api('/api/assessments/'+encodeURIComponent(assessmentId)+'/packages/'+encodeURIComponent(packageId)+'/compatibility',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({candidate_version:version})});const note=document.createElement("div");note.className="ri-note";note.innerHTML="<b>Compatibility validation · "+esc(version)+"</b><br>Status: Queued · waiting for dispatcher<br>Job: "+esc(job.job_id)+"<br>Source commit: "+esc(job.source_commit);target.appendChild(note);button.textContent='Queued · tracking';watchCompatibilityJob(job.job_id,note,button,version);}catch(err){button.disabled=false;button.textContent='Start validation';target.insertAdjacentHTML('beforeend','<div class="ri-note">Unable to create job: '+esc(err.message)+'</div>')}}
 
 function initRiTooltips(){
