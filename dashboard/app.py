@@ -1564,6 +1564,94 @@ def assessment_advisory_details(assessment_id: str, package_ids: str,
     return {"assessment_id": assessment_id, "details": details}
 
 
+@app.get("/api/assessments/{assessment_id}/packages/{package_id}/dependency-paths")
+def assessment_package_dependency_paths(assessment_id: str, package_id: str,
+                                        user: str = Depends(current_user)):
+    """Resolve package dependency paths from the stored per-module graph snapshot."""
+    with database() as conn:
+        inventory_row = conn.execute(text("""
+            SELECT inventory_document FROM assessment_inventory WHERE assessment_id=:id
+        """), {"id": assessment_id}).first()
+        if inventory_row is None:
+            raise HTTPException(404, "Canonical inventory is unavailable for this assessment")
+        inventory = json.loads(inventory_row[0]) if isinstance(inventory_row[0], str) else inventory_row[0]
+        package = next((item for item in inventory.get("canonical_packages", [])
+                        if isinstance(item, dict)
+                        and str(item.get("package_id") or item.get("id") or "") == package_id), None)
+        if package is None:
+            raise HTTPException(404, "Package identity was not found in this assessment inventory")
+        package_purl = str(package.get("purl") or "").strip()
+        association_rows = conn.execute(text("""
+            SELECT module_selector, record_document
+            FROM dashboard_inventory_associations
+            WHERE assessment_id=:assessment AND package_id=:package
+            ORDER BY module_selector
+        """), {"assessment": assessment_id, "package": package_id}).all()
+
+        modules = []
+        complete = True
+        for selector, raw_record in association_rows:
+            selector = str(selector or "").strip()
+            record = json.loads(raw_record) if isinstance(raw_record, str) else (raw_record or {})
+            if not selector:
+                complete = False
+                continue
+            try:
+                module = _dependency_module(assessment_id, selector, conn)
+            except HTTPException:
+                complete = False
+                modules.append({"module_selector": selector, "module": selector,
+                                "paths": [], "status": "module_graph_unavailable"})
+                continue
+            matching_coordinates = sorted({
+                str(node.get("coordinate"))
+                for node in module.get("nodes", [])
+                if node.get("coordinate") and (
+                    str(node.get("canonical_package_id") or "") == package_id
+                    or (package_purl and str(node.get("purl") or "") == package_purl)
+                )
+            })
+            module_paths = []
+            for coordinate in matching_coordinates:
+                result = _dependency_occurrence_paths(module, coordinate, 100)
+                if result.get("truncated"):
+                    complete = False
+                for item in result.get("paths", []):
+                    edge = item.get("edge") or {}
+                    expected_index = record.get("occurrence_index")
+                    if expected_index is not None and edge.get("occurrence_index") is not None:
+                        if str(expected_index) != str(edge.get("occurrence_index")):
+                            continue
+                    labels = []
+                    node_map = {str(node.get("coordinate")): node
+                                for node in module.get("nodes", [])
+                                if node.get("coordinate")}
+                    for path_coordinate in item.get("nodes", []):
+                        node = node_map.get(str(path_coordinate), {})
+                        name = str(node.get("package_name") or node.get("artifact_id")
+                                   or path_coordinate)
+                        version = str(node.get("version") or "")
+                        labels.append(name + ("@" + version if version else ""))
+                    module_paths.append({
+                        "nodes": labels,
+                        "resolution_status": edge.get("resolution_status", "selected"),
+                        "omission_reason": edge.get("omission_reason"),
+                        "occurrence_index": edge.get("occurrence_index"),
+                    })
+            if not module_paths:
+                complete = False
+            modules.append({
+                "module_selector": selector,
+                "module": str(module.get("module") or selector),
+                "paths": module_paths,
+                "status": "resolved" if module_paths else "path_unavailable",
+            })
+    return {
+        "assessment_id": assessment_id, "package_id": package_id,
+        "purl": package_purl, "complete": complete, "modules": modules,
+    }
+
+
 @app.get("/api/assessments/{assessment_id}/packages/{package_id}/version-intelligence")
 def assessment_package_version_intelligence(assessment_id: str, package_id: str,
                                             user: str = Depends(current_user)):
