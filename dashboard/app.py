@@ -3,6 +3,7 @@ from __future__ import annotations
 import json, os, hashlib, hmac, time, zlib, tempfile, uuid, secrets
 from contextlib import contextmanager
 from pathlib import Path
+from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlparse
 from authlib.integrations.starlette_client import OAuth
@@ -1761,6 +1762,12 @@ class CompatibilityResultRequest(BaseModel):
     evidence: dict[str, Any] = Field(default_factory=dict)
 
 
+class CompatibilityWorkflowStartRequest(BaseModel):
+    run_id: str = Field(pattern=r"^[0-9]{1,20}$")
+    run_attempt: str = Field(default="1", pattern=r"^[0-9]{1,5}$")
+    run_url: str = Field(min_length=20, max_length=500)
+
+
 def _build_graph_explorer_dependency_context(
     assessment_id: str, package_id: str, package_purl: str,
     module_associations: list[dict], source_commit: str, conn,
@@ -2150,18 +2157,14 @@ def claim_compatibility_job(request: Request):
 
 
 @app.post("/api/internal/compatibility/jobs/{job_id}/workflow-start")
-def register_compatibility_workflow_start(job_id: str, request: Request):
+def register_compatibility_workflow_start(job_id: str, payload: CompatibilityWorkflowStartRequest,
+                                          http_request: Request):
     """Record the central GitHub Actions run before validation begins."""
-    _worker_bearer(request, EOSA_WORKER_DISPATCHER_TOKEN)
-    try:
-        payload = json.loads(request.headers.get("x-eosa-workflow-metadata", "{}"))
-    except json.JSONDecodeError:
-        raise HTTPException(400, "Invalid workflow metadata")
-    run_id = str(payload.get("run_id") or "")
-    attempt = str(payload.get("run_attempt") or "1")
-    run_url = str(payload.get("run_url") or "")
-    if not run_id.isdigit() or not attempt.isdigit() or not run_url.startswith("https://github.com/"):
-        raise HTTPException(422, "Workflow run identity is incomplete")
+    _worker_bearer(http_request, EOSA_WORKER_DISPATCHER_TOKEN)
+    expected_repository = os.environ.get("EOSA_GITHUB_ACTIONS_REPOSITORY", "").strip()
+    expected_prefix = "https://github.com/" + expected_repository + "/actions/runs/"
+    if not expected_repository or not payload.run_url.startswith(expected_prefix):
+        raise HTTPException(422, "Workflow run URL does not belong to the configured central repository")
     with database() as conn:
         row = conn.execute(text("SELECT status,result_document FROM compatibility_jobs WHERE job_id=:job"), {"job": job_id}).first()
         if row is None:
@@ -2170,14 +2173,14 @@ def register_compatibility_workflow_start(job_id: str, request: Request):
             raise HTTPException(409, "Compatibility job is not awaiting workflow execution")
         document = json.loads(row[1])
         existing = document.get("workflow_run_id")
-        if existing and str(existing) != run_id:
+        if existing and str(existing) != payload.run_id:
             raise HTTPException(409, "A different workflow run is already registered for this job")
         document.update({"status": "running", "execution_provider": "github_actions",
-                         "workflow_run_id": run_id, "workflow_run_attempt": attempt,
-                         "workflow_url": run_url, "workflow_started_at": datetime.now(timezone.utc).isoformat()})
+                         "workflow_run_id": payload.run_id, "workflow_run_attempt": payload.run_attempt,
+                         "workflow_url": payload.run_url, "workflow_started_at": datetime.now(timezone.utc).isoformat()})
         conn.execute(text("UPDATE compatibility_jobs SET status='running',result_document=:doc,updated_at=CURRENT_TIMESTAMP WHERE job_id=:job"),
                      {"doc": json.dumps(document), "job": job_id})
-    return {"job_id": job_id, "status": "running", "workflow_run_id": run_id}
+    return {"job_id": job_id, "status": "running", "workflow_run_id": payload.run_id}
 
 
 @app.post("/api/internal/compatibility/jobs/{job_id}/results")
