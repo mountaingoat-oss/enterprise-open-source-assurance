@@ -51,6 +51,41 @@ class DependencyOccurrenceTests(unittest.TestCase):
         self.assertEqual(omitted["omission_reason"], "conflict: 5.38.0")
         self.assertEqual([item["module_path"] for item in result["selected_paths"]], ["nifi-graph-processors"])
 
+    def test_omitted_occurrence_is_preserved_when_parent_path_is_missing(self):
+        graph = {
+            "nodes": [
+                {"node_id": "orphan-parent", "package_name": "metrics-graphite"},
+                {"node_id": "target", "canonical_package_id": self.package_id,
+                 "purl": self.purl, "package_name": "amqp-client"},
+            ],
+            "modules": [
+                {"module_path": "nifi-code-coverage", "root_node_ids": []},
+            ],
+            "edges": [
+                {"edge_id": "omitted-3274", "from_node_id": "orphan-parent",
+                 "to_node_id": "target", "resolution_status": "omitted",
+                 "attributes": {"module_selector": "nifi-code-coverage",
+                                "occurrence_index": 3274,
+                                "omission_reason": "dependency mediation conflict"}},
+            ],
+        }
+        associations = [{
+            "module_selector": "nifi-code-coverage",
+            "record": {"ecosystem": "maven", "module_selector": "nifi-code-coverage",
+                       "occurrence_index": 3274, "resolution_status": "omitted",
+                       "omission_reason": "dependency mediation conflict"},
+        }]
+        result = build_dependency_context(self.package_id, self.purl, associations,
+                                           [("maven", "abc123", graph)], "abc123")
+        self.assertFalse(result["path_enumeration"]["complete"])
+        self.assertEqual(result["path_enumeration"]["missing_occurrences"], 1)
+        self.assertEqual(len(result["associated_occurrences"]), 1)
+        occurrence = result["associated_occurrences"][0]
+        self.assertEqual(occurrence["resolution_status"], "omitted")
+        self.assertFalse(occurrence["path_complete"])
+        self.assertEqual([node["node_id"] for node in occurrence["nodes"]],
+                         ["orphan-parent", "target"])
+
     def test_missing_exact_edge_marks_context_incomplete(self):
         graph = {"nodes": [], "modules": [{"module_path": "module", "root_node_ids": []}], "edges": []}
         associations = [{"module_selector": "module", "record": {"ecosystem": "maven", "occurrence_index": 99}}]
