@@ -129,3 +129,37 @@ For future changes, update the consolidated architecture and decision register i
 - Added regression coverage for selected plus omitted module occurrences, missing edge evidence, all-associated-module validation scope, and incomplete enumeration rejection.
 
 **Known boundary:** this change preserves occurrence evidence and validates all associated modules. It does not yet discover an upstream transitive Maven declaration owner when no editable declaration/property exists in the selected module's local parent chain. In that case the existing fail-closed behavior remains intentional. CI and runtime validation are pending.
+
+
+## 2026-12-26 — Compatibility execution moved from K3s dispatcher to central GitHub Actions
+
+**Implemented in PR #184**
+
+- PR [#184](https://github.com/mountaingoat-oss/enterprise-open-source-assurance/pull/184), merge commit `dc1eca106298ac426ad98783351d8b0f46e5186e`, moves compatibility validation orchestration to a central GitHub Actions workflow: `.github/workflows/compatibility-validation.yml`.
+- The API remains the durable job-control plane: it creates and persists the queued job, dispatches the workflow through a GitHub App, issues a job-scoped worker token at workflow start, validates submitted evidence, and aggregates the result.
+- GitHub Actions accepts only an opaque `job_id` as workflow_dispatch input. The workflow obtains captured job context from the API; it does not accept source repository, candidate version, or other mutable job context from the dispatch caller.
+- The workflow runs on GitHub-hosted `ubuntu-latest`, builds the existing `dashboard/worker.Dockerfile` image, executes the compatibility worker in a resource-limited container, and submits evidence to the API. Application build scripts remain outside the API process.
+- GitHub App authentication uses RS256 JWT to obtain an installation token with Actions write permission. The workflow callback uses `EOSA_WORKER_DISPATCHER_TOKEN` / `EOSA_WORKFLOW_CALLBACK_TOKEN`; job results use a separate job-scoped token whose hash is persisted.
+- Required GitHub repository configuration: variable `EOSA_API_URL`; secrets `EOSA_WORKFLOW_CALLBACK_TOKEN` and `EOSA_ALLOWED_SOURCE_REPOSITORIES`. API deployment also requires the GitHub App ID, installation ID, private key, target repository, workflow name, and ref as environment configuration.
+- PR #184 CI and both image-publish workflows passed on the merge commit: Assurance Framework CI run 51964674637; Compatibility Worker CI run 51964674618; API image run 51964674629; worker image run 51964674708.
+
+**Runtime deployment observed on 2026-12-26**
+
+- API Deployment `eosa-api` in namespace `eosa-api` was updated to image `ghcr.io/mountaingoat-oss/enterprise-open-source-assurance:dc1eca106298ac426ad98783351d8b0f46e5186e`; rollout completed and the replacement pod reached `1/1 Running`. API startup and `GET /api/health` returned 200.
+- Kubernetes Secret `eosa-github-app` exists in namespace `eosa-api` with keys `app-id`, `installation-id`, and `private-key`. Do not record secret values in repository documentation.
+- Public API hostname `https://eosa-api.mountaingoat.in` resolves to the EC2 host and is fronted by host Nginx with a Let's Encrypt certificate valid 2026-12-26 through 2027-03-26. Nginx proxies to the API ClusterIP. The API Service remains internal ClusterIP; Nginx is the public TLS entry point.
+- The old `eosa-worker-dispatcher` Deployment in namespace `eosa-workers` was deliberately scaled to zero after confirming it was still polling the legacy `/api/internal/compatibility/claim` endpoint and receiving 401 responses. Observed state: Deployment `0/0`; no Pods in `eosa-workers`. The Deployment definition is retained for rollback; it is not the active compatibility execution path.
+- API logs captured before/around scale-down include requests from old pod IP `10.42.0.168`. Those are historical log entries; their presence in a later `--since` window does not prove the pod is still running. A fresh post-scale-down observation is still required to confirm no new claim calls.
+
+**Not yet proven / remaining validation**
+
+- No end-to-end compatibility job has yet been confirmed through GitHub Actions dispatch, worker execution, result submission, and dashboard evidence display. A successful image publish and API health check are not an end-to-end test.
+- Confirm GitHub App JWT/installation authentication and workflow dispatch with a controlled compatibility job; inspect the resulting workflow run, API job state, persisted checks, and UI evidence.
+- Workflow reruns are not fully supported for an already-started job; callback logic binds the job to a workflow run/attempt.
+- The callback currently uses a shared bearer secret rather than validating GitHub OIDC identity. Harden this trust boundary before treating the service as production-ready.
+- Worker source checkout remains public-repository-only and allowlisted. Private repository credentials are not implemented.
+- Review public API exposure, including `/docs`, `/openapi.json`, internal route protections, Nginx access controls, and external scan traffic. A logged `GET /.env` returning 404 is consistent with opportunistic internet probing and is not by itself evidence of compromise.
+
+**Operational rule**
+
+Do not scale the legacy K3s dispatcher back up for normal operation. Restore it only as an intentional rollback. Do not describe GitHub Actions compatibility execution as end-to-end validated until a real controlled job completes and its evidence is visible in EOSA.

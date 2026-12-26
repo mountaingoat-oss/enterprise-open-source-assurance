@@ -20,3 +20,11 @@ Component-level documents:
 - [Customer-controlled execution](customer-controlled-execution.md)
 
 When implementation changes, update the consolidated architecture and decision register in the same pull request as the material architecture change. Keep historical milestone documents, but label superseded behavior clearly.
+
+
+## Current runtime migration
+
+- [Compatibility validation contract](compatibility-validation-v1.md) — active GitHub Actions orchestration and worker evidence contract.
+- [Kubernetes compatibility workers](k3s-compatibility-workers.md) — legacy K3s execution model, now rollback-only after PR #184.
+
+PR #184 is the current compatibility orchestration baseline. Keep the legacy K3s page for rollback/reference, but do not use it as the active deployment guide. Update this index and the consolidated architecture when execution placement changes.

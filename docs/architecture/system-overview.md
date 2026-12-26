@@ -171,3 +171,8 @@ sequenceDiagram
 - [k3s worker deployment and security](k3s-compatibility-workers.md)
 - [Multi-ecosystem assessment architecture](adr-0001-multi-ecosystem-assessment-architecture.md)
 - [Project context and decision log](../../project-context.md)
+
+
+## Current runtime correction — 2026-12-26
+
+The compatibility execution diagram above represents the earlier K3s dispatcher model. PR #184 changed the active path: the API now dispatches a central GitHub Actions workflow via GitHub App; a GitHub-hosted runner builds and runs the existing worker container; the worker returns evidence using a job-scoped token. The K3s dispatcher is scaled to zero and retained only for rollback. See [consolidated architecture](eosa-architecture.md) and [compatibility validation contract](compatibility-validation-v1.md). End-to-end job completion is not yet verified.

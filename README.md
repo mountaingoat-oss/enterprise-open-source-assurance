@@ -135,3 +135,8 @@ The current architecture and durable project decisions are maintained in:
 - [Architecture documentation index](docs/architecture/README.md) — component design references and ADRs.
 
 These documents distinguish implemented behavior from partial implementation and future direction. Update them alongside material architecture changes.
+
+
+## Compatibility validation execution
+
+Compatibility validation is dispatched by the EOSA API to the central GitHub Actions workflow `.github/workflows/compatibility-validation.yml` using a GitHub App. A GitHub-hosted runner builds and executes the existing worker container; the API remains the job-control, evidence-validation, and persistence plane and does not run application build scripts. The former K3s dispatcher is inactive/rollback-only in the current deployment. The migration is implemented in PR #184; end-to-end validation of a real compatibility job remains pending. See [compatibility validation architecture](docs/architecture/compatibility-validation-v1.md).

@@ -135,3 +135,21 @@ Incomplete graph, failed modules, unresolved reactor dependencies, mismatched co
 ## Superseded or stale documentation
 
 Some existing documents describe earlier milestones, including the initial OSV-Scanner prototype and older finding-triage workflow. Retain them as historical/component references, but use [consolidated architecture](eosa-architecture.md) and this register for the current system model. Update detailed documents when their component contract changes.
+
+
+## D-025 — Compatibility orchestration is dispatched to central GitHub Actions
+**Status:** Implemented in PR #184; end-to-end runtime validation pending.
+
+The API persists the compatibility job and dispatches `.github/workflows/compatibility-validation.yml` through a GitHub App installation token. The dispatch payload contains only the opaque job ID. The workflow obtains the captured job context from an authenticated API callback, executes the existing worker container on a GitHub-hosted runner, and submits job-scoped evidence to the API. The API does not execute application build scripts. This replaces the K3s dispatcher as the normal compatibility execution mechanism.
+
+The workflow's successful dispatch is not proof of a successful validation. A controlled job must demonstrate workflow start, worker execution, result submission, API aggregation, and dashboard evidence before the path is considered end-to-end validated.
+
+## D-026 — Retain the K3s dispatcher definition but keep it inactive
+**Status:** Operationally applied on 2026-12-26; repository cleanup/retirement documentation required.
+
+The legacy `eosa-worker-dispatcher` Deployment in namespace `eosa-workers` was scaled to zero after PR #184 deployment. It was observed polling the legacy `/api/internal/compatibility/claim` endpoint and receiving 401 responses. Its Deployment manifest is retained for deliberate rollback; it must not be presented as the active execution topology. Do not remove its manifest or namespace resources until the GitHub Actions path has passed end-to-end validation and rollback requirements are reviewed.
+
+## D-027 — Separate GitHub workflow callback identity from job result identity
+**Status:** Implemented with hardening gap.
+
+The GitHub App installation token is used by the API to dispatch the workflow. A shared callback bearer secret authenticates workflow-start/failure callbacks. The API issues a separate short-lived, job-scoped worker token for result submission and stores only its hash. Do not conflate these credentials. The shared callback secret is a current trust-boundary limitation; GitHub OIDC token verification remains a hardening item. Never put credential values in repository documentation, logs, or artifacts.

@@ -138,3 +138,24 @@ sudo kubectl -n eosa-workers get pods
 - SBOM evidence is represented in the job record by its SHA-256, component count and format; the full SBOM file itself is not yet retained in an external artifact store. The OSV match summary and command output summaries are retained.
 - NetworkPolicy egress allows public TCP 80/443, not an FQDN allowlist. For stronger isolation, deploy an egress proxy with domain allowlisting and dedicated worker nodes.
 - The initial dispatcher has no lease expiry/requeue controller for nodes lost mid-job. An interrupted running job requires operator review before retry.
+
+
+## Migration status — 2026-12-26 (PR #184)
+
+<blockquote>
+**Legacy / rollback-only:** This document describes the former K3s dispatcher execution model. It is not the active compatibility execution path in the current deployment.
+</blockquote>
+
+PR #184 moved compatibility orchestration to `.github/workflows/compatibility-validation.yml`. The API dispatches the workflow through a GitHub App installation token; the GitHub-hosted runner builds and runs the existing worker container; callbacks obtain persisted job context and a job-scoped result token from the API. See [Compatibility validation contract](compatibility-validation-v1.md) and [Consolidated EOSA system architecture](eosa-architecture.md).
+
+On 2026-12-26, the live `eosa-worker-dispatcher` Deployment in namespace `eosa-workers` was scaled to zero after it continued polling the legacy `/api/internal/compatibility/claim` endpoint and receiving 401 responses. Verification showed Deployment `0/0` and no Pods in the namespace. The manifest and documentation are retained for rollback/reference; do not apply `deploy/compatibility-workers.yaml` as part of normal deployment.
+
+The worker image/Dockerfile and worker implementation remain in use by the GitHub Actions workflow. This migration changes orchestration/placement, not the compatibility evidence contract.
+
+### Current migration gaps
+
+- End-to-end GitHub Actions compatibility validation has not yet been demonstrated.
+- Shared callback bearer authentication should be replaced or supplemented with GitHub OIDC token verification.
+- Private source repository checkout is not supported.
+- Workflow reruns for a job already bound to a run/attempt need explicit handling.
+- Retire/remove legacy K3s dispatcher resources only after end-to-end acceptance and rollback review.
