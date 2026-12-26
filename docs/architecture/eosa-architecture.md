@@ -275,3 +275,55 @@ Repository deployment facts:
 ### Compatibility occurrence evidence update
 
 Compatibility job context now separates selected effective paths from all canonical associated occurrences. The API matches each inventory association to its module-local normalized graph edge using module selector and occurrence index, reconstructs all bounded simple root-to-edge paths, and preserves selected/omitted status and omission reason. Completeness/truncation metadata is explicit. The worker rejects incomplete Maven occurrence evidence, uses selected paths as the only edit scope, and includes all associated Maven modules in before/after dependency-tree validation, builds, and tests. This prevents omitted module occurrences from disappearing from validation while preserving the fail-closed Maven ownership rule.
+
+
+## 2026-12-26 runtime architecture update — PR #184
+
+**This section supersedes the earlier K3s-dispatcher compatibility topology in this document.** The K3s dispatcher is retained only as an inactive rollback artifact; the active compatibility orchestration path is central GitHub Actions.
+
+### Current compatibility execution path
+
+```mermaid
+flowchart LR
+  Reviewer["Authenticated reviewer"] --> UI["EOSA dashboard"]
+  UI --> API["FastAPI API"]
+  API <--> DB[("PostgreSQL")]
+  API -->|"GitHub App installation token; workflow_dispatch(job_id)"| GH["Central GitHub Actions workflow"]
+  GH -->|"workflow-start callback + shared callback bearer"| API
+  API -->|"captured job context + short-lived job token"| GH
+  GH --> RUNNER["GitHub-hosted ubuntu-latest runner"]
+  RUNNER --> IMG["Build dashboard/worker.Dockerfile"]
+  IMG --> WORKER["Resource-limited worker container"]
+  WORKER -->|"job-scoped result token + evidence"| API
+  API --> DB
+  API --> UI
+```
+
+The workflow_dispatch input contains only the opaque job ID. Source repository, pinned commit, candidate version, module scope, and other execution context are retrieved from the API's persisted job record through the authenticated workflow-start callback. The worker executes in a container on the GitHub-hosted runner; it is not a Kubernetes Job in the active path.
+
+### Runtime deployment facts observed 2026-12-26
+
+- API image deployed: `ghcr.io/mountaingoat-oss/enterprise-open-source-assurance:dc1eca106298ac426ad98783351d8b0f46e5186e` (PR #184 merge commit).
+- API Deployment rollout completed; replacement pod reached `1/1 Running`; startup and health endpoint returned successfully.
+- GitHub App configuration is supplied to the API through Kubernetes Secret `eosa-github-app` and deployment environment references. Secret values are intentionally not documented.
+- `eosa-api.mountaingoat.in` is publicly served through host Nginx TLS and proxied to the API ClusterIP. The Kubernetes API Service itself remains ClusterIP-only.
+- Legacy `eosa-worker-dispatcher` in `eosa-workers` is scaled to zero; no worker namespace Pods remained at the time of verification. Its manifest is retained for rollback only.
+
+### Dispatch protocol and security boundaries
+
+1. API persists a queued compatibility job.
+2. API creates a short-lived GitHub App JWT, exchanges it for an installation token, and dispatches the configured workflow with only `job_id`.
+3. Workflow calls the API workflow-start endpoint with the shared callback bearer. The API validates the run URL/repository and job state, then returns the persisted job context and a job-scoped worker token.
+4. Workflow builds and runs the existing worker container with resource limits; the API never runs candidate build scripts.
+5. Worker submits result evidence using the job-scoped token; API validates and aggregates required/optional checks.
+6. Workflow failure/cancellation calls the failure callback.
+
+The callback currently authenticates with a shared bearer secret, not GitHub OIDC token verification. Treat that as a hardening gap. The worker supports only allowlisted public source repositories. Workflow reruns for a job already bound to a prior run/attempt are not yet supported cleanly.
+
+### Validation status
+
+PR #184's CI, API image publish, and worker image publish workflows passed. API rollout and health were verified. **A complete controlled compatibility job has not yet been demonstrated end to end**; workflow dispatch, worker completion, API result persistence, and dashboard evidence remain the next acceptance test.
+
+### Legacy K3s compatibility components
+
+The dispatcher/Job topology described in earlier sections and in `k3s-compatibility-workers.md` is historical/rollback-only for the current deployment. Do not use it as the active architecture description. The worker Dockerfile and worker implementation remain reused by the GitHub-hosted runner workflow.
