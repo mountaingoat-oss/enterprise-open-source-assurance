@@ -311,9 +311,27 @@ async function loadInventorySnapshot(reset=true){
     const packageId=button.dataset.packageContext;
     button.disabled=true;button.textContent="Loading…";
     try{
-     const context=await api("/api/assessments/"+encodeURIComponent(id)+"/dependency-context/"+encodeURIComponent(packageId));
-     const paths=(context.module_associations||[]).flatMap(x=>(x.paths||[]).map(path=>x.module_name+": "+path.map(n=>(n.package_name||"Unknown")+"@"+(n.version||"")).join(" → ")));
-     button.parentElement.innerHTML=paths.length?'<small>'+paths.map(esc).join("; ")+'</small>':'<small>No selected dependency path found.</small>';
+     const context=await api("/api/assessments/"+encodeURIComponent(id)+"/packages/"+encodeURIComponent(packageId)+"/dependency-paths");
+     const occurrences=(context.modules||[]).flatMap(module=>(module.paths||[]).map(path=>({
+      module:module.module||module.module_selector||"Unknown module",
+      nodes:Array.isArray(path.nodes)?path.nodes:[],
+      type:path.occurrence_type||"unknown",
+      status:path.resolution_status||"unknown",
+      scope:path.scope||"unspecified",
+      index:path.occurrence_index,
+      complete:path.path_complete!==false,
+      omission:path.omission_reason||""
+     })));
+     const details=occurrences.map(item=>{
+      const chain=item.nodes.join(" → ")||"Dependency path unavailable";
+      const metadata=[item.type,item.status,"scope: "+item.scope,item.index!==null&&item.index!==undefined?"occurrence #"+item.index:""].filter(Boolean).join(" · ");
+      return '<div class="dependency-occurrence"><b>'+esc(item.module)+'</b><br><small>'+esc(chain)+'</small><br><small>'+esc(metadata)+'</small>'+(item.complete?"":'<br><small>Incomplete path: root-to-parent route unavailable.</small>')+(item.omission?'<br><small>Omission: '+esc(item.omission)+'</small>':"")+'</div>';
+     });
+     const reconciliation=context.occurrence_reconciliation||{};
+     button.parentElement.innerHTML=details.length?details.join(""):'<small>No matching dependency occurrences were found in the normalized graph.</small>';
+     if(reconciliation.complete===false){
+      button.parentElement.insertAdjacentHTML("beforeend",'<small class="assessment-warning">Occurrence coverage is incomplete'+(reconciliation.unmatched_associations!==undefined?': '+esc(reconciliation.unmatched_associations)+' unmatched inventory associations':"")+(reconciliation.truncated?"; enumeration limit reached":"")+'.</small>');
+     }
     }catch(error){button.disabled=false;button.textContent="Retry paths";$("inventoryMessage").textContent=error.message}
    };
   });
