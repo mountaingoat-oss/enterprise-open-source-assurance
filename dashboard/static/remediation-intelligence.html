@@ -168,7 +168,9 @@ async function loadDependencyPaths(packageId,target){
       path.resolution_status==="selected"?" <em class='ri-occurrence-selected'>(selected occurrence)</em>":" <em>(resolution status unknown)</em>";
     const completeness=path.path_complete===false?" <em>(root-to-parent path incomplete; direct occurrence shown)</em>":"";
     const reason=path.omission_reason?" — "+esc(path.omission_reason):"";
-    return '<div class="ri-dependency-route">'+path.nodes.map(esc).join(" → ")+state+completeness+reason+'</div>';
+    const kind=path.occurrence_type==="transitive"?" <em class='ri-occurrence-transitive'>(transitive dependency)</em>":path.occurrence_type==="direct"?" <em class='ri-occurrence-direct'>(direct dependency)</em>":" <em>(dependency type unknown)</em>";
+    const scope=path.scope?" <small class='ri-dependency-scope'>scope: "+esc(path.scope)+"</small>":"";
+    return '<div class="ri-dependency-route">'+path.nodes.map(esc).join(" → ")+kind+state+scope+completeness+reason+'</div>';
    }).join("");
    const status=module.status==="omitted"?"<span class=\"ri-dependency-unavailable\">Occurrence omitted by dependency resolution; retained as remediation evidence.</span>":
      module.status==="path_unresolved"?"<span class=\"ri-dependency-unavailable\">Occurrence found, but a complete root-to-package path could not be reconstructed.</span>":"";

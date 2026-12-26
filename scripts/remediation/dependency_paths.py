@@ -157,6 +157,12 @@ def build_dependency_context(package_id: str, package_purl: str,
                     "occurrence_index": occurrence_index,
                     "dependency_path_reference": record.get("dependency_path_reference"),
                     "resolution_status": status,
+                    # Every matched graph edge has a dependency parent. Since module
+                    # roots represent direct dependencies, a package reached through
+                    # an edge is transitive relative to the module declaration.
+                    "occurrence_type": "transitive",
+                    "scope": (edge.get("attributes") or {}).get("scope") or record.get("scope"),
+                    "parent_dependency": _node_evidence(nodes[str(edge.get("from_node_id"))]),
                     "omission_reason": (edge.get("attributes") or {}).get("omission_reason") or record.get("omission_reason"),
                     "edge_id": edge.get("edge_id"),
                     "edge_from": record.get("edge_from"),
