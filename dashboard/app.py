@@ -16,6 +16,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from scripts.finding_register import new_register, ingest_observations, stable_finding_id, record_decision, record_remediation, render_report, DISPOSITIONS, REMEDIATION_STATES
 from dashboard.inventory_read_model import inventory_page, advisory_page
 from scripts.remediation.compatibility import evaluate_compatibility
+from scripts.remediation.github_actions import dispatch_compatibility_workflow
 
 STATIC_DIR=Path(__file__).parent/"static"
 DATABASE_URL=os.environ.get("DATABASE_URL","")
@@ -2002,9 +2003,26 @@ def create_compatibility_job(assessment_id: str, package_id: str,
             {"job": job_id, "assessment": assessment_id, "package": package_id,
              "candidate": request.candidate_version, "commit": source_commit,
              "document": json.dumps(initial), "user": user})
+    try:
+        dispatch = dispatch_compatibility_workflow(job_id)
+    except Exception as exc:
+        with database() as conn:
+            row = conn.execute(text("SELECT result_document FROM compatibility_jobs WHERE job_id=:job"), {"job": job_id}).first()
+            document = json.loads(row[0]) if row else {}
+            document.update({"status": "inconclusive", "dispatch_failure": str(exc)[:2000],
+                             "execution_provider": "github_actions", "recommendation": None})
+            conn.execute(text("UPDATE compatibility_jobs SET status='inconclusive',result_document=:doc,updated_at=CURRENT_TIMESTAMP WHERE job_id=:job AND status='queued'"),
+                         {"doc": json.dumps(document), "job": job_id})
+        raise HTTPException(502, "Compatibility workflow dispatch failed; job was marked inconclusive") from exc
+    with database() as conn:
+        row = conn.execute(text("SELECT result_document FROM compatibility_jobs WHERE job_id=:job"), {"job": job_id}).first()
+        document = json.loads(row[0]) if row else {}
+        document.update({"execution_provider": "github_actions", "workflow_dispatch": dispatch})
+        conn.execute(text("UPDATE compatibility_jobs SET result_document=:doc,updated_at=CURRENT_TIMESTAMP WHERE job_id=:job"),
+                     {"doc": json.dumps(document), "job": job_id})
     return {"job_id": job_id, "assessment_id": assessment_id, "package_id": package_id,
             "candidate_version": request.candidate_version, "source_commit": source_commit,
-            "status": "queued", "execution": "kubernetes_job"}
+            "status": "queued", "execution": "github_actions", "workflow": dispatch}
 
 
 @app.get("/api/assessments/{assessment_id}/packages/{package_id}/compatibility-jobs")
@@ -2129,6 +2147,37 @@ def claim_compatibility_job(request: Request):
             "package":package,"dependency_context":result.get("dependency_context"),
             "worker_token":job_token}}
     return {"job":None}
+
+
+@app.post("/api/internal/compatibility/jobs/{job_id}/workflow-start")
+def register_compatibility_workflow_start(job_id: str, request: Request):
+    """Record the central GitHub Actions run before validation begins."""
+    _worker_bearer(request, EOSA_WORKER_DISPATCHER_TOKEN)
+    try:
+        payload = json.loads(request.headers.get("x-eosa-workflow-metadata", "{}"))
+    except json.JSONDecodeError:
+        raise HTTPException(400, "Invalid workflow metadata")
+    run_id = str(payload.get("run_id") or "")
+    attempt = str(payload.get("run_attempt") or "1")
+    run_url = str(payload.get("run_url") or "")
+    if not run_id.isdigit() or not attempt.isdigit() or not run_url.startswith("https://github.com/"):
+        raise HTTPException(422, "Workflow run identity is incomplete")
+    with database() as conn:
+        row = conn.execute(text("SELECT status,result_document FROM compatibility_jobs WHERE job_id=:job"), {"job": job_id}).first()
+        if row is None:
+            raise HTTPException(404, "Compatibility job not found")
+        if row[0] not in {"queued", "running"}:
+            raise HTTPException(409, "Compatibility job is not awaiting workflow execution")
+        document = json.loads(row[1])
+        existing = document.get("workflow_run_id")
+        if existing and str(existing) != run_id:
+            raise HTTPException(409, "A different workflow run is already registered for this job")
+        document.update({"status": "running", "execution_provider": "github_actions",
+                         "workflow_run_id": run_id, "workflow_run_attempt": attempt,
+                         "workflow_url": run_url, "workflow_started_at": datetime.now(timezone.utc).isoformat()})
+        conn.execute(text("UPDATE compatibility_jobs SET status='running',result_document=:doc,updated_at=CURRENT_TIMESTAMP WHERE job_id=:job"),
+                     {"doc": json.dumps(document), "job": job_id})
+    return {"job_id": job_id, "status": "running", "workflow_run_id": run_id}
 
 
 @app.post("/api/internal/compatibility/jobs/{job_id}/results")
