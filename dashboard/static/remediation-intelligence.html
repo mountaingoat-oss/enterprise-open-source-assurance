@@ -164,8 +164,8 @@ async function loadDependencyPaths(packageId,target){
   if(!target.isConnected)return;
   const rows=(data.modules||[]).map((module,index)=>{
    const paths=(module.paths||[]).map(path=>{
-    const state=path.resolution_status==="omitted"?" <em class="ri-occurrence-omitted">(omitted occurrence)</em>":
-      path.resolution_status==="selected"?" <em class="ri-occurrence-selected">(selected occurrence)</em>":" <em>(resolution status unknown)</em>";
+    const state=path.resolution_status==="omitted"?" <em class='ri-occurrence-omitted'>(omitted occurrence)</em>":
+      path.resolution_status==="selected"?" <em class='ri-occurrence-selected'>(selected occurrence)</em>":" <em>(resolution status unknown)</em>";
     const completeness=path.path_complete===false?" <em>(root-to-parent path incomplete; direct occurrence shown)</em>":"";
     const reason=path.omission_reason?" — "+esc(path.omission_reason):"";
     return '<div class="ri-dependency-route">'+path.nodes.map(esc).join(" → ")+state+completeness+reason+'</div>';
