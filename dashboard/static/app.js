@@ -295,7 +295,8 @@ async function loadInventorySnapshot(reset=true){
   $("invPackages").textContent=d.summary?.canonical_packages??d.package_total;
   $("invMatches").textContent=d.vulnerability_summary?.matched_package_advisory_pairs??"—";
   $("invModules").textContent=d.summary?.module_associations??"—";
-  $("invUnmatched").textContent=d.vulnerability_summary?.unmatched_osv_observations??d.unmatched_observations.length;
+  const unmatchedObservations=Array.isArray(d.unmatched_observations)?d.unmatched_observations:[];
+  $("invUnmatched").textContent=d.vulnerability_summary?.unmatched_osv_observations??unmatchedObservations.length;
   $("inventoryCount").textContent=d.filtered_total+" matching packages · showing "+Math.min(inventoryOffset+d.packages.length,d.filtered_total)+" of "+d.package_total+" total";
   const rows=d.packages.map(p=>{
    const sources=[...new Set((p.observations||[]).map(x=>x.source))].join(", ");
@@ -319,7 +320,7 @@ async function loadInventorySnapshot(reset=true){
   inventoryOffset+=d.packages.length;
   const old=$("loadMoreInventory");if(old)old.remove();
   if(inventoryOffset<inventoryTotal){const more=document.createElement("button");more.id="loadMoreInventory";more.className="btn ghost";more.textContent="Load 100 more";more.onclick=()=>loadInventorySnapshot(false);$("inventoryRows").appendChild(more)}
-  const unmatched=(d.unmatched_observations||[]).slice(0,100);
+  const unmatched=unmatchedObservations.slice(0,100);
   $("unmatchedRows").innerHTML=unmatched.length?'<table><thead><tr><th>Scanner</th><th>Identity</th><th>Version</th><th>Advisories</th><th>Reason</th></tr></thead><tbody>'+unmatched.map(x=>'<tr><td>'+esc(x.source)+'</td><td>'+esc(x.raw_purl||x.raw_identity||"Unknown")+'</td><td>'+esc(x.raw_version||"Unknown")+'</td><td>'+esc((x.advisory_ids||[]).join(", "))+'</td><td>'+esc(x.identity_reason||x.reconciliation_status||x.reason||"Unmatched")+'</td></tr>').join("")+'</tbody></table>':'<div class="empty">No unmatched OSV observations.</div>';
  }catch(e){$("inventoryMessage").textContent=e.message;if(reset)$("inventoryRows").innerHTML='<div class="empty">'+esc(e.message)+'</div>'}
 }
