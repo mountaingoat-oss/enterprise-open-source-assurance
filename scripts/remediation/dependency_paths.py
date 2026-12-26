@@ -340,15 +340,16 @@ def enumerate_all_package_occurrences(package_id: str, package_purl: str,
         item["module_selector"].casefold(), item["occurrence_type"],
         str(item.get("occurrence_index") or ""), str(item.get("occurrence_id") or "")
     ))
+    unique_occurrences = {item["occurrence_id"]: item for item in occurrences}
     return {
         "occurrences": occurrences,
         "graph_sources": graph_sources,
         "reconciliation": {
             "complete": graph_complete,
             "truncated": truncated,
-            "occurrence_count": len(occurrences),
-            "direct_count": sum(x["occurrence_type"] == "direct" for x in occurrences),
-            "transitive_count": sum(x["occurrence_type"] == "transitive" for x in occurrences),
+            "occurrence_count": len(unique_occurrences),
+            "direct_count": sum(x["occurrence_type"] == "direct" for x in unique_occurrences.values()),
+            "transitive_count": sum(x["occurrence_type"] == "transitive" for x in unique_occurrences.values()),
             "matched_associations": len(matched_associations),
             "unmatched_associations": unmatched_associations,
             "unmatched_association_indexes": [i for i in range(len(module_associations)) if i not in matched_associations],
