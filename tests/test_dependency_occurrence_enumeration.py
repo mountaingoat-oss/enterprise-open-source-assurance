@@ -61,6 +61,35 @@ def test_enumerates_direct_and_every_transitive_occurrence_including_omitted_edg
     assert result["reconciliation"]["unmatched_associations"] == 0
 
 
+def test_transitive_scope_falls_back_to_parent_node_attributes_when_association_has_none():
+    target_id = "pkg-target"
+    target_purl = "pkg:maven/org.example/amqp-client@5.35.0"
+    root = _node("root", "metrics-graphite", "4.2.40")
+    root["attributes"]["scope"] = "test"
+    target = _node("target", "amqp-client", "5.35.0", target_id)
+    graph = {
+        "collection_status": "complete",
+        "nodes": [root, target],
+        "edges": [{
+            "edge_id": "edge-parent-scope",
+            "from_node_id": "root",
+            "to_node_id": "target",
+            "resolution_status": "selected",
+            "attributes": {"module_selector": "module-a", "occurrence_index": 42},
+        }],
+        "modules": [{"module_path": "module-a", "root_node_ids": ["root"]}],
+    }
+    associations = [{"module_selector": "module-a", "record": {
+        "ecosystem": "maven", "occurrence_index": 42,
+    }}]
+    result = enumerate_all_package_occurrences(
+        target_id, target_purl, associations, [("maven", "abc123", graph)], "abc123"
+    )
+    occurrence = next(item for item in result["occurrences"] if item["occurrence_type"] == "transitive")
+    assert occurrence["association_match"] is True
+    assert occurrence["scope"] == "test"
+
+
 def test_reports_unmatched_associations_and_missing_graph_coverage():
     target_id = "pkg-target"
     target_purl = "pkg:maven/org.example/amqp-client@5.35.0"

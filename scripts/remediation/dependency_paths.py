@@ -334,7 +334,7 @@ def enumerate_all_package_occurrences(package_id: str, package_purl: str,
                         "scope": attrs.get("scope") or next(
                             (record.get("scope") for record in matched_records if record.get("scope")),
                             None,
-                        ),
+                        ) or (nodes[source_id].get("attributes") or {}).get("scope") or nodes[source_id].get("scope"),
                         "omission_reason": attrs.get("omission_reason"),
                         "parent_dependency": _node_evidence(nodes[source_id]),
                         "path_complete": path_complete,
