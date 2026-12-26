@@ -1612,35 +1612,23 @@ def assessment_package_dependency_paths(assessment_id: str, package_id: str,
                 "purl": package_purl, "complete": False, "modules": [],
                 "message": "No normalized dependency graph is stored for this assessment."}
 
-    from scripts.remediation.dependency_paths import build_dependency_context
+    from scripts.remediation.dependency_paths import (
+        build_dependency_context, enumerate_all_package_occurrences,
+    )
     try:
         context = build_dependency_context(
+            package_id, package_purl, associations, graph_inputs, source_commit
+        )
+        enumeration = enumerate_all_package_occurrences(
             package_id, package_purl, associations, graph_inputs, source_commit
         )
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
 
-    # Start from every inventory association, not only occurrences for which a
-    # complete graph path could be reconstructed. This keeps impacted modules
-    # visible when graph evidence is missing or an occurrence was omitted.
+    # Enumerated graph occurrences are authoritative for the result. Associations
+    # are retained as reconciliation evidence and must not hide unassociated edges.
     module_map = {}
-    for association in associations:
-        selector = str(association.get("module_selector") or
-                       (association.get("record") or {}).get("module_selector") or "")
-        if not selector:
-            continue
-        record = association.get("record") or {}
-        resolution_status = str(record.get("resolution_status") or "unknown").lower()
-        module_map.setdefault(selector, {
-            "module_selector": selector,
-            "module": str(record.get("module_name") or selector),
-            "paths": [],
-            "status": "omitted" if resolution_status == "omitted" else "path_unresolved",
-            "occurrence_status": resolution_status,
-            "occurrence_count": 0,
-        })["occurrence_count"] += 1
-
-    for occurrence in context.get("associated_occurrences", []):
+    for occurrence in enumeration.get("occurrences", []):
         selector = str(occurrence.get("module_selector") or "")
         if not selector:
             continue
@@ -1649,7 +1637,6 @@ def assessment_package_dependency_paths(assessment_id: str, package_id: str,
             "module": str(occurrence.get("module_name") or selector),
             "paths": [],
             "status": "resolved",
-            "occurrence_status": "unknown",
             "occurrence_count": 0,
         })
         labels = []
@@ -1657,37 +1644,38 @@ def assessment_package_dependency_paths(assessment_id: str, package_id: str,
             name = str(node.get("package_name") or node.get("node_id") or "unknown")
             version = str(node.get("version") or "")
             labels.append(name + ("@" + version if version else ""))
-        resolution_status = str(occurrence.get("resolution_status") or "unknown").lower()
-        path_complete = bool(occurrence.get("path_complete", True))
+        status = str(occurrence.get("resolution_status") or "unknown").lower()
         module["paths"].append({
+            "occurrence_id": occurrence.get("occurrence_id"),
             "nodes": labels,
-            "resolution_status": resolution_status,
-            "occurrence_type": occurrence.get("occurrence_type", "unknown"),
+            "occurrence_type": occurrence.get("occurrence_type") or "unknown",
+            "resolution_status": status,
             "scope": occurrence.get("scope"),
             "parent_dependency": occurrence.get("parent_dependency"),
             "omission_reason": occurrence.get("omission_reason"),
             "occurrence_index": occurrence.get("occurrence_index"),
-            "path_complete": path_complete,
+            "path_complete": bool(occurrence.get("path_complete", True)),
+            "association_match": bool(occurrence.get("association_match")),
         })
-        if resolution_status == "omitted":
+        if status == "omitted":
             module["status"] = "omitted"
-        elif path_complete and module["status"] != "omitted":
-            module["status"] = "resolved"
-        elif module["status"] != "omitted":
-            module["status"] = "path_unresolved"
+        module["occurrence_count"] += 1
 
     modules = sorted(module_map.values(), key=lambda item: item["module_selector"].casefold())
     for module in modules:
         module["paths"].sort(key=lambda path: (
             str(path.get("occurrence_index") or ""),
+            str(path.get("occurrence_id") or ""),
             " -> ".join(path.get("nodes") or []),
         ))
+    reconciliation = enumeration.get("reconciliation", {})
     return {
         "assessment_id": assessment_id, "package_id": package_id,
         "purl": package_purl,
-        "complete": bool(context.get("path_enumeration", {}).get("complete")),
+        "complete": bool(reconciliation.get("complete")),
         "path_enumeration": context.get("path_enumeration", {}),
-        "graph_sources": context.get("graph_sources", []),
+        "occurrence_reconciliation": reconciliation,
+        "graph_sources": enumeration.get("graph_sources", []),
         "modules": modules,
     }
 
