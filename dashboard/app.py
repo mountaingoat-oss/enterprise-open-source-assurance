@@ -1612,13 +1612,8 @@ def assessment_package_dependency_paths(assessment_id: str, package_id: str,
                 "purl": package_purl, "complete": False, "modules": [],
                 "message": "No normalized dependency graph is stored for this assessment."}
 
-    from scripts.remediation.dependency_paths import (
-        build_dependency_context, enumerate_all_package_occurrences,
-    )
+    from scripts.remediation.dependency_paths import enumerate_all_package_occurrences
     try:
-        context = build_dependency_context(
-            package_id, package_purl, associations, graph_inputs, source_commit
-        )
         enumeration = enumerate_all_package_occurrences(
             package_id, package_purl, associations, graph_inputs, source_commit
         )
@@ -1638,6 +1633,7 @@ def assessment_package_dependency_paths(assessment_id: str, package_id: str,
             "paths": [],
             "status": "resolved",
             "occurrence_count": 0,
+            "_occurrence_ids": set(),
         })
         labels = []
         for node in occurrence.get("nodes", []):
@@ -1659,10 +1655,12 @@ def assessment_package_dependency_paths(assessment_id: str, package_id: str,
         })
         if status == "omitted":
             module["status"] = "omitted"
-        module["occurrence_count"] += 1
+        module["_occurrence_ids"].add(str(occurrence.get("occurrence_id") or ""))
+        module["occurrence_count"] = len(module["_occurrence_ids"])
 
     modules = sorted(module_map.values(), key=lambda item: item["module_selector"].casefold())
     for module in modules:
+        module.pop("_occurrence_ids", None)
         module["paths"].sort(key=lambda path: (
             str(path.get("occurrence_index") or ""),
             str(path.get("occurrence_id") or ""),
@@ -1673,7 +1671,6 @@ def assessment_package_dependency_paths(assessment_id: str, package_id: str,
         "assessment_id": assessment_id, "package_id": package_id,
         "purl": package_purl,
         "complete": bool(reconciliation.get("complete")),
-        "path_enumeration": context.get("path_enumeration", {}),
         "occurrence_reconciliation": reconciliation,
         "graph_sources": enumeration.get("graph_sources", []),
         "modules": modules,
