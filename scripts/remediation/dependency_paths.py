@@ -253,6 +253,14 @@ def enumerate_all_package_occurrences(package_id: str, package_purl: str,
                     if rec_index is not None and root_index is not None and str(rec_index) == str(root_index):
                         direct_matches.append(association_idx)
                 matched_associations.update(direct_matches)
+                direct_records = [
+                    record for association_idx, record in module_associations_for_selector
+                    if association_idx in direct_matches
+                ]
+                direct_scope = attrs.get("scope") or node.get("scope") or next(
+                    (record.get("scope") for record in direct_records if record.get("scope")),
+                    None,
+                )
                 occurrences.append({
                     "occurrence_id": f"{ecosystem}:{selector}:direct:{node_id}",
                     "occurrence_type": "direct", "ecosystem": ecosystem,
@@ -260,7 +268,7 @@ def enumerate_all_package_occurrences(package_id: str, package_purl: str,
                     "module_name": module.get("module_name"), "module_path": selector,
                     "occurrence_index": attrs.get("occurrence_index"),
                     "resolution_status": str(node.get("resolution_status") or attrs.get("resolution_status") or "selected"),
-                    "scope": attrs.get("scope") or node.get("scope"),
+                    "scope": direct_scope,
                     "omission_reason": attrs.get("omission_reason"),
                     "parent_dependency": None, "path_complete": True,
                     "nodes": [_node_evidence(node)], "edge_id": None,
@@ -292,6 +300,10 @@ def enumerate_all_package_occurrences(package_id: str, package_purl: str,
                 for association_idx in matched:
                     matched_associations.add(association_idx)
 
+                matched_records = [
+                    record for association_idx, record in module_associations_for_selector
+                    if association_idx in matched
+                ]
                 adjacency: dict[str, list[str]] = {}
                 for candidate in edges:
                     cattrs = candidate.get("attributes") or {}
@@ -317,7 +329,13 @@ def enumerate_all_package_occurrences(package_id: str, package_purl: str,
                         "module_selector": selector, "module_id": module.get("module_id"),
                         "module_name": module.get("module_name"), "module_path": selector,
                         "occurrence_index": occurrence_index, "resolution_status": status,
-                        "scope": attrs.get("scope"), "omission_reason": attrs.get("omission_reason"),
+                        # Prefer graph scope; fall back only to the exact reconciled
+                        # module-local association when the normalized edge has no scope.
+                        "scope": attrs.get("scope") or next(
+                            (record.get("scope") for record in matched_records if record.get("scope")),
+                            None,
+                        ),
+                        "omission_reason": attrs.get("omission_reason"),
                         "parent_dependency": _node_evidence(nodes[source_id]),
                         "path_complete": path_complete,
                         "nodes": [_node_evidence(nodes[nid]) for nid in node_ids],
