@@ -639,9 +639,15 @@ class DashboardApiTests(unittest.TestCase):
                 VALUES (:id,'npm',:commit,'test',:graph,0,0,0)
             """), {"id": assessment_id, "commit": commit, "graph": json.dumps(graph)})
 
-        created = self.client.post(
-            f"/api/assessments/{assessment_id}/packages/pkg-1/compatibility",
-            json={"candidate_version": "1.2.0"})
+        # This API test verifies job capture and the legacy claim contract. The
+        # central GitHub Actions dispatch is an external side effect and is
+        # covered independently by test_compatibility_github_actions.py.
+        with patch.object(dashboard_module, "dispatch_compatibility_workflow",
+                          return_value={"provider": "github_actions",
+                                        "dispatch_accepted": True}):
+            created = self.client.post(
+                f"/api/assessments/{assessment_id}/packages/pkg-1/compatibility",
+                json={"candidate_version": "1.2.0"})
         self.assertEqual(created.status_code, 200, created.text)
 
         # A claim must be self-contained: removing the source documents after

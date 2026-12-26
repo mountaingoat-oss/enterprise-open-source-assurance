@@ -14,3 +14,24 @@ spec:
                 secretKeyRef:
                   name: eosa-worker-api
                   key: allowed-source-repositories
+            - name: EOSA_GITHUB_APP_ID
+              valueFrom:
+                secretKeyRef:
+                  name: eosa-github-app
+                  key: app-id
+            - name: EOSA_GITHUB_APP_INSTALLATION_ID
+              valueFrom:
+                secretKeyRef:
+                  name: eosa-github-app
+                  key: installation-id
+            - name: EOSA_GITHUB_APP_PRIVATE_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: eosa-github-app
+                  key: private-key
+            - name: EOSA_GITHUB_ACTIONS_REPOSITORY
+              value: mountaingoat-oss/enterprise-open-source-assurance
+            - name: EOSA_GITHUB_ACTIONS_WORKFLOW
+              value: compatibility-validation.yml
+            - name: EOSA_GITHUB_ACTIONS_REF
+              value: main

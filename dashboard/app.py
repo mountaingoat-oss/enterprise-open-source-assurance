@@ -3,6 +3,7 @@ from __future__ import annotations
 import json, os, hashlib, hmac, time, zlib, tempfile, uuid, secrets
 from contextlib import contextmanager
 from pathlib import Path
+from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlparse
 from authlib.integrations.starlette_client import OAuth
@@ -16,6 +17,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from scripts.finding_register import new_register, ingest_observations, stable_finding_id, record_decision, record_remediation, render_report, DISPOSITIONS, REMEDIATION_STATES
 from dashboard.inventory_read_model import inventory_page, advisory_page
 from scripts.remediation.compatibility import evaluate_compatibility
+from scripts.remediation.github_actions import dispatch_compatibility_workflow
 
 STATIC_DIR=Path(__file__).parent/"static"
 DATABASE_URL=os.environ.get("DATABASE_URL","")
@@ -1760,6 +1762,12 @@ class CompatibilityResultRequest(BaseModel):
     evidence: dict[str, Any] = Field(default_factory=dict)
 
 
+class CompatibilityWorkflowStartRequest(BaseModel):
+    run_id: str = Field(pattern=r"^[0-9]{1,20}$")
+    run_attempt: str = Field(default="1", pattern=r"^[0-9]{1,5}$")
+    run_url: str = Field(min_length=20, max_length=500)
+
+
 def _build_graph_explorer_dependency_context(
     assessment_id: str, package_id: str, package_purl: str,
     module_associations: list[dict], source_commit: str, conn,
@@ -2002,9 +2010,26 @@ def create_compatibility_job(assessment_id: str, package_id: str,
             {"job": job_id, "assessment": assessment_id, "package": package_id,
              "candidate": request.candidate_version, "commit": source_commit,
              "document": json.dumps(initial), "user": user})
+    try:
+        dispatch = dispatch_compatibility_workflow(job_id)
+    except Exception as exc:
+        with database() as conn:
+            row = conn.execute(text("SELECT result_document FROM compatibility_jobs WHERE job_id=:job"), {"job": job_id}).first()
+            document = json.loads(row[0]) if row else {}
+            document.update({"status": "inconclusive", "dispatch_failure": str(exc)[:2000],
+                             "execution_provider": "github_actions", "recommendation": None})
+            conn.execute(text("UPDATE compatibility_jobs SET status='inconclusive',result_document=:doc,updated_at=CURRENT_TIMESTAMP WHERE job_id=:job AND status='queued'"),
+                         {"doc": json.dumps(document), "job": job_id})
+        raise HTTPException(502, "Compatibility workflow dispatch failed; job was marked inconclusive") from exc
+    with database() as conn:
+        row = conn.execute(text("SELECT result_document FROM compatibility_jobs WHERE job_id=:job"), {"job": job_id}).first()
+        document = json.loads(row[0]) if row else {}
+        document.update({"execution_provider": "github_actions", "workflow_dispatch": dispatch})
+        conn.execute(text("UPDATE compatibility_jobs SET result_document=:doc,updated_at=CURRENT_TIMESTAMP WHERE job_id=:job"),
+                     {"doc": json.dumps(document), "job": job_id})
     return {"job_id": job_id, "assessment_id": assessment_id, "package_id": package_id,
             "candidate_version": request.candidate_version, "source_commit": source_commit,
-            "status": "queued", "execution": "kubernetes_job"}
+            "status": "queued", "execution": "github_actions", "workflow": dispatch}
 
 
 @app.get("/api/assessments/{assessment_id}/packages/{package_id}/compatibility-jobs")
@@ -2131,6 +2156,61 @@ def claim_compatibility_job(request: Request):
     return {"job":None}
 
 
+@app.post("/api/internal/compatibility/jobs/{job_id}/workflow-start")
+def register_compatibility_workflow_start(job_id: str, payload: CompatibilityWorkflowStartRequest,
+                                          http_request: Request):
+    """Authenticate the central workflow and issue a single-job worker credential."""
+    _worker_bearer(http_request, EOSA_WORKER_DISPATCHER_TOKEN)
+    expected_repository = os.environ.get("EOSA_GITHUB_ACTIONS_REPOSITORY", "").strip()
+    expected_prefix = "https://github.com/" + expected_repository + "/actions/runs/"
+    if not expected_repository or not payload.run_url.startswith(expected_prefix):
+        raise HTTPException(422, "Workflow run URL does not belong to the configured central repository")
+    with database() as conn:
+        row = conn.execute(text("SELECT assessment_id,package_id,candidate_version,source_commit,status,result_document FROM compatibility_jobs WHERE job_id=:job"), {"job": job_id}).first()
+        if row is None:
+            raise HTTPException(404, "Compatibility job not found")
+        if row[4] not in {"queued", "running"}:
+            raise HTTPException(409, "Compatibility job is not awaiting workflow execution")
+        document = json.loads(row[5])
+        existing = document.get("workflow_run_id")
+        if existing and (str(existing) != payload.run_id or str(document.get("workflow_run_attempt")) != payload.run_attempt):
+            raise HTTPException(409, "A different workflow run or attempt is already registered for this job")
+        worker_token = secrets.token_urlsafe(32)
+        document.update({"status": "running", "execution_provider": "github_actions",
+                         "workflow_run_id": payload.run_id, "workflow_run_attempt": payload.run_attempt,
+                         "workflow_url": payload.run_url, "workflow_registered_at": datetime.now(timezone.utc).isoformat(),
+                         "worker_token_hash": hashlib.sha256(worker_token.encode()).hexdigest()})
+        updated = conn.execute(text("UPDATE compatibility_jobs SET status='running',result_document=:doc,updated_at=CURRENT_TIMESTAMP WHERE job_id=:job AND status IN ('queued','running')"),
+                               {"doc": json.dumps(document), "job": job_id}).rowcount
+        if updated != 1:
+            raise HTTPException(409, "Compatibility job state changed during workflow registration")
+        job = {"job_id": job_id, "assessment_id": row[0], "package_id": row[1],
+               "candidate_version": row[2], "source_commit": row[3],
+               "source_repository": document.get("source_repository"),
+               "package": document.get("package"),
+               "dependency_context": document.get("dependency_context"),
+               "worker_token": worker_token}
+    return {"job_id": job_id, "status": "running", "workflow_run_id": payload.run_id, "job": job}
+
+
+@app.post("/api/internal/compatibility/jobs/{job_id}/workflow-failure")
+def mark_compatibility_workflow_failure(job_id: str, request: Request):
+    """Fail closed when a GitHub runner exits before authenticated evidence submission."""
+    _worker_bearer(request, EOSA_WORKER_DISPATCHER_TOKEN)
+    with database() as conn:
+        row = conn.execute(text("SELECT result_document FROM compatibility_jobs WHERE job_id=:job AND status='running'"), {"job": job_id}).first()
+        if row is None:
+            return {"job_id": job_id, "status": "unchanged"}
+        document = json.loads(row[0])
+        document.pop("worker_token_hash", None)
+        document.update({"status": "inconclusive", "recommendation": None,
+                         "execution_failure": "GitHub Actions validation workflow failed or was cancelled before authenticated evidence submission.",
+                         "workflow_failed_at": datetime.now(timezone.utc).isoformat()})
+        updated = conn.execute(text("UPDATE compatibility_jobs SET status='inconclusive',result_document=:doc,updated_at=CURRENT_TIMESTAMP WHERE job_id=:job AND status='running'"),
+                               {"doc": json.dumps(document), "job": job_id}).rowcount
+    return {"job_id": job_id, "status": "inconclusive" if updated else "unchanged"}
+
+
 @app.post("/api/internal/compatibility/jobs/{job_id}/results")
 def submit_worker_result(job_id: str, request: CompatibilityResultRequest, http_request: Request):
     with database() as conn:
@@ -2156,6 +2236,11 @@ def submit_worker_result(job_id: str, request: CompatibilityResultRequest, http_
             raise HTTPException(422, str(exc)) from exc
         result["evidence"] = request.evidence
         result["worker_execution"] = {"authenticated":True,"source_commit_verified":True}
+        # Preserve central workflow traceability when the worker result becomes terminal.
+        for key in ("execution_provider", "workflow_run_id", "workflow_run_attempt",
+                    "workflow_url", "workflow_registered_at", "workflow_dispatch"):
+            if key in stored:
+                result[key] = stored[key]
         updated = conn.execute(text("""UPDATE compatibility_jobs SET status=:status,
             result_document=:doc,updated_at=CURRENT_TIMESTAMP WHERE job_id=:job AND status='running'"""),
             {"status":result["status"],"doc":json.dumps(result),"job":job_id}).rowcount
