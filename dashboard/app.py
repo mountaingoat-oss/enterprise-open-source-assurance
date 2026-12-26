@@ -2193,6 +2193,24 @@ def register_compatibility_workflow_start(job_id: str, payload: CompatibilityWor
     return {"job_id": job_id, "status": "running", "workflow_run_id": payload.run_id, "job": job}
 
 
+@app.post("/api/internal/compatibility/jobs/{job_id}/workflow-failure")
+def mark_compatibility_workflow_failure(job_id: str, request: Request):
+    """Fail closed when a GitHub runner exits before authenticated evidence submission."""
+    _worker_bearer(request, EOSA_WORKER_DISPATCHER_TOKEN)
+    with database() as conn:
+        row = conn.execute(text("SELECT result_document FROM compatibility_jobs WHERE job_id=:job AND status='running'"), {"job": job_id}).first()
+        if row is None:
+            return {"job_id": job_id, "status": "unchanged"}
+        document = json.loads(row[0])
+        document.pop("worker_token_hash", None)
+        document.update({"status": "inconclusive", "recommendation": None,
+                         "execution_failure": "GitHub Actions validation workflow failed or was cancelled before authenticated evidence submission.",
+                         "workflow_failed_at": datetime.now(timezone.utc).isoformat()})
+        updated = conn.execute(text("UPDATE compatibility_jobs SET status='inconclusive',result_document=:doc,updated_at=CURRENT_TIMESTAMP WHERE job_id=:job AND status='running'"),
+                               {"doc": json.dumps(document), "job": job_id}).rowcount
+    return {"job_id": job_id, "status": "inconclusive" if updated else "unchanged"}
+
+
 @app.post("/api/internal/compatibility/jobs/{job_id}/results")
 def submit_worker_result(job_id: str, request: CompatibilityResultRequest, http_request: Request):
     with database() as conn:
