@@ -165,7 +165,7 @@ def build_dependency_context(package_id: str, package_purl: str,
                 }
                 context["associated_occurrences"].append(occurrence)
                 metadata["occurrences_seen"] += 1
-                if status == "selected":
+                if status == "selected" and path_complete:
                     context["selected_paths"].append({
                         key: occurrence[key] for key in (
                             "ecosystem", "module_id", "module_name", "module_path", "nodes"
