@@ -135,13 +135,19 @@ def build_dependency_context(package_id: str, package_purl: str,
             if was_truncated:
                 metadata["truncated"] = True
                 metadata["complete"] = False
+            path_complete = bool(prefixes)
             if not prefixes:
+                # Preserve the exact package occurrence even when its parent
+                # cannot be connected to a declared module root. The direct
+                # edge is still useful remediation evidence, but it is not a
+                # complete dependency path.
                 metadata["missing_occurrences"] += 1
                 metadata["complete"] = False
-                continue
+                prefixes = [[str(edge["from_node_id"])]]
             for prefix in prefixes:
                 node_ids = prefix + [str(edge["to_node_id"])]
                 occurrence = {
+                    "path_complete": path_complete,
                     "ecosystem": ecosystem,
                     "association": record,
                     "module_selector": selector,
