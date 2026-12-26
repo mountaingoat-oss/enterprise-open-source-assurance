@@ -213,7 +213,7 @@ async function discoverVersions(packageId,button,target){
 function githubRunUrl(job){
  const result=job.result||{},workflow=result.workflow||{};
  const candidates=[job.workflow_url,job.workflow_run_url,result.workflow_url,result.workflow_run_url,workflow.url];
- return candidates.find(url=>typeof url==="string"&&/^https:\/\/github\\.com\\/[^/]+\\/[^/]+\\/actions\\/runs\\/\\d+(?:\\?.*)?$/.test(url))||"";
+ return candidates.find(url=>typeof url==="string"&&/^https:\/\/github\.com\/[^/]+\/[^/]+\/actions\/runs\/\d+(?:\?.*)?$/.test(url))||"";
 }
 function workflowState(job){
  const result=job.result||{};
