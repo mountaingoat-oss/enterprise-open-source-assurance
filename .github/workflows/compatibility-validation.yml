@@ -16,11 +16,17 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  register:
+  validate:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 240
     steps:
-      - name: Register workflow execution with EOSA
+      - name: Checkout EOSA worker implementation
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Register workflow and retrieve immutable job context
+        id: claim
         env:
           EOSA_API_URL: ${{ vars.EOSA_API_URL }}
           EOSA_WORKFLOW_CALLBACK_TOKEN: ${{ secrets.EOSA_WORKFLOW_CALLBACK_TOKEN }}
@@ -34,16 +40,33 @@ jobs:
           set -euo pipefail
           : "${EOSA_API_URL:?Repository variable EOSA_API_URL is required}"
           : "${EOSA_WORKFLOW_CALLBACK_TOKEN:?Repository secret EOSA_WORKFLOW_CALLBACK_TOKEN is required}"
-          [[ "${EOSA_JOB_ID}" =~ ^[0-9a-fA-F-]{36}$ ]] || {
-            echo "Invalid EOSA job identifier" >&2
-            exit 2
-          }
+          [[ "${EOSA_JOB_ID}" =~ ^[0-9a-fA-F-]{36}$ ]] || { echo "Invalid EOSA job identifier" >&2; exit 2; }
           metadata="$(python -c 'import json,os; print(json.dumps({"run_id":os.environ["GITHUB_RUN_ID"],"run_attempt":os.environ["GITHUB_RUN_ATTEMPT"],"run_url":os.environ["GITHUB_SERVER_URL"]+"/"+os.environ["GITHUB_REPOSITORY"]+"/actions/runs/"+os.environ["GITHUB_RUN_ID"]}))')"
           curl --fail-with-body --silent --show-error \
             -X POST "${EOSA_API_URL%/}/api/internal/compatibility/jobs/${EOSA_JOB_ID}/workflow-start" \
             -H "Authorization: Bearer ${EOSA_WORKFLOW_CALLBACK_TOKEN}" \
             -H "Content-Type: application/json" \
-            --data "${metadata}"
-      - name: Compatibility execution handoff
+            --data "${metadata}" > "${RUNNER_TEMP}/eosa-job-response.json"
+          jq -e '.job.job_id == env.EOSA_JOB_ID and (.job.worker_token | length > 20)' "${RUNNER_TEMP}/eosa-job-response.json" >/dev/null
+          jq -c '.job | del(.worker_token)' "${RUNNER_TEMP}/eosa-job-response.json" > "${RUNNER_TEMP}/eosa-job.json"
+          echo "worker_token=$(jq -r '.job.worker_token' "${RUNNER_TEMP}/eosa-job-response.json")" >> "$GITHUB_OUTPUT"
+
+      - name: Build isolated compatibility worker image
+        run: docker build --pull -f dashboard/worker.Dockerfile -t eosa-compatibility-worker:run .
+
+      - name: Execute compatibility validation
+        env:
+          EOSA_API_URL: ${{ vars.EOSA_API_URL }}
+          EOSA_ALLOWED_SOURCE_REPOSITORIES: ${{ secrets.EOSA_ALLOWED_SOURCE_REPOSITORIES }}
+          EOSA_JOB_TOKEN: ${{ steps.claim.outputs.worker_token }}
         run: |
-          echo "Workflow identity registered. Validation execution is introduced in the next migration increment."
+          set -euo pipefail
+          : "${EOSA_ALLOWED_SOURCE_REPOSITORIES:?Repository secret EOSA_ALLOWED_SOURCE_REPOSITORIES is required}"
+          docker run --rm \
+            --memory=7g --cpus=2 \
+            -e EOSA_API_URL \
+            -e EOSA_JOB_TOKEN \
+            -e EOSA_ALLOWED_SOURCE_REPOSITORIES \
+            -e EOSA_JOB_DOCUMENT_FILE=/run/eosa/job.json \
+            -v "${RUNNER_TEMP}/eosa-job.json:/run/eosa/job.json:ro" \
+            eosa-compatibility-worker:run
