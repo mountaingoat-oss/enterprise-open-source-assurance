@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import time
 from typing import Any
 
@@ -47,14 +48,14 @@ def _installation_token(client: httpx.Client) -> str:
 
 def dispatch_compatibility_workflow(job_id: str) -> dict[str, Any]:
     """Dispatch the central workflow with only the opaque EOSA job identifier."""
-    if not job_id or len(job_id) > 64:
+    if not isinstance(job_id, str) or not re.fullmatch(r"[0-9a-fA-F-]{36}", job_id):
         raise ValueError("Invalid compatibility job identifier")
     owner_repo = _required("EOSA_GITHUB_ACTIONS_REPOSITORY")
-    if not __import__("re").fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", owner_repo):
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", owner_repo):
         raise RuntimeError("EOSA_GITHUB_ACTIONS_REPOSITORY must be owner/repository")
     workflow = os.environ.get("EOSA_GITHUB_ACTIONS_WORKFLOW", "compatibility-validation.yml")
     ref = os.environ.get("EOSA_GITHUB_ACTIONS_REF", "main")
-    if not __import__("re").fullmatch(r"[A-Za-z0-9_.-]+", workflow):
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", workflow):
         raise RuntimeError("Invalid central workflow filename")
     with httpx.Client(timeout=30) as client:
         token = _installation_token(client)
