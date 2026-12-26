@@ -1620,7 +1620,26 @@ def assessment_package_dependency_paths(assessment_id: str, package_id: str,
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
 
+    # Start from every inventory association, not only occurrences for which a
+    # complete graph path could be reconstructed. This keeps impacted modules
+    # visible when graph evidence is missing or an occurrence was omitted.
     module_map = {}
+    for association in associations:
+        selector = str(association.get("module_selector") or
+                       (association.get("record") or {}).get("module_selector") or "")
+        if not selector:
+            continue
+        record = association.get("record") or {}
+        resolution_status = str(record.get("resolution_status") or "unknown").lower()
+        module_map.setdefault(selector, {
+            "module_selector": selector,
+            "module": str(record.get("module_name") or selector),
+            "paths": [],
+            "status": "omitted" if resolution_status == "omitted" else "path_unresolved",
+            "occurrence_status": resolution_status,
+            "occurrence_count": 0,
+        })["occurrence_count"] += 1
+
     for occurrence in context.get("associated_occurrences", []):
         selector = str(occurrence.get("module_selector") or "")
         if not selector:
@@ -1630,18 +1649,29 @@ def assessment_package_dependency_paths(assessment_id: str, package_id: str,
             "module": str(occurrence.get("module_name") or selector),
             "paths": [],
             "status": "resolved",
+            "occurrence_status": "unknown",
+            "occurrence_count": 0,
         })
         labels = []
         for node in occurrence.get("nodes", []):
             name = str(node.get("package_name") or node.get("node_id") or "unknown")
             version = str(node.get("version") or "")
             labels.append(name + ("@" + version if version else ""))
+        resolution_status = str(occurrence.get("resolution_status") or "unknown").lower()
+        path_complete = bool(occurrence.get("path_complete", True))
         module["paths"].append({
             "nodes": labels,
-            "resolution_status": occurrence.get("resolution_status", "unknown"),
+            "resolution_status": resolution_status,
             "omission_reason": occurrence.get("omission_reason"),
             "occurrence_index": occurrence.get("occurrence_index"),
+            "path_complete": path_complete,
         })
+        if resolution_status == "omitted":
+            module["status"] = "omitted"
+        elif path_complete and module["status"] != "omitted":
+            module["status"] = "resolved"
+        elif module["status"] != "omitted":
+            module["status"] = "path_unresolved"
 
     modules = sorted(module_map.values(), key=lambda item: item["module_selector"].casefold())
     for module in modules:
