@@ -146,3 +146,19 @@ Path reconstruction walks selected edges from the module roots to the associated
 The worker resolves all associated Maven module POMs for original/candidate dependency-tree snapshots, builds, and tests. It edits only modules represented by selected paths. An omitted occurrence therefore expands validation scope, not edit scope. Maven mediation in that module is checked through its actual resolved dependency tree. The worker continues to fail closed when no editable declaration/property owner can be proven.
 
 For the NiFi `amqp-client` example, `nifi-code-coverage` remains in validation scope with its omitted 5.35.0 occurrence and conflict reason; `nifi-graph-processors` remains in selected edit scope. The selected effective version in the first module must be established from its dependency tree before deciding which upstream declaration can safely change.
+
+
+## Current orchestration (PR #184, 2026-12-26)
+
+The lifecycle above describes the compatibility evidence contract and worker behavior. Its earlier K3s dispatcher execution sequence is superseded for the current deployment by central GitHub Actions:
+
+- API creates and persists the job, then dispatches `.github/workflows/compatibility-validation.yml` using a GitHub App installation token.
+- Workflow dispatch accepts only an opaque `job_id`; it fetches the immutable job context through the API workflow-start callback.
+- Workflow-start/failure callbacks use the configured shared callback bearer. Workflow-start returns a short-lived job-scoped token for the worker's result submission.
+- A GitHub-hosted `ubuntu-latest` runner builds `dashboard/worker.Dockerfile` and runs the worker container with resource limits. The API does not execute application build scripts.
+- The worker submits structured results using the job-scoped token; the API validates and aggregates evidence as defined above.
+- The old K3s dispatcher is scaled to zero in the current deployment and retained only for rollback. See [Kubernetes compatibility workers](k3s-compatibility-workers.md) for the legacy deployment record and migration status.
+
+**Acceptance status:** PR #184 CI and image publication passed, and the API rollout/health check succeeded. A controlled end-to-end job (dispatch → workflow start → worker → result submission → dashboard evidence) has not yet been confirmed. Do not claim the migration is end-to-end validated until that test passes.
+
+**Security limitations:** callback authentication currently uses a shared bearer secret rather than GitHub OIDC token verification; private source checkout is not implemented; workflow reruns for an already-bound job are not yet supported cleanly.
