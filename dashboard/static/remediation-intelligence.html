@@ -19,6 +19,10 @@
 .ri-selected-panel #detail{max-height:calc(100vh - 110px);overflow:auto}
 .ri-detail-item label{display:flex;align-items:center}
 .ri-detail-item .ri-help{flex:none}
+.ri-module-list,.ri-dependency-list{margin:7px 0 0;padding-left:24px;display:grid;gap:6px}
+.ri-module-list li,.ri-dependency-list li{padding-left:3px;font-size:13px;line-height:1.55;color:#24364d}
+.ri-dependency-route{font-size:12px;line-height:1.6;overflow-wrap:anywhere;color:#344a68;margin-top:4px}
+.ri-dependency-unavailable{display:block;color:#7b8798;font-size:12px;margin-top:3px}
 .ri-table th .ri-help{margin-left:4px}
 .ri-tooltip{position:relative}
 .ri-help{z-index:4}
@@ -137,7 +141,7 @@ function showDetail(packageId){
  const detail=$("detail-"+records.indexOf(r));if(!detail)return;
  const g=r.d.upgrade_guidance||{},advs=r.d.advisories||[],assessments=r.d.version_assessments||[];
  const advisoryHtml=advs.map(a=>{const v=assessments.find(x=>x.advisory_id===a.id)||{};const fixed=[...new Set((a.affected||[]).flatMap(x=>(x.ranges||[]).flatMap(z=>(z.events||[]).filter(e=>e.fixed).map(e=>e.fixed))))];return '<div class="ri-detail-item"><label>'+esc(a.id)+'</label><b>'+esc(a.summary||"Original advisory details unavailable")+'</b><span><br>Assessment: '+esc(v.version_status||"undetermined")+' · Fixed: '+esc(fixed.join(", ")||"Not supplied")+'</span></div>'}).join("");
- const pathText=r.paths.length?r.paths.map(x=>x.module+": "+x.nodes.join(" → ")).join("<br>"):"No complete dependency path resolved from the stored graph.";
+ const pathText='<span id="riDependencyPaths" data-package-id="'+esc(packageId)+'">Loading dependency paths from the stored graph…</span>';
  detail.className="ri-detail";detail.innerHTML='<div class="ri-selected-heading"><strong>Package review · '+esc(r.p.name)+'</strong><span>'+esc(r.p.ecosystem)+' · '+esc(r.p.version)+'</span></div><div class="ri-detail-grid">'+
  '<div class="ri-detail-item"><label title="Canonical PURL identifying the package, ecosystem, namespace, name and version.">Package identity<span class="ri-help" tabindex="0" role="img" aria-label="Canonical PURL identifying the package, ecosystem, namespace, name and version." title="Canonical PURL identifying the package, ecosystem, namespace, name and version.">?</span></label><b>'+esc(r.p.purl||"No validated PURL")+'</b></div>'+
  '<div class="ri-detail-item"><label title="Package ecosystem used for version comparison and registry lookup.">Ecosystem<span class="ri-help" tabindex="0" role="img" aria-label="Package ecosystem used for version comparison and registry lookup." title="Package ecosystem used for version comparison and registry lookup.">?</span></label><b>'+esc(r.p.ecosystem)+'</b></div>'+
@@ -145,11 +149,31 @@ function showDetail(packageId){
  '<div class="ri-detail-item"><label title="Per-advisory applicability result for the installed version.">Version assessment<span class="ri-help" tabindex="0" role="img" aria-label="Per-advisory applicability result for the installed version." title="Per-advisory applicability result for the installed version.">?</span></label><b>'+esc([...new Set(assessments.map(x=>x.version_status))].join(", ")||"Not assessed")+'</b></div>'+
  '<div class="ri-detail-item"><label title="OSV fixed-version boundary or preliminary upgrade guidance. Compatibility is not assessed here.">Candidate guidance<span class="ri-help" tabindex="0" role="img" aria-label="OSV fixed-version boundary or preliminary upgrade guidance. Compatibility is not assessed here." title="OSV fixed-version boundary or preliminary upgrade guidance. Compatibility is not assessed here.">?</span></label><b>'+esc(candidateLabel(g))+'</b><span>'+esc(g.reason||"No guidance available")+'</span></div>'+
  '<div class="ri-detail-item"><label title="Current status from the existing remediation workspace.">Existing remediation status<span class="ri-help" tabindex="0" role="img" aria-label="Current status from the existing remediation workspace." title="Current status from the existing remediation workspace.">?</span></label><b>'+esc(r.remediationStatus)+'</b></div>'+
- '<div class="ri-detail-item wide"><label title="Number of distinct application modules associated with this package.">Application modules <span class="ri-module-count">'+esc(r.modules.length)+'</span><span class="ri-help" tabindex="0" role="img" aria-label="Number of distinct application modules associated with this package." title="Number of distinct application modules associated with this package.">?</span></label><div class="ri-module-list">'+(r.modules.map(m=>'<span class="ri-module-chip">'+esc(m)+'</span>').join("")||"<span>No module associations recorded</span>")+'</div></div>'+
+ '<div class="ri-detail-item wide"><label title="Number of distinct application modules associated with this package.">Application modules <span class="ri-module-count">'+esc(r.modules.length)+'</span><span class="ri-help" tabindex="0" role="img" aria-label="Number of distinct application modules associated with this package." title="Number of distinct application modules associated with this package.">?</span></label>'+(r.modules.length?'<ol class="ri-module-list">'+r.modules.map(m=>'<li>'+esc(m)+'</li>').join("")+'</ol>':'<span>No module associations recorded</span>')+'</div>'+
  '<div class="ri-detail-item wide"><label title="Resolved dependency routes from module roots to this package. Missing paths indicate incomplete graph evidence.">Dependency paths<span class="ri-help" tabindex="0" role="img" aria-label="Resolved dependency routes from module roots to this package. Missing paths indicate incomplete graph evidence." title="Resolved dependency routes from module roots to this package. Missing paths indicate incomplete graph evidence.">?</span></label><span>'+pathText+'</span></div>'+
  '<div class="ri-detail-item wide"><label title="Matched OSV advisory summaries and their installed-version assessments.">Advisory evidence<span class="ri-help" tabindex="0" role="img" aria-label="Matched OSV advisory summaries and their installed-version assessments." title="Matched OSV advisory summaries and their installed-version assessments.">?</span></label><div class="ri-detail-grid">'+(advisoryHtml||'<span>No original advisory documents retrieved.</span>')+'</div></div>'+
  '<div class="ri-detail-item wide"><label title="Registry-backed releases evaluated against all supplied advisory ranges. Candidates still require engineering compatibility validation.">Version intelligence<span class="ri-help" tabindex="0" role="img" aria-label="Registry-backed releases evaluated against all supplied advisory ranges. Candidates still require engineering compatibility validation." title="Registry-backed releases evaluated against all supplied advisory ranges. Candidates still require engineering compatibility validation.">?</span></label><b>Registry-backed candidate discovery</b><span>Find published Maven Central or npm releases and compare each candidate against affected OSV advisory ranges. Compatibility is assessed separately.</span><p><button class="ri-action" id="discoverVersions" data-package-id="'+esc(packageId)+'">Discover upgrade candidates</button></p><div id="candidateResults"></div></div></div>';
+ loadDependencyPaths(packageId,detail.querySelector("#riDependencyPaths"));
  loadCompatibilityHistory(packageId,detail.querySelector("#candidateResults"));
+}
+
+async function loadDependencyPaths(packageId,target){
+ if(!target)return;
+ try{
+  const data=await api("/api/assessments/"+encodeURIComponent(assessmentId)+"/packages/"+encodeURIComponent(packageId)+"/dependency-paths");
+  if(!target.isConnected)return;
+  const rows=(data.modules||[]).map((module,index)=>{
+   const paths=(module.paths||[]).map(path=>{
+    const state=path.resolution_status==="omitted"?" <em>(omitted dependency)</em>":"";
+    const reason=path.omission_reason?" — "+esc(path.omission_reason):"";
+    return '<div class="ri-dependency-route">'+path.nodes.map(esc).join(" → ")+state+reason+'</div>';
+   }).join("");
+   return '<li><b>'+esc(module.module)+'</b>'+(paths||'<span class="ri-dependency-unavailable">No complete dependency path resolved for this module ('+esc(module.status||"unavailable")+').</span>')+'</li>';
+  }).join("");
+  target.innerHTML=rows?'<ol class="ri-dependency-list">'+rows+'</ol>':'No module associations were returned for this package.';
+ }catch(error){
+  if(target.isConnected)target.textContent="Unable to load dependency paths: "+error.message;
+ }
 }
 
 async function discoverVersions(packageId,button,target){
