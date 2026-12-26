@@ -43,8 +43,7 @@ jobs:
             -X POST "${EOSA_API_URL%/}/api/internal/compatibility/jobs/${EOSA_JOB_ID}/workflow-start" \
             -H "Authorization: Bearer ${EOSA_WORKFLOW_CALLBACK_TOKEN}" \
             -H "Content-Type: application/json" \
-            -H "X-EOSA-Workflow-Metadata: ${metadata}" \
-            --data '{}'
+            --data "${metadata}"
       - name: Compatibility execution handoff
         run: |
           echo "Workflow identity registered. Validation execution is introduced in the next migration increment."
