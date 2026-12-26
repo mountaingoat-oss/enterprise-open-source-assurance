@@ -2236,6 +2236,11 @@ def submit_worker_result(job_id: str, request: CompatibilityResultRequest, http_
             raise HTTPException(422, str(exc)) from exc
         result["evidence"] = request.evidence
         result["worker_execution"] = {"authenticated":True,"source_commit_verified":True}
+        # Preserve central workflow traceability when the worker result becomes terminal.
+        for key in ("execution_provider", "workflow_run_id", "workflow_run_attempt",
+                    "workflow_url", "workflow_registered_at", "workflow_dispatch"):
+            if key in stored:
+                result[key] = stored[key]
         updated = conn.execute(text("""UPDATE compatibility_jobs SET status=:status,
             result_document=:doc,updated_at=CURRENT_TIMESTAMP WHERE job_id=:job AND status='running'"""),
             {"status":result["status"],"doc":json.dumps(result),"job":job_id}).rowcount
