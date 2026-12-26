@@ -2159,28 +2159,38 @@ def claim_compatibility_job(request: Request):
 @app.post("/api/internal/compatibility/jobs/{job_id}/workflow-start")
 def register_compatibility_workflow_start(job_id: str, payload: CompatibilityWorkflowStartRequest,
                                           http_request: Request):
-    """Record the central GitHub Actions run before validation begins."""
+    """Authenticate the central workflow and issue a single-job worker credential."""
     _worker_bearer(http_request, EOSA_WORKER_DISPATCHER_TOKEN)
     expected_repository = os.environ.get("EOSA_GITHUB_ACTIONS_REPOSITORY", "").strip()
     expected_prefix = "https://github.com/" + expected_repository + "/actions/runs/"
     if not expected_repository or not payload.run_url.startswith(expected_prefix):
         raise HTTPException(422, "Workflow run URL does not belong to the configured central repository")
     with database() as conn:
-        row = conn.execute(text("SELECT status,result_document FROM compatibility_jobs WHERE job_id=:job"), {"job": job_id}).first()
+        row = conn.execute(text("SELECT assessment_id,package_id,candidate_version,source_commit,status,result_document FROM compatibility_jobs WHERE job_id=:job"), {"job": job_id}).first()
         if row is None:
             raise HTTPException(404, "Compatibility job not found")
-        if row[0] not in {"queued", "running"}:
+        if row[4] not in {"queued", "running"}:
             raise HTTPException(409, "Compatibility job is not awaiting workflow execution")
-        document = json.loads(row[1])
+        document = json.loads(row[5])
         existing = document.get("workflow_run_id")
-        if existing and str(existing) != payload.run_id:
-            raise HTTPException(409, "A different workflow run is already registered for this job")
-        document.update({"execution_provider": "github_actions",
+        if existing and (str(existing) != payload.run_id or str(document.get("workflow_run_attempt")) != payload.run_attempt):
+            raise HTTPException(409, "A different workflow run or attempt is already registered for this job")
+        worker_token = secrets.token_urlsafe(32)
+        document.update({"status": "running", "execution_provider": "github_actions",
                          "workflow_run_id": payload.run_id, "workflow_run_attempt": payload.run_attempt,
-                         "workflow_url": payload.run_url, "workflow_registered_at": datetime.now(timezone.utc).isoformat()})
-        conn.execute(text("UPDATE compatibility_jobs SET result_document=:doc,updated_at=CURRENT_TIMESTAMP WHERE job_id=:job"),
-                     {"doc": json.dumps(document), "job": job_id})
-    return {"job_id": job_id, "status": row[0], "workflow_run_id": payload.run_id}
+                         "workflow_url": payload.run_url, "workflow_registered_at": datetime.now(timezone.utc).isoformat(),
+                         "worker_token_hash": hashlib.sha256(worker_token.encode()).hexdigest()})
+        updated = conn.execute(text("UPDATE compatibility_jobs SET status='running',result_document=:doc,updated_at=CURRENT_TIMESTAMP WHERE job_id=:job AND status IN ('queued','running')"),
+                               {"doc": json.dumps(document), "job": job_id}).rowcount
+        if updated != 1:
+            raise HTTPException(409, "Compatibility job state changed during workflow registration")
+        job = {"job_id": job_id, "assessment_id": row[0], "package_id": row[1],
+               "candidate_version": row[2], "source_commit": row[3],
+               "source_repository": document.get("source_repository"),
+               "package": document.get("package"),
+               "dependency_context": document.get("dependency_context"),
+               "worker_token": worker_token}
+    return {"job_id": job_id, "status": "running", "workflow_run_id": payload.run_id, "job": job}
 
 
 @app.post("/api/internal/compatibility/jobs/{job_id}/results")
