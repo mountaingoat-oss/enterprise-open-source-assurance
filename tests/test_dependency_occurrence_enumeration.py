@@ -29,11 +29,11 @@ def test_enumerates_direct_and_every_transitive_occurrence_including_omitted_edg
             {"edge_id": "edge-a", "from_node_id": "root-a", "to_node_id": "target-a",
              "resolution_status": "omitted",
              "attributes": {"module_selector": "module-a", "occurrence_index": 10,
-                            "scope": "compile", "omission_reason": "conflict: 5.38.0"}},
+                            "omission_reason": "conflict: 5.38.0"}},
             {"edge_id": "edge-b", "from_node_id": "root-b", "to_node_id": "target-b",
              "resolution_status": "selected",
              "attributes": {"module_selector": "module-a", "occurrence_index": 11,
-                            "scope": "test"}},
+                            }},
         ],
         "modules": [{
             "module_path": "module-a", "module_id": "module-a",
@@ -42,9 +42,9 @@ def test_enumerates_direct_and_every_transitive_occurrence_including_omitted_edg
     }
     associations = [
         {"module_selector": "module-a", "record": {
-            "ecosystem": "maven", "occurrence_index": 10, "resolution_status": "omitted"}},
+            "ecosystem": "maven", "occurrence_index": 10, "resolution_status": "omitted", "scope": "compile"}},
         {"module_selector": "module-a", "record": {
-            "ecosystem": "maven", "occurrence_index": 11, "resolution_status": "selected"}},
+            "ecosystem": "maven", "occurrence_index": 11, "resolution_status": "selected", "scope": "test"}},
     ]
     result = enumerate_all_package_occurrences(
         target_id, target_purl, associations, [("maven", "abc123", graph)], "abc123"
@@ -54,6 +54,8 @@ def test_enumerates_direct_and_every_transitive_occurrence_including_omitted_edg
     assert [item["occurrence_type"] for item in occurrences].count("transitive") == 2
     omitted = next(item for item in occurrences if item["resolution_status"] == "omitted")
     assert omitted["scope"] == "compile"
+    selected = next(item for item in occurrences if item["resolution_status"] == "selected")
+    assert selected["scope"] == "test"
     assert omitted["omission_reason"] == "conflict: 5.38.0"
     assert omitted["parent_dependency"]["package_name"] == "metrics-graphite"
     assert result["reconciliation"]["unmatched_associations"] == 0
