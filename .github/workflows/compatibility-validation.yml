@@ -1,0 +1,50 @@
+name: EOSA Central Compatibility Validation
+
+on:
+  workflow_dispatch:
+    inputs:
+      job_id:
+        description: Opaque EOSA compatibility job identifier
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: eosa-compatibility-${{ inputs.job_id }}
+  cancel-in-progress: false
+
+jobs:
+  register:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Register workflow execution with EOSA
+        env:
+          EOSA_API_URL: ${{ vars.EOSA_API_URL }}
+          EOSA_WORKFLOW_CALLBACK_TOKEN: ${{ secrets.EOSA_WORKFLOW_CALLBACK_TOKEN }}
+          EOSA_JOB_ID: ${{ inputs.job_id }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
+          GITHUB_SERVER_URL: ${{ github.server_url }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${EOSA_API_URL:?Repository variable EOSA_API_URL is required}"
+          : "${EOSA_WORKFLOW_CALLBACK_TOKEN:?Repository secret EOSA_WORKFLOW_CALLBACK_TOKEN is required}"
+          [[ "${EOSA_JOB_ID}" =~ ^[0-9a-fA-F-]{36}$ ]] || {
+            echo "Invalid EOSA job identifier" >&2
+            exit 2
+          }
+          metadata="$(python -c 'import json,os; print(json.dumps({"run_id":os.environ["GITHUB_RUN_ID"],"run_attempt":os.environ["GITHUB_RUN_ATTEMPT"],"run_url":os.environ["GITHUB_SERVER_URL"]+"/"+os.environ["GITHUB_REPOSITORY"]+"/actions/runs/"+os.environ["GITHUB_RUN_ID"]}))')"
+          curl --fail-with-body --silent --show-error \
+            -X POST "${EOSA_API_URL%/}/api/internal/compatibility/jobs/${EOSA_JOB_ID}/workflow-start" \
+            -H "Authorization: Bearer ${EOSA_WORKFLOW_CALLBACK_TOKEN}" \
+            -H "Content-Type: application/json" \
+            -H "X-EOSA-Workflow-Metadata: ${metadata}" \
+            --data '{}'
+      - name: Compatibility execution handoff
+        run: |
+          echo "Workflow identity registered. Validation execution is introduced in the next migration increment."
