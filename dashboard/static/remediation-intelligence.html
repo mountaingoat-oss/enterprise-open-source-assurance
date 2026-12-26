@@ -303,7 +303,7 @@ async function loadAssessment(){
   records=(adv.packages||[]).map(p=>{
    const ip=byId.get(p.package_id)||{},d=detailMap[p.package_id]||{},assessments=d.version_assessments||[];
    const statuses=[...new Set(assessments.map(x=>x.version_status).filter(Boolean))];
-   const modules=[...new Set((ip.module_associations||[]).map(x=>x.module_selector).filter(Boolean))];
+   const modules=[...new Set((ip.module_associations||[]).map(x=>x.module_selector).filter(Boolean))].sort((a,b)=>a.localeCompare(b));
    const paths=(ip.normalized_module_associations||[]).flatMap(x=>(x.paths||[]).map(path=>({module:x.module_name||x.module_path||"Module",nodes:path})));
    const primaryStatus=statuses.includes("affected")?"affected":statuses.includes("range_undetermined")?"range_undetermined":statuses[0]||"not assessed";
    return {p,d,statuses,primaryStatus,modules,paths,search:[p.name,p.purl,p.version,p.ecosystem,...(d.advisory_ids||[])].join(" ").toLowerCase(),remediationStatus:"See existing remediation workspace"};
