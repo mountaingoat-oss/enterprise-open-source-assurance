@@ -239,6 +239,20 @@ def enumerate_all_package_occurrences(package_id: str, package_purl: str,
                 if not is_target(node):
                     continue
                 attrs = node.get("attributes") or {}
+                root_index = attrs.get("occurrence_index")
+                direct_matches = []
+                for association_idx, record in module_associations_for_selector:
+                    rec_index = record.get("occurrence_index")
+                    if rec_index is None:
+                        ref = str(record.get("dependency_path_reference") or "")
+                        if "#" in ref:
+                            try:
+                                rec_index = int(ref.rsplit("#", 1)[1])
+                            except ValueError:
+                                rec_index = None
+                    if rec_index is not None and root_index is not None and str(rec_index) == str(root_index):
+                        direct_matches.append(association_idx)
+                matched_associations.update(direct_matches)
                 occurrences.append({
                     "occurrence_id": f"{ecosystem}:{selector}:direct:{node_id}",
                     "occurrence_type": "direct", "ecosystem": ecosystem,
@@ -250,7 +264,7 @@ def enumerate_all_package_occurrences(package_id: str, package_purl: str,
                     "omission_reason": attrs.get("omission_reason"),
                     "parent_dependency": None, "path_complete": True,
                     "nodes": [_node_evidence(node)], "edge_id": None,
-                    "association_match": False,
+                    "association_match": bool(direct_matches),
                 })
 
             for edge in edges:
