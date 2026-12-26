@@ -22,7 +22,7 @@
 .ri-module-list,.ri-dependency-list{margin:7px 0 0;padding-left:24px;display:grid;gap:6px}
 .ri-module-list li,.ri-dependency-list li{padding-left:3px;font-size:13px;line-height:1.55;color:#24364d}
 .ri-dependency-route{font-size:12px;line-height:1.6;overflow-wrap:anywhere;color:#344a68;margin-top:4px}
-.ri-dependency-unavailable{display:block;color:#7b8798;font-size:12px;margin-top:3px}
+.ri-dependency-unavailable{display:block;color:#7b8798;font-size:12px;margin-top:3px}.ri-occurrence-omitted{color:#9a3412;font-weight:700}.ri-occurrence-selected{color:#166534;font-weight:700}
 .ri-table th .ri-help{margin-left:4px}
 .ri-tooltip{position:relative}
 .ri-help{z-index:4}
@@ -164,11 +164,15 @@ async function loadDependencyPaths(packageId,target){
   if(!target.isConnected)return;
   const rows=(data.modules||[]).map((module,index)=>{
    const paths=(module.paths||[]).map(path=>{
-    const state=path.resolution_status==="omitted"?" <em>(omitted dependency)</em>":"";
+    const state=path.resolution_status==="omitted"?" <em class="ri-occurrence-omitted">(omitted occurrence)</em>":
+      path.resolution_status==="selected"?" <em class="ri-occurrence-selected">(selected occurrence)</em>":" <em>(resolution status unknown)</em>";
+    const completeness=path.path_complete===false?" <em>(root-to-parent path incomplete; direct occurrence shown)</em>":"";
     const reason=path.omission_reason?" — "+esc(path.omission_reason):"";
-    return '<div class="ri-dependency-route">'+path.nodes.map(esc).join(" → ")+state+reason+'</div>';
+    return '<div class="ri-dependency-route">'+path.nodes.map(esc).join(" → ")+state+completeness+reason+'</div>';
    }).join("");
-   return '<li><b>'+esc(module.module)+'</b>'+(paths||'<span class="ri-dependency-unavailable">No complete dependency path resolved for this module ('+esc(module.status||"unavailable")+').</span>')+'</li>';
+   const status=module.status==="omitted"?"<span class=\"ri-dependency-unavailable\">Occurrence omitted by dependency resolution; retained as remediation evidence.</span>":
+     module.status==="path_unresolved"?"<span class=\"ri-dependency-unavailable\">Occurrence found, but a complete root-to-package path could not be reconstructed.</span>":"";
+   return '<li><b>'+esc(module.module)+'</b>'+status+(paths||'<span class="ri-dependency-unavailable">No dependency edge/path could be resolved for this module ('+esc(module.status||"unavailable")+').</span>')+'</li>';
   }).join("");
   target.innerHTML=rows?'<ol class="ri-dependency-list">'+rows+'</ol>':'No module associations were returned for this package.';
  }catch(error){
