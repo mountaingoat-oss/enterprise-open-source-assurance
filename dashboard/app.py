@@ -2175,12 +2175,12 @@ def register_compatibility_workflow_start(job_id: str, payload: CompatibilityWor
         existing = document.get("workflow_run_id")
         if existing and str(existing) != payload.run_id:
             raise HTTPException(409, "A different workflow run is already registered for this job")
-        document.update({"status": "running", "execution_provider": "github_actions",
+        document.update({"execution_provider": "github_actions",
                          "workflow_run_id": payload.run_id, "workflow_run_attempt": payload.run_attempt,
-                         "workflow_url": payload.run_url, "workflow_started_at": datetime.now(timezone.utc).isoformat()})
-        conn.execute(text("UPDATE compatibility_jobs SET status='running',result_document=:doc,updated_at=CURRENT_TIMESTAMP WHERE job_id=:job"),
+                         "workflow_url": payload.run_url, "workflow_registered_at": datetime.now(timezone.utc).isoformat()})
+        conn.execute(text("UPDATE compatibility_jobs SET result_document=:doc,updated_at=CURRENT_TIMESTAMP WHERE job_id=:job"),
                      {"doc": json.dumps(document), "job": job_id})
-    return {"job_id": job_id, "status": "running", "workflow_run_id": payload.run_id}
+    return {"job_id": job_id, "status": row[0], "workflow_run_id": payload.run_id}
 
 
 @app.post("/api/internal/compatibility/jobs/{job_id}/results")
