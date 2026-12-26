@@ -184,3 +184,176 @@ def build_dependency_context(package_id: str, package_purl: str,
     if metadata["missing_occurrences"]:
         metadata["complete"] = False
     return context
+
+
+def enumerate_all_package_occurrences(package_id: str, package_purl: str,
+                                      module_associations: list[dict[str, Any]],
+                                      graph_rows: list[tuple[str, str, dict[str, Any]]],
+                                      source_commit: str) -> dict[str, Any]:
+    """Enumerate direct module roots and every matching graph edge, then reconcile associations.
+
+    The normalized graph is the source for occurrence enumeration. Inventory associations
+    are reconciliation evidence, not the driver of which occurrences are returned.
+    """
+    occurrences: list[dict[str, Any]] = []
+    graph_sources: list[dict[str, Any]] = []
+    matched_associations: set[int] = set()
+    missing_modules = 0
+    truncated = False
+    graph_complete = True
+
+    def is_target(node: dict[str, Any]) -> bool:
+        return (str(node.get("canonical_package_id") or "") == package_id
+                or str(node.get("purl") or "") == package_purl)
+
+    for ecosystem, graph_commit, graph in graph_rows:
+        if str(graph_commit).lower() != source_commit.lower():
+            raise ValueError("Normalized dependency graph commit differs from assessment source commit")
+        graph_sources.append({
+            "ecosystem": ecosystem, "source_commit": graph_commit,
+            "schema_version": graph.get("schema_version"),
+            "collection_status": graph.get("collection_status"),
+        })
+        if str(graph.get("collection_status") or "").lower() not in {"complete", "success", "succeeded"}:
+            graph_complete = False
+        nodes = {str(n.get("node_id")): n for n in graph.get("nodes", [])
+                 if isinstance(n, dict) and n.get("node_id")}
+        edges = [e for e in graph.get("edges", []) if isinstance(e, dict)]
+        modules = {str(m.get("module_path") or ""): m for m in graph.get("modules", [])
+                   if isinstance(m, dict)}
+        associations_by_module: dict[str, list[tuple[int, dict[str, Any]]]] = {}
+        for idx, association in enumerate(module_associations):
+            record = association.get("record") or {}
+            rec_eco = str(record.get("ecosystem") or "").lower()
+            if rec_eco and rec_eco != str(ecosystem).lower():
+                continue
+            selector = str(association.get("module_selector") or record.get("module_selector") or "")
+            associations_by_module.setdefault(selector, []).append((idx, record))
+
+        for selector, module in modules.items():
+            roots = [str(x) for x in module.get("root_node_ids", []) if str(x) in nodes]
+            module_associations_for_selector = associations_by_module.get(selector, [])
+            # A package present as a module root is a direct dependency declaration.
+            for node_id in roots:
+                node = nodes[node_id]
+                if not is_target(node):
+                    continue
+                attrs = node.get("attributes") or {}
+                root_index = attrs.get("occurrence_index")
+                direct_matches = []
+                for association_idx, record in module_associations_for_selector:
+                    rec_index = record.get("occurrence_index")
+                    if rec_index is None:
+                        ref = str(record.get("dependency_path_reference") or "")
+                        if "#" in ref:
+                            try:
+                                rec_index = int(ref.rsplit("#", 1)[1])
+                            except ValueError:
+                                rec_index = None
+                    if rec_index is not None and root_index is not None and str(rec_index) == str(root_index):
+                        direct_matches.append(association_idx)
+                matched_associations.update(direct_matches)
+                occurrences.append({
+                    "occurrence_id": f"{ecosystem}:{selector}:direct:{node_id}",
+                    "occurrence_type": "direct", "ecosystem": ecosystem,
+                    "module_selector": selector, "module_id": module.get("module_id"),
+                    "module_name": module.get("module_name"), "module_path": selector,
+                    "occurrence_index": attrs.get("occurrence_index"),
+                    "resolution_status": str(node.get("resolution_status") or attrs.get("resolution_status") or "selected"),
+                    "scope": attrs.get("scope") or node.get("scope"),
+                    "omission_reason": attrs.get("omission_reason"),
+                    "parent_dependency": None, "path_complete": True,
+                    "nodes": [_node_evidence(node)], "edge_id": None,
+                    "association_match": bool(direct_matches),
+                })
+
+            for edge in edges:
+                attrs = edge.get("attributes") or {}
+                if str(attrs.get("module_selector") or selector) != selector:
+                    continue
+                source_id, target_id = str(edge.get("from_node_id") or ""), str(edge.get("to_node_id") or "")
+                if source_id not in nodes or target_id not in nodes or not is_target(nodes[target_id]):
+                    continue
+                occurrence_index = attrs.get("occurrence_index")
+                matched = []
+                for association_idx, record in module_associations_for_selector:
+                    rec_index = record.get("occurrence_index")
+                    if rec_index is None:
+                        ref = str(record.get("dependency_path_reference") or "")
+                        if "#" in ref:
+                            try:
+                                rec_index = int(ref.rsplit("#", 1)[1])
+                            except ValueError:
+                                rec_index = None
+                    if rec_index is not None and occurrence_index is not None and str(rec_index) == str(occurrence_index):
+                        matched.append(association_idx)
+                    elif rec_index is None and record.get("edge_from") == edge.get("from_node_id") and record.get("edge_to") == edge.get("to_node_id"):
+                        matched.append(association_idx)
+                for association_idx in matched:
+                    matched_associations.add(association_idx)
+
+                adjacency: dict[str, list[str]] = {}
+                for candidate in edges:
+                    cattrs = candidate.get("attributes") or {}
+                    if candidate.get("resolution_status") != "selected":
+                        continue
+                    if str(cattrs.get("module_selector") or selector) != selector:
+                        continue
+                    src, dst = str(candidate.get("from_node_id") or ""), str(candidate.get("to_node_id") or "")
+                    if src in nodes and dst in nodes:
+                        adjacency.setdefault(src, []).append(dst)
+                prefixes, was_truncated = _simple_paths(adjacency, roots, source_id, MAX_PATHS_PER_OCCURRENCE)
+                if was_truncated:
+                    truncated = True
+                path_complete = bool(prefixes)
+                if not prefixes:
+                    prefixes = [[source_id]]
+                status = str(edge.get("resolution_status") or attrs.get("resolution_status") or "unknown")
+                for prefix in prefixes:
+                    node_ids = prefix + [target_id]
+                    occurrences.append({
+                        "occurrence_id": f"{ecosystem}:{selector}:edge:{edge.get('edge_id') or occurrence_index or source_id+'>'+target_id}",
+                        "occurrence_type": "transitive", "ecosystem": ecosystem,
+                        "module_selector": selector, "module_id": module.get("module_id"),
+                        "module_name": module.get("module_name"), "module_path": selector,
+                        "occurrence_index": occurrence_index, "resolution_status": status,
+                        "scope": attrs.get("scope"), "omission_reason": attrs.get("omission_reason"),
+                        "parent_dependency": _node_evidence(nodes[source_id]),
+                        "path_complete": path_complete,
+                        "nodes": [_node_evidence(nodes[nid]) for nid in node_ids],
+                        "edge_id": edge.get("edge_id"), "association_match": bool(matched),
+                    })
+                    if len(occurrences) >= MAX_TOTAL_OCCURRENCES:
+                        truncated = True
+                        break
+                if truncated and len(occurrences) >= MAX_TOTAL_OCCURRENCES:
+                    break
+            if truncated and len(occurrences) >= MAX_TOTAL_OCCURRENCES:
+                break
+        if truncated and len(occurrences) >= MAX_TOTAL_OCCURRENCES:
+            break
+
+    unmatched_associations = max(0, len(module_associations) - len(matched_associations))
+    if unmatched_associations or missing_modules or truncated:
+        graph_complete = False
+    occurrences.sort(key=lambda item: (
+        item["module_selector"].casefold(), item["occurrence_type"],
+        str(item.get("occurrence_index") or ""), str(item.get("occurrence_id") or "")
+    ))
+    unique_occurrences = {item["occurrence_id"]: item for item in occurrences}
+    return {
+        "occurrences": occurrences,
+        "graph_sources": graph_sources,
+        "reconciliation": {
+            "complete": graph_complete,
+            "truncated": truncated,
+            "occurrence_count": len(unique_occurrences),
+            "direct_count": sum(x["occurrence_type"] == "direct" for x in unique_occurrences.values()),
+            "transitive_count": sum(x["occurrence_type"] == "transitive" for x in unique_occurrences.values()),
+            "matched_associations": len(matched_associations),
+            "unmatched_associations": unmatched_associations,
+            "unmatched_association_indexes": [i for i in range(len(module_associations)) if i not in matched_associations],
+            "max_occurrences": MAX_TOTAL_OCCURRENCES,
+            "max_paths_per_occurrence": MAX_PATHS_PER_OCCURRENCE,
+        },
+    }
