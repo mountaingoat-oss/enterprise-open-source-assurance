@@ -210,22 +210,35 @@ async function discoverVersions(packageId,button,target){
  finally{if(button.isConnected){button.disabled=false;button.textContent="Refresh candidate discovery"}}
 }
 
+function githubRunUrl(job){
+ const result=job.result||{},workflow=result.workflow||{};
+ const candidates=[job.workflow_url,job.workflow_run_url,result.workflow_url,result.workflow_run_url,workflow.url];
+ return candidates.find(url=>typeof url==="string"&&/^https:\/\/github\\.com\\/[^/]+\\/[^/]+\\/actions\\/runs\\/\\d+(?:\\?.*)?$/.test(url))||"";
+}
+function workflowState(job){
+ const result=job.result||{};
+ if(job.workflow_run_id||job.workflow_url||result.workflow_run_id||result.workflow_url||result.workflow_run_url)return "GitHub Actions workflow registered";
+ if(["queued","pending"].includes(job.status))return "EOSA job queued · awaiting GitHub Actions";
+ if(["running","in_progress"].includes(job.status))return "Validation running";
+ return "Workflow dispatch submitted · awaiting runner callback";
+}
 async function watchCompatibilityJob(jobId,note,button,version){
  const terminal=new Set(["passed","passed_with_warnings","failed","inconclusive"]);
  for(let attempt=0;attempt<360;attempt++){
   await new Promise(resolve=>setTimeout(resolve,5000));
   try{
    const job=await api("/api/compatibility/jobs/"+encodeURIComponent(jobId));
-   const result=job.result||{},checks=result.checks||{};
-   const checkRows=Object.entries(checks).map(([name,value])=>"<li>"+esc(name.replaceAll("_"," "))+": <b>"+esc(value.status)+"</b> — "+esc(value.summary||"")+"</li>").join("");
-   note.innerHTML="<b>Compatibility validation · "+esc(version)+"</b><br>Status: "+esc(job.status)+"<br>Job: "+esc(jobId)+"<br>Source commit: "+esc(job.source_commit)+(checkRows?"<ul>"+checkRows+"</ul>":"")+(result.evidence?.fresh_sbom?"<small>Fresh SBOM: "+esc(result.evidence.fresh_sbom.component_count)+" components · SHA-256 "+esc(result.evidence.fresh_sbom.sha256)+"</small>":"");
+   const result=job.result||{},checks=result.checks||{},runUrl=githubRunUrl(job);
+   const checkRows=Object.entries(checks).map(([name,value])=>"<li>"+esc(name.replaceAll("_"," "))+": <b>"+esc(value.status||"unknown")+"</b> — "+esc(value.summary||"")+"</li>").join("");
+   const runLink=runUrl?"<br><a class='ri-link' href='"+esc(runUrl)+"' target='_blank' rel='noopener noreferrer'>Open GitHub Actions run ↗</a>":"";
+   note.innerHTML="<b>Compatibility validation · "+esc(version)+"</b><br>Status: "+esc(job.status)+"<br>"+esc(workflowState(job))+"<br>Job: "+esc(jobId)+"<br>Source commit: "+esc(job.source_commit)+runLink+(checkRows?"<ul>"+checkRows+"</ul>":"")+(result.evidence?.fresh_sbom?"<small>Fresh SBOM: "+esc(result.evidence.fresh_sbom.component_count)+" components · SHA-256 "+esc(result.evidence.fresh_sbom.sha256)+"</small>":"");
    if(terminal.has(job.status)){
     button.textContent=job.status==="passed"?"Validation passed":job.status==="failed"?"Validation failed":job.status==="inconclusive"?"Needs review":"Passed with warnings";
     button.disabled=true;return;
    }
   }catch(error){note.textContent="Unable to refresh job status: "+error.message;return;}
  }
- note.insertAdjacentHTML("beforeend","<br>Still running. Refresh the page or reopen this package to check status.");
+ note.insertAdjacentHTML("beforeend","<br>Still running. Refresh the package history to check the persisted job and GitHub Actions run.");
 }
 function renderEvidenceSection(title,value){
  if(value===undefined||value===null)return "";
@@ -260,8 +273,10 @@ function renderCompatibilityJob(job){
   (osv?'<p class="muted">OSV: '+esc(osv.queried_components??0)+' queried · '+esc(osv.skipped_components??0)+' skipped · '+esc((osv.errors||[]).length)+' batch errors · '+esc(osv.vulnerability_match_count??0)+' vulnerability matches</p>':'')+
   (result.failure_reason?'<p><b>Failure reason:</b> '+esc(result.failure_reason)+'</p>':'')+
   (diagnostics||'<p class="muted">Detailed execution evidence was not supplied for this job.</p>');
+ const runUrl=githubRunUrl(job);
+ const runLink=runUrl?'<p><a class="ri-link" href="'+esc(runUrl)+'" target="_blank" rel="noopener noreferrer">Open GitHub Actions run ↗</a></p>':'<small>'+esc(workflowState(job))+'</small>';
  return '<section class="ri-note ri-compat-history-item"><div class="ri-compat-history-heading"><b>'+esc(job.candidate_version)+'</b> · '+esc(job.status)+'</div>'+
-  '<small>Job: '+esc(job.job_id)+' · '+esc(job.created_at)+'</small>'+
+  '<small>Job: '+esc(job.job_id)+' · '+esc(job.created_at)+'</small>'+runLink+
   '<button type="button" class="ri-action ri-history-toggle" data-history-job="'+esc(job.job_id)+'" aria-expanded="false">Show validation details</button>'+
   '<div class="ri-history-details" data-history-details="'+esc(job.job_id)+'" hidden>'+details+'</div></section>';
 }
@@ -275,7 +290,25 @@ async function loadCompatibilityHistory(packageId,target){
  }catch(error){target.innerHTML='<div class="ri-note">Validation history unavailable: '+esc(error.message)+'</div>'}
 }
 
-async function startCompat(packageId,version,button,target){button.disabled=true;button.textContent='Creating job…';try{const job=await api('/api/assessments/'+encodeURIComponent(assessmentId)+'/packages/'+encodeURIComponent(packageId)+'/compatibility',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({candidate_version:version})});const note=document.createElement("div");note.className="ri-note";note.innerHTML="<b>Compatibility validation · "+esc(version)+"</b><br>Status: Queued · waiting for dispatcher<br>Job: "+esc(job.job_id)+"<br>Source commit: "+esc(job.source_commit);target.appendChild(note);button.textContent='Queued · tracking';watchCompatibilityJob(job.job_id,note,button,version);}catch(err){button.disabled=false;button.textContent='Start validation';target.insertAdjacentHTML('beforeend','<div class="ri-note">Unable to create job: '+esc(err.message)+'</div>')}}
+async function startCompat(packageId,version,button,target){
+ if(!assessmentId||!packageId||!version||!target){return}
+ button.disabled=true;button.textContent="Dispatching to GitHub…";
+ const note=document.createElement("div");note.className="ri-note";note.setAttribute("aria-live","polite");
+ note.innerHTML="<b>Compatibility validation · "+esc(version)+"</b><br>Submitting validation request to EOSA…";
+ target.appendChild(note);
+ try{
+  const job=await api("/api/assessments/"+encodeURIComponent(assessmentId)+"/packages/"+encodeURIComponent(packageId)+"/compatibility",{
+   method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({candidate_version:version})
+  });
+  if(!job.job_id)throw new Error("EOSA did not return a compatibility job identifier.");
+  note.innerHTML="<b>Compatibility validation · "+esc(version)+"</b><br>EOSA job created. GitHub Actions dispatch is handled by the API; waiting for the workflow-start callback.<br>Job: "+esc(job.job_id)+"<br>Source commit: "+esc(job.source_commit||"not returned");
+  button.textContent="Workflow starting…";
+  await watchCompatibilityJob(job.job_id,note,button,version);
+ }catch(err){
+  button.disabled=false;button.textContent="Start validation";
+  note.className="ri-note";note.textContent="Unable to start GitHub Actions validation: "+err.message;
+ }
+}
 
 function initRiTooltips(){
  const portal=$("riTooltipPortal");let active=null;
