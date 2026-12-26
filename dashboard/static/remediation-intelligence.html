@@ -162,6 +162,11 @@ async function loadDependencyPaths(packageId,target){
  try{
   const data=await api("/api/assessments/"+encodeURIComponent(assessmentId)+"/packages/"+encodeURIComponent(packageId)+"/dependency-paths");
   if(!target.isConnected)return;
+  const reconciliation=data.occurrence_reconciliation||{};
+  const coverage='<div class="ri-note"><b>Dependency occurrence coverage:</b> '+Number(reconciliation.direct_count||0)+' direct · '+Number(reconciliation.transitive_count||0)+' transitive · '+Number(reconciliation.occurrence_count||0)+' total'+
+    (reconciliation.complete?' · reconciled':' · <b>incomplete reconciliation</b>')+
+    (reconciliation.unmatched_associations?'<br>'+Number(reconciliation.unmatched_associations)+' inventory association(s) could not be matched to graph occurrences.':'')+
+    (reconciliation.truncated?'<br>Enumeration limit reached; additional occurrences may exist.':'')+'</div>';
   const rows=(data.modules||[]).map((module,index)=>{
    const paths=(module.paths||[]).map(path=>{
     const state=path.resolution_status==="omitted"?" <em class='ri-occurrence-omitted'>(omitted occurrence)</em>":
@@ -176,7 +181,7 @@ async function loadDependencyPaths(packageId,target){
      module.status==="path_unresolved"?"<span class=\"ri-dependency-unavailable\">Occurrence found, but a complete root-to-package path could not be reconstructed.</span>":"";
    return '<li><b>'+esc(module.module)+'</b>'+status+(paths||'<span class="ri-dependency-unavailable">No dependency edge/path could be resolved for this module ('+esc(module.status||"unavailable")+').</span>')+'</li>';
   }).join("");
-  target.innerHTML=rows?'<ol class="ri-dependency-list">'+rows+'</ol>':'No module associations were returned for this package.';
+  target.innerHTML=coverage+(rows?'<ol class="ri-dependency-list">'+rows+'</ol>':'No dependency occurrences were found in the normalized graph.');
  }catch(error){
   if(target.isConnected)target.textContent="Unable to load dependency paths: "+error.message;
  }
