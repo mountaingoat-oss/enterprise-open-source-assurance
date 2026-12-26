@@ -3,8 +3,10 @@ from fastapi import HTTPException
 from sqlalchemy import text
 
 
-def _json(value):
-    return json.loads(value) if isinstance(value, str) else (value or {})
+def _json(value, default=None):
+    if isinstance(value, str):
+        return json.loads(value)
+    return default if value is None else value
 
 
 def inventory_page(conn, assessment_id, q, outcome, offset, limit):
@@ -113,7 +115,7 @@ def inventory_page(conn, assessment_id, q, outcome, offset, limit):
         "outcome_summary": outcome_summary, "semantics": semantics,
         "package_total": meta[7], "filtered_total": filtered_total,
         "offset": offset, "limit": limit, "packages": packages,
-        "unmatched_observations": _json(meta[8]),
+        "unmatched_observations": _json(meta[8], []),
     }
 
 
