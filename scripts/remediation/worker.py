@@ -250,7 +250,8 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
                     + "does not show every occurrence in this module as selected."
                 )
             baseline_versions = _assessment_occurrence_versions(
-                module_occurrences, module["module_path"], canonical_purl
+                module_occurrences, module["module_path"], canonical_purl,
+                str(group), str(artifact)
             )
             installed = str(package.get("version") or package.get("installed_version") or "")
             if not installed or baseline_versions != {installed}:
@@ -571,19 +572,35 @@ def _osv_reassess(components: list[dict]) -> tuple[dict, dict]:
         check = _check("passed", f"No OSV matches returned for {queried} queried components; {skipped} components lacked a versioned PURL.")
     return report, check
 
-def _assessment_occurrence_versions(occurrences: list[dict], module_path: str, package_purl: str) -> set[str]:
-    """Return versions for the package identity, independent of PURL version decoration."""
+def _assessment_occurrence_versions(occurrences: list[dict], module_path: str,
+                                     package_purl: str, namespace: str | None = None,
+                                     artifact: str | None = None) -> set[str]:
+    """Resolve occurrence versions from PURL or Maven coordinates in graph path nodes.
+
+    Graph Explorer path nodes can legitimately have null PURL/version fields while
+    retaining a canonical Maven coordinate such as group:artifact:jar:version:scope.
+    """
     from scripts.vulnerability_applicability import _purl_identity
     identity = _purl_identity(package_purl)
-    return {
-        str(node.get("version"))
-        for occurrence in occurrences
-        if str(occurrence.get("module_path") or occurrence.get("module_selector") or "") == module_path
-        for node in (occurrence.get("nodes") or [])
-        if node.get("purl")
-        and _purl_identity(str(node.get("purl"))) == identity
-        and node.get("version")
-    }
+    versions: set[str] = set()
+    for occurrence in occurrences:
+        if str(occurrence.get("module_path") or occurrence.get("module_selector") or "") != module_path:
+            continue
+        for node in occurrence.get("nodes") or []:
+            node_purl = str(node.get("purl") or "")
+            node_version = str(node.get("version") or "")
+            matches = bool(node_purl and _purl_identity(node_purl) == identity)
+            coordinate = str(node.get("coordinate") or "")
+            if not matches and namespace and artifact and coordinate:
+                parts = coordinate.split(":")
+                # Maven coordinates in the graph use group:artifact:type:version:scope
+                # or group:artifact:type:classifier:version:scope.
+                if len(parts) in (5, 6):
+                    matches = parts[0] == namespace and parts[1] == artifact
+                    node_version = node_version or parts[-2]
+            if matches and node_version:
+                versions.add(node_version)
+    return versions
 
 
 def _maven_assessment_baseline(dependency_context: dict, associated_modules: list[dict],
