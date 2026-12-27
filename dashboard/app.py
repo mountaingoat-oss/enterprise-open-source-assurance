@@ -1896,7 +1896,7 @@ def _build_graph_explorer_dependency_context(
                 if metadata["occurrences_seen"] >= metadata["max_total_occurrences"]:
                     metadata["truncated"] = True
                     metadata["complete"] = False
-                    return context
+                    break
     # Canonical inventory defines related package identities and their module associations.
     # The graph is used only to enrich those canonical associations with paths and resolution.
     related_seen = set()
