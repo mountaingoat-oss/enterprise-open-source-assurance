@@ -48,7 +48,12 @@ jobs:
             -H "Content-Type: application/json" \
             --data "${metadata}" > "${RUNNER_TEMP}/eosa-job-response.json"
           jq -e '.job.job_id == env.EOSA_JOB_ID and (.job.worker_token | length > 20)' "${RUNNER_TEMP}/eosa-job-response.json" >/dev/null
-          jq -c '.job | del(.worker_token)' "${RUNNER_TEMP}/eosa-job-response.json" > "${RUNNER_TEMP}/eosa-job.json"
+          # Preserve the complete immutable remediation context for the Actions Summary.
+          # The worker receives a distinct job document with only the selected-module projection.
+          jq -c '.job | del(.worker_token, .worker_dependency_context)' "${RUNNER_TEMP}/eosa-job-response.json" > "${RUNNER_TEMP}/eosa-summary-job.json"
+          jq -c '.job
+            | .dependency_context = .worker_dependency_context
+            | del(.worker_token, .worker_dependency_context)' "${RUNNER_TEMP}/eosa-job-response.json" > "${RUNNER_TEMP}/eosa-job.json"
           worker_token="$(jq -r '.job.worker_token' "${RUNNER_TEMP}/eosa-job-response.json")"
           # Mask this short-lived credential before GitHub Actions prints it
           # in later step environment metadata.
@@ -57,7 +62,7 @@ jobs:
 
       - name: Display remediation context and execution plan
         env:
-          EOSA_JOB_FILE: ${{ runner.temp }}/eosa-job.json
+          EOSA_JOB_FILE: ${{ runner.temp }}/eosa-summary-job.json
         shell: bash
         run: |
           set -euo pipefail
