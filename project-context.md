@@ -163,3 +163,51 @@ For future changes, update the consolidated architecture and decision register i
 **Operational rule**
 
 Do not scale the legacy K3s dispatcher back up for normal operation. Restore it only as an intentional rollback. Do not describe GitHub Actions compatibility execution as end-to-end validated until a real controlled job completes and its evidence is visible in EOSA.
+
+
+## 2026-12-27 — Advisory-scoped remediation and reuse of Remediation Intelligence evidence
+
+**Decision**
+
+EOSA is an advisory-driven remediation platform, not a general dependency-upgrade bot. A dependency occurrence is eligible for an edit only when it is affected by the selected applicable advisory, is selected/effective in the dependency graph, and has a proven Maven declaration/property owner whose full impact scope is understood. Newer registry versions or dependency graph differences alone do not justify upgrades.
+
+**Reuse existing platform evidence**
+
+The Remediation Intelligence page and underlying assessment already provide the core inputs for the six-stage model:
+
+- Assessment identity, pinned source commit, canonical package/PURL and installed version.
+- Package/advisory matches and version applicability/affected-range evidence.
+- Candidate versions, per-advisory candidate assessments, fixed-version evidence, registry publication confirmation and rationale.
+- Dependency Graph Explorer module associations, exact occurrence/path evidence, scopes, selected/omitted status and omission reasons.
+- Existing compatibility job context and evidence history.
+
+Do not create a second advisory matcher, candidate ranker, canonical inventory, or dependency-path explorer. Compatibility job creation must bind the selected advisory IDs and per-advisory candidate evidence (or immutable references/digests) into its durable job record. Current job creation captures candidate version and canonical dependency context but does not yet bind the advisory scope/evidence; this is an implementation gap.
+
+**Six-stage execution model**
+
+1. Reuse assessment advisory evidence to identify which installed versions are affected by the selected advisory. Do not upgrade versions merely because a newer release exists.
+2. Reuse canonical module associations and Dependency Graph Explorer occurrence evidence to classify each occurrence as advisory-affected/unaffected and selected/omitted/unknown.
+3. For affected selected occurrences only, resolve the actual Maven declaration/property owner, including upstream transitive owners and shared ownership across paths.
+4. Edit only a proven owner when the impact on all controlled paths is understood. If ownership or safe scope is ambiguous, do not edit; return inconclusive. Never use a blind module-level override.
+5. Validate original/candidate dependency trees and build/test all associated modules as needed to detect collateral effects. Confirm affected selected occurrences resolve to the advisory-supported candidate and omitted/unaffected occurrences are not unintentionally changed.
+6. Generate a fresh SBOM and reassess against OSV/advisory evidence. Preserve query failures, skipped components and coverage gaps; do not call incomplete reassessment clean.
+
+**Occurrence eligibility matrix**
+
+| Advisory affected? | Resolution | Owner proven? | Action |
+|---|---|---|---|
+| Yes | Selected | Yes | Eligible for scoped edit, subject to shared-owner analysis |
+| Yes | Omitted/conflicting | Any | No edit from this occurrence; retain as evidence |
+| No | Selected | Any | No advisory-driven edit |
+| Yes | Selected | No | Fail closed as inconclusive |
+| No | Omitted/conflicting | Any | Preserve evidence; no edit |
+
+**Conflict semantics**
+
+Expected advisory-driven version changes are not conflicts merely because the dependency graph differs. Conflict analysis must identify unintended mediation, incompatible constraints, unresolved dependencies, unexpected additions/removals and collateral changes to omitted/unaffected occurrences.
+
+**NiFi reference case**
+
+For com.rabbitmq:amqp-client, nifi-graph-processors is the selected occurrence and nifi-code-coverage is omitted/conflicting. The selected occurrence is the initial edit candidate only if the installed version is affected by the selected advisory. The omitted module remains in validation scope. If a shared upstream owner changes both paths, EOSA must prove and record the impact on both; otherwise it must not edit.
+
+Normative details: [Compatibility validation contract](docs/architecture/compatibility-validation-v1.md), [Architecture decision register D-025](docs/architecture/decisions.md).
