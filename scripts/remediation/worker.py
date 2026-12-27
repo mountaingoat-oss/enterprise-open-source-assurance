@@ -493,6 +493,11 @@ def _osv_reassess(components: list[dict]) -> tuple[dict, dict]:
         check = _check("passed", f"No OSV matches returned for {queried} queried components; {skipped} components lacked a versioned PURL.")
     return report, check
 
+def _log(message: str) -> None:
+    """Emit a concise, human-readable execution milestone to GitHub Actions logs."""
+    print("[EOSA] " + message, flush=True)
+
+
 def execute(job: dict) -> dict:
     job_id, candidate = job["job_id"], job["candidate_version"]
     source_commit = job["source_commit"]
@@ -503,7 +508,9 @@ def execute(job: dict) -> dict:
     resolved_components: list[dict] = []
     evidence: dict = {"source_repository": repository, "source_commit": source_commit,
                       "candidate_version": candidate, "ecosystem": ecosystem}
+    _log(f"Starting compatibility execution for job {job_id}; candidate={candidate}; source={repository}@{source_commit}.")
     with tempfile.TemporaryDirectory(prefix="eosa-compat-") as temporary:
+        _log("Step 1/7: checking out the pinned source repository and verifying the exact commit.")
         root = Path(temporary) / "source"
         clone = _run(["git", "clone", "--no-checkout", "--depth", "1",
                       "https://github.com/" + repository + ".git", str(root)], Path(temporary), 600)
@@ -520,6 +527,7 @@ def execute(job: dict) -> dict:
             raise RuntimeError("Checked-out commit does not match assessment source commit")
         evidence["checked_out_commit"] = actual
 
+        _log(f"Source checkout verified at {actual}. Detected ecosystem: {ecosystem}.")
         if ecosystem in {"maven", "mvn"} or str(package.get("purl") or "").startswith("pkg:maven/"):
             dependency_context = job.get("dependency_context") or {}
             selected_modules = _selected_maven_modules(root, dependency_context)
@@ -530,12 +538,15 @@ def execute(job: dict) -> dict:
                 "associated_occurrences": dependency_context.get("associated_occurrences") or [],
                 "path_enumeration": dependency_context.get("path_enumeration") or {},
             }
+            _log(f"Step 2/7: resolving original Maven dependency graphs for {len(associated_modules)} associated module(s).")
             original_graph, original_logs = _maven_module_snapshot(root, associated_modules)
             evidence["original_dependency_graph"] = original_graph
             evidence["original_dependency_resolution"] = original_logs
+            _log("Step 3/7: resolving the Maven declaration owner and applying the advisory-scoped candidate update.")
             update, declaration = _update_maven(root, package, candidate, dependency_context)
             evidence["candidate_update"] = update["output"][-10000:]
             evidence.update(declaration)
+            _log("Step 4/7: resolving candidate dependency graphs and comparing them with the original graphs.")
             candidate_graph, candidate_logs = _maven_module_snapshot(root, associated_modules)
             evidence["candidate_dependency_graph"] = candidate_graph
             evidence["candidate_dependency_resolution"] = candidate_logs
@@ -549,9 +560,12 @@ def execute(job: dict) -> dict:
             checks["dependency_conflicts"] = _check("inconclusive" if changed else "passed", "Original and candidate dependency graphs differ; review the recorded graph diff and mediation evidence." if changed else "Original and candidate dependency component versions are identical.", [json.dumps(graph_diff)[:12000]])
             build_results = []
             test_results = []
+            _log(f"Step 5/7: building and testing {len(associated_modules)} associated application module(s).")
             for module in associated_modules:
+                _log("Building module: " + module["module_path"])
                 build = _run(["mvn", "-B", "-ntp", "-f", module["pom"], "-am", "-DskipTests", "package"], root, 2400)
                 build_results.append({"module_path": module["module_path"], "returncode": build["returncode"], "output": build["output"][-6000:]})
+                _log("Running unit tests for module: " + module["module_path"])
                 tests = _run(["mvn", "-B", "-ntp", "-f", module["pom"], "-am", "test"], root, 2400)
                 reports = list((root / module["module_path"]).glob("target/surefire-reports/TEST-*.xml"))
                 totals = {"tests": 0, "failures": 0, "errors": 0, "skipped": 0}
@@ -593,6 +607,7 @@ def execute(job: dict) -> dict:
         else:
             raise RuntimeError(f"Unsupported package ecosystem: {ecosystem}")
 
+        _log("Step 6/7: generating a fresh candidate SBOM and reassessing components against OSV.")
         sbom_path = Path(temporary) / "candidate-sbom.cdx.json"
         sbom, sbom_meta = _fresh_sbom(root, sbom_path, extra_components=resolved_components)
         osv_report, security_check = _osv_reassess(sbom.get("components") or [])
@@ -605,6 +620,7 @@ def execute(job: dict) -> dict:
                                   ("maven", ["mvn", "-version"]) if ecosystem.startswith("maven")
                                   else ("npm", ["npm", "--version"]))
         }
+    _log("Step 7/7: compatibility checks and security reassessment completed; preparing structured evidence for EOSA.")
     return {"candidate_version": candidate, "source_commit": source_commit,
             "checks": checks, "evidence": evidence}
 
@@ -628,7 +644,9 @@ def main() -> int:
                       "security_reassessment": _check("not_run", "Execution stopped before fresh SBOM/OSV reassessment."),
                   }, "evidence": {"execution_error": str(exc)[:2000]}}
     try:
+        _log("Submitting structured check results and evidence to the EOSA API.")
         _api_submit(api_url, job["job_id"], token, result)
+        _log("EOSA API accepted the compatibility result submission.")
         return 0
     except Exception as exc:
         print(f"Failed to submit compatibility evidence: {exc}", flush=True)
