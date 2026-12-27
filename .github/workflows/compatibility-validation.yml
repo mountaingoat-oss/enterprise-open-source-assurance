@@ -340,6 +340,9 @@ jobs:
           set -euo pipefail
           : "${EOSA_ALLOWED_SOURCE_REPOSITORIES:?Repository secret EOSA_ALLOWED_SOURCE_REPOSITORIES is required}"
           mkdir -p "${RUNNER_TEMP}/eosa-result"
+          # The worker image runs as UID 10001. Grant that UID write access to
+          # the dedicated result volume while keeping the worker non-root.
+          chmod 0777 "${RUNNER_TEMP}/eosa-result"
           docker run --rm \
             --memory=7g --cpus=2 \
             -e EOSA_API_URL \
