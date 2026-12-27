@@ -36,3 +36,9 @@ See [Consolidated EOSA Architecture](architecture/eosa-architecture.md) and [Arc
 - Do not treat missing findings in a later assessment as closed or verified.
 - Do not treat a candidate version, successful build, dependency graph change, or selected dependency path as proof of compatibility, applicability, reachability, or exploitability.
 - Compatibility validation must cover all canonical module associations and fail closed when declaration ownership is ambiguous.
+
+## 2026-12-27 — Compatibility dependency scope evidence
+
+The API now preserves occurrence scope using explicit graph edge scope, edge attribute scope, or the raw Maven target coordinate's trailing scope. Canonical association scope metadata is used only as a fallback. Raw Maven values such as compile and test are retained; scope is never inferred from a module name or path position. This behavior applies to remediation-target occurrences and related-version context-only occurrences. A regression test verifies coordinate-based scope recovery when the edge itself has no scope field.
+
+The amqp-client validation after PRs #198 and #199 showed the intended evidence join: canonical inventory supplies package versions and module associations; the dependency graph supplies paths and selected/omitted status. The 5.38.0 occurrences in nifi-code-coverage and related modules are displayed as context only, while the 5.35.0 target occurrences retain their actual graph resolution status. This is evidence-context correctness, not proof of Maven declaration ownership or compatibility.
