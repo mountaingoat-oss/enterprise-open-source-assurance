@@ -13,7 +13,7 @@ Enterprise Open-Source Assurance (EOSA) is an evidence-driven assurance and reme
 There are two execution domains:
 
 - **Assessment pipeline:** GitHub Actions orchestrates collection and analysis of a pinned source revision. The unified NiFi workflow is the current end-to-end assessment entry point.
-- **Platform/remediation plane:** FastAPI serves the dashboard and ingestion/read APIs; PostgreSQL persists assessments and finding state. A separate Kubernetes dispatcher creates disposable compatibility worker Jobs.
+- **Platform/remediation plane:** FastAPI serves the dashboard and ingestion/read APIs; PostgreSQL persists assessments and finding state. For compatibility validation, the API dispatches the central GitHub Actions workflow through a GitHub App. A GitHub-hosted runner builds and executes the isolated worker container, then submits terminal evidence to the API. The K3s dispatcher/Job model is inactive and rollback-only.
 
 The customer-controlled execution principle remains the security direction: customer source, credentials, build/test execution, evidence retention, and approval decisions should remain in customer-controlled infrastructure. The current prototype has a private K3s dashboard/API and an allowlisted public-source worker. A provider control plane, customer-installed package, and air-gapped execution are future directions, not current product capabilities.
 
@@ -28,14 +28,15 @@ flowchart LR
   OSV --> ING["Authenticated chunked ingestion"]
   ING --> API["FastAPI API + dashboard"]
   API <--> DB[("PostgreSQL")]
-  API --> DISP["Compatibility queue / dispatcher API"]
-  DISP --> K8S["K3s dispatcher"]
-  K8S --> JOB["Disposable validation Job"]
-  JOB -->|"result evidence"| API
+  API -->|"GitHub App workflow_dispatch"| GH["Central GitHub Actions"]
+  GH --> RUNNER["GitHub-hosted runner"]
+  RUNNER --> WORKER["Resource-limited worker container"]
+  WORKER --> RESULT["Terminal result.json"]
+  RESULT -->|"separate authenticated submit step"| API
   API --> UI["Authenticated dashboard workspaces"]
 ~~~
 
-**Trust boundaries:** source and generated evidence are untrusted; collection runs separately from the API; API validates evidence and does not execute customer build scripts; compatibility workers execute builds in disposable Jobs; database access is server-side; reviewers retain approval authority. GitHub Actions calls HTTPS APIs and never connects directly to PostgreSQL.
+**Trust boundaries:** source and generated evidence are untrusted; collection runs separately from the API; API validates evidence and does not execute customer build scripts; compatibility workers execute in a resource-limited container on a GitHub-hosted runner; database access is server-side; reviewers retain approval authority. GitHub Actions calls HTTPS APIs and never connects directly to PostgreSQL.
 
 ## 3. Assessment lifecycle
 
@@ -344,3 +345,14 @@ Expected advisory-driven version changes are not dependency conflicts solely bec
 Compatibility job context uses the Graph Explorer occurrence resolver for raw dependency scope. Explicit edge scope wins, followed by scope metadata in edge attributes, then the trailing Maven scope encoded in the target coordinate. Canonical association scope metadata is a final fallback. The API preserves raw Maven values such as compile and test; it does not infer scope from module type or dependency-path position. The same extraction applies to remediation-target occurrences and related-version context-only occurrences. If none of these sources provides a supported value, scope remains absent/unknown.
 
 The reference amqp-client validation confirms the canonical inventory + graph join now retains selected 5.38.0 context paths alongside the omitted 5.35.0 and selected 5.35.0 target occurrences. Related-version rows remain context-only and do not increase remediation-target counts.
+
+
+## 2026-12-27 — Ordered compatibility gates and terminal evidence lifecycle
+
+PRs #206 and #207 establish the current compatibility workflow contract. The central Actions workflow performs preparation, builds the isolated worker container, runs the worker, submits one terminal result to EOSA in a separate step, publishes the authoritative summary/artifact, and enforces the final decision. The worker owns gate decisions; Actions reporting steps do not execute gates by rereading JSON.
+
+The worker evaluates advisory eligibility first, then dependency ownership and collateral scope, then candidate graph integrity, followed by dependency resolution/conflict checks, builds/tests, and fresh SBOM/security reassessment. If a later stage stops, the worker preserves completed checks and evidence; only unreached checks are `not_run`. Terminal partial results are submitted after execution for audit. API acceptance of a result and a green Actions run are not remediation passes.
+
+Maven owner and collateral-consumer resolution is preflighted before any POM is edited. Transitive dependency paths are diagnostic evidence, not proof of an editable version owner. Unknown ownership remains inconclusive and must not trigger a speculative dependencyManagement override. The NiFi amqp-client transitive ownership case remains open.
+
+The active compatibility execution path is GitHub Actions, not K3s worker Jobs. The K3s dispatcher deployment/manifests remain inactive rollback artifacts pending end-to-end validation and rollback review. See [Compatibility validation contract](compatibility-validation-v1.md) and [D-028](decisions.md).
