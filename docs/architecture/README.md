@@ -27,4 +27,4 @@ When implementation changes, update the consolidated architecture and decision r
 - [Compatibility validation contract](compatibility-validation-v1.md) — active GitHub Actions orchestration and worker evidence contract.
 - [Kubernetes compatibility workers](k3s-compatibility-workers.md) — legacy K3s execution model, now rollback-only after PR #184.
 
-PR #184 is the current compatibility orchestration baseline. Keep the legacy K3s page for rollback/reference, but do not use it as the active deployment guide. Update this index and the consolidated architecture when execution placement changes.
+PR #184 introduced central GitHub Actions orchestration; PRs #206–#207 established ordered worker-owned gates, preservation of partial terminal evidence, and separate result submission/reporting. This is the active compatibility execution baseline. Keep the legacy K3s page and manifests for rollback/reference only; do not use them as the active deployment guide. The normative execution order and evidence contract are in [Compatibility validation contract](compatibility-validation-v1.md), with the decision recorded as [D-028](decisions.md).

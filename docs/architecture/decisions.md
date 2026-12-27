@@ -92,10 +92,10 @@ PR #167 fixes empty-relativePath handling. It does not resolve the amqp-client t
 
 Required checks: dependency_resolution, dependency_conflicts, build, unit_tests, security_reassessment. Missing required evidence is inconclusive; any failed required check fails. Integration tests and API compatibility are optional checks and may produce warnings. A passed result is recommendation-eligible only; human approval is still required. Preserve baseline and candidate evidence.
 
-## D-017 — API, dispatcher, and worker are separate runtime responsibilities
-**Status:** Implemented.
+## D-017 — API control plane is separate from compatibility execution
+**Status:** Superseded runtime detail; active model is GitHub Actions (PR #184, refined by PRs #206–#207).
 
-API handles auth, ingestion, persistence, dashboard and job lifecycle. Dispatcher has narrowly scoped namespaced Kubernetes permissions to create/read/list/delete Jobs. Worker runs candidate validation in one disposable Job and has no Kubernetes service-account token. API and worker have separate images and publish workflows.
+The API owns authentication, assessment/job context, persistence, dashboard, GitHub App dispatch, result validation and job lifecycle. The central GitHub Actions workflow runs the isolated compatibility worker container on a GitHub-hosted runner. The worker has no direct database access and writes a terminal result file; a separate workflow step submits it to the API using a short-lived job-scoped token. The legacy K3s dispatcher/Job implementation is inactive and retained for rollback only.
 
 ## D-018 — Immutable source assessments; derived dashboard read model
 **Status:** Implemented.
@@ -115,7 +115,7 @@ GitHub Actions uploads canonical inventory/findings and graph/evidence through a
 ## D-021 — Existing PostgreSQL instance is reused
 **Status:** Accepted deployment constraint.
 
-Use the existing PostgreSQL StatefulSet/service/PVC in namespace eosa-postgres and database eosa. Do not create a second database StatefulSet or PVC for the API. API runs in eosa-api; compatibility dispatcher/Jobs run in eosa-workers. Do not delete/recreate the existing PVC. Local-path storage is node-local and requires off-node backup/restore validation.
+Use the existing PostgreSQL StatefulSet/service/PVC in namespace eosa-postgres and database eosa. Do not create a second database StatefulSet or PVC for the API. API runs in eosa-api. Compatibility execution is currently in central GitHub Actions; legacy dispatcher/Job manifests in eosa-workers are inactive rollback artifacts. Do not delete/recreate the existing PVC. Local-path storage is node-local and requires off-node backup/restore validation.
 
 ## D-022 — No automated dependency merge, risk acceptance, or finding closure
 **Status:** Accepted and enforced by current design.
@@ -182,3 +182,13 @@ See [Compatibility validation contract](compatibility-validation-v1.md) for the 
 **Status:** Implemented in PR #200.
 
 Scope is an occurrence/edge property, not a property inferred from a package or module label. The API resolves it from explicit graph edge scope, edge attributes, or the raw Maven target coordinate; canonical association scope is a fallback. Preserve raw Maven scope values (for example, compile and test) in compatibility context. Apply the same extraction to target and related-version occurrences. If scope is not supported by evidence, leave it unknown; do not guess. Regression coverage exercises coordinate-derived scope when an edge omits its explicit scope field.
+
+
+## D-028 — Ordered remediation gates and one terminal evidence submission
+**Status:** Implemented in PRs #206 and #207; real-job end-to-end acceptance remains in progress.
+
+The worker is the sole authority for compatibility gate decisions. The required sequence is advisory eligibility; dependency ownership and collateral-consumer preflight; candidate edit and resolved-graph integrity; dependency resolution/conflict analysis; affected-module builds and meaningful tests; fresh SBOM and security reassessment. GitHub Actions orchestrates preparation and reporting but must not present post-hoc JSON readers as gate execution.
+
+The worker writes one terminal `result.json`. A separate Actions step submits it to EOSA only after worker execution has reached a terminal state. Submission acceptance means the API accepted the evidence document, not that remediation passed. Actions then publishes the authoritative summary/artifact and enforces the conservative aggregate. Any missing, ambiguous, unsupported, inconclusive, not-run or not-configured required evidence is not a pass. A green workflow is not a remediation verdict.
+
+The worker must preserve completed checks/evidence if a later gate stops; unreached checks are explicitly `not_run`. Maven ownership and all collateral consumers must be preflighted before the first POM edit. Dependency paths show transitive presence but do not prove editable ownership. No blind `dependencyManagement` override is allowed. A technical pass is eligible for human review only; no automated merge, approval, risk acceptance or finding closure follows.
