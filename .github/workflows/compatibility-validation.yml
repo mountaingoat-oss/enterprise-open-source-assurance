@@ -106,36 +106,67 @@ jobs:
               "## Job and source",
               "",
           ]
-          core = {
-              "Job ID": job.get("job_id"),
-              "Assessment ID": job.get("assessment_id"),
-              "Source repository": job.get("source_repository"),
-              "Pinned source commit": job.get("source_commit"),
-              "Candidate version": job.get("candidate_version"),
-          }
-          for k, v in core.items():
-              output.append(f"- **{k}:** {v if v not in (None, '') else 'Not supplied'}")
-          output += ["", "## Package", ""]
-          render(package, 0)
-          output += ["", "## Advisory and remediation scope", ""]
-          advisory_keys = [k for k in job if any(term in k.lower() for term in ("advis", "candidate", "rationale", "remediat", "eligib"))]
-          if advisory_keys:
-              for k in advisory_keys:
-                  if k.lower() not in sensitive:
-                      output.append("- **" + label(k) + "**")
-                      render(job[k], 1, k)
-          else:
-              output.append("- No top-level advisory-specific fields were supplied in the job document.")
-          output += ["", "## Change plan — what will and will not be updated", ""]
-          output += [
-              "| Module | Occurrence | Installed | Proposed | Decision |",
-              "|:--|--:|--:|--:|:--|",
-          ]
+          def first(*values, default="Not supplied"):
+              for value in values:
+                  if value is not None and value != "":
+                      return value
+              return default
+
+          def cell(value):
+              return str(value if value not in (None, "") else "—").replace("|", r"\|").replace("\r", " ").replace("\n", " ")
+
+          def compact_list(value):
+              if not value:
+                  return "Not included in job payload"
+              if isinstance(value, (list, tuple, set)):
+                  return ", ".join(str(item.get("id") or item.get("advisory_id") or item) if isinstance(item, dict) else str(item) for item in value)
+              return str(value)
 
           occurrences = dependency.get("associated_occurrences") or []
-          seen_rows = set()
+          unique_modules = sorted({
+              str(item.get("module_path") or item.get("module_selector") or "unknown module")
+              for item in occurrences
+          })
+
+          package_name = first(package.get("name"), package.get("package_name"), package.get("artifact_id"))
+          namespace = package.get("namespace") or package.get("group") or ""
+          display_package = (str(namespace) + ":" if namespace else "") + str(package_name)
+          purl = str(package.get("purl") or "")
+          purl_version = purl.rsplit("@", 1)[1] if "@" in purl else ""
+          installed_version = first(package.get("version"), package.get("installed_version"), purl_version)
+          ecosystem = first(package.get("ecosystem"), package.get("type"), "Not supplied")
+          assessment_status = first(package.get("assessment_status"), package.get("status"))
+          assessment_notes = first(package.get("assessment_notes"), package.get("assessment_reason"))
+          evidence_sources = dependency.get("graph_sources") or []
+          evidence_label = ", ".join(str(item.get("source") or "dependency graph") for item in evidence_sources if isinstance(item, dict)) or "Dependency graph context"
+          advisories = first(package.get("advisories"), job.get("advisories"), job.get("advisory_ids"), default=None)
+          osv_matches = first(package.get("osv_matches"), package.get("vulnerability_matches"), job.get("osv_matches"), default=None)
+          if isinstance(osv_matches, list):
+              osv_count = str(len(osv_matches))
+          else:
+              osv_count = compact_list(osv_matches)
+          advisory_display = compact_list(advisories)
+
+          output += [
+              "## Package and assessment snapshot",
+              "",
+              "| Package | Installed version | Ecosystem | Assessment status | Assessment notes | Evidence | Modules | OSV matches | Advisories | PURL | Candidate |",
+              "|:--|:--:|:--|:--|:--|:--|--:|--:|:--|:--|:--:|",
+              "| " + " | ".join(cell(value) for value in (
+                  display_package, installed_version, ecosystem, assessment_status,
+                  assessment_notes, evidence_label, len(unique_modules), osv_count,
+                  advisory_display, purl, job.get("candidate_version")
+              )) + " |",
+              "",
+              "> Advisory IDs, OSV match counts and assessment fields are shown only when they are present in the immutable job payload. The workflow does not infer or fabricate missing assessment data.",
+              "",
+              "## Dependency occurrence and change-impact table",
+              "",
+              "| Module | Dependency path | Occurrence | Installed | Scope | Resolution | Omission reason | Proposed version | Decision |",
+              "|:--|:--|--:|--:|:--|:--|:--|--:|:--|",
+          ]
+
           def version_from_occurrence(item):
-              # Prefer the exact target node in the captured dependency path.
               nodes = item.get("nodes") or []
               package_purl = str(package.get("purl") or "")
               package_id = str(package.get("package_id") or package.get("id") or "")
@@ -145,72 +176,92 @@ jobs:
                   ):
                       if node.get("version"):
                           return str(node["version"])
-              # Some graph records carry the edge on the nested association record.
               association = item.get("association") or {}
               edge = str(item.get("edge_to") or association.get("edge_to") or "")
               parts = edge.split(":")
               if len(parts) >= 5:
                   return parts[-2]
-              # The canonical package itself is versioned by its PURL and is the
-              # authoritative fallback when an occurrence node omits its version.
               return str(package.get("version") or package.get("installed_version") or "not supplied")
 
+          seen_rows = set()
           for item in occurrences:
-              module = item.get("module_path") or item.get("module_selector") or "unknown module"
+              module = str(item.get("module_path") or item.get("module_selector") or "unknown module")
               index = item.get("occurrence_index")
               status = str(item.get("resolution_status") or "unknown").lower()
               current = version_from_occurrence(item)
-              omitted = item.get("omission_reason") or ""
+              omission = item.get("omission_reason") or (item.get("association") or {}).get("omission_reason") or ""
+              nodes = item.get("nodes") or []
+              path_nodes = []
+              for node in nodes:
+                  path_nodes.append(str(node.get("coordinate") or node.get("package_name") or node.get("purl") or "unknown"))
+              dependency_path = " → ".join(path_nodes) if path_nodes else first(
+                  item.get("dependency_path"), item.get("path"), "Path details not supplied"
+              )
+              scope = first(item.get("scope"), (item.get("association") or {}).get("scope"))
               if status == "selected":
-                  treatment = "Candidate update in scope; worker must resolve owner"
-                  candidate_display = str(job.get("candidate_version") or "not supplied")
+                  proposed = str(job.get("candidate_version") or "not supplied")
+                  decision = "Candidate in scope — ownership/eligibility pending"
               elif status == "omitted":
-                  treatment = "No change — omitted occurrence"
-                  candidate_display = "Unchanged"
+                  proposed = "Unchanged"
+                  decision = "Not targeted — omitted occurrence"
               else:
-                  treatment = "No change — selection is " + status
-                  candidate_display = "Unchanged"
-              row_key = (module, str(index), current, status, str(omitted))
+                  proposed = "Unchanged"
+                  decision = "Not targeted — selection unknown"
+              row_key = (module, str(index), current, status, str(omission), dependency_path)
               if row_key in seen_rows:
                   continue
               seen_rows.add(row_key)
-              safe = lambda value: str(value).replace("|", "\\\\|").replace("\\n", " ")
-              short_module = module.rstrip("/").split("/")[-1]
-              if status == "selected":
-                  decision = "Candidate in scope*"
-              elif status == "omitted":
-                  decision = "No change"
-              else:
-                  decision = "No change (" + status + ")"
-              output.append(
-                  "| " + safe(short_module) + " | " + safe(index if index is not None else "—")
-                  + " | " + safe(current) + " | " + safe(candidate_display)
-                  + " | " + safe(decision) + " |"
-              )
+              output.append("| " + " | ".join(cell(value) for value in (
+                  module, dependency_path, index if index is not None else "—",
+                  current, scope, status, omission or "—", proposed, decision
+              )) + " |")
+
           if not occurrences:
-              output.append("| No occurrence data supplied | — | — | — | unknown | No update decision can be shown |")
+              output.append("| No occurrence data supplied | — | — | — | — | unknown | — | — | No update decision can be shown |")
+
           output += [
               "",
-              "**Important:** “Candidate in scope” is a proposed action, not a completed update. Advisory eligibility and declaration ownership must still be verified by the worker. Omitted and unknown occurrences are not targeted.",
+              "**Interpretation:** “Candidate in scope” is a proposed action, not a completed edit. The worker must still prove advisory applicability and declaration ownership. Omitted and unknown occurrences are retained as evidence and are not automatically targeted.",
               "",
-              "### Module details",
+              "### Module-level occurrence summary",
               "",
+              "| Module | Selected | Omitted | Unknown/other | Omission reasons |",
+              "|:--|--:|--:|--:|:--|",
           ]
           by_module = {}
           for item in occurrences:
-              module = item.get("module_path") or item.get("module_selector") or "unknown module"
+              module = str(item.get("module_path") or item.get("module_selector") or "unknown module")
               by_module.setdefault(module, {"selected": 0, "omitted": 0, "other": 0, "reasons": set()})
               status = str(item.get("resolution_status") or "unknown").lower()
               by_module[module][status if status in {"selected", "omitted"} else "other"] += 1
-              if item.get("omission_reason"):
-                  by_module[module]["reasons"].add(str(item["omission_reason"]))
+              reason = item.get("omission_reason") or (item.get("association") or {}).get("omission_reason")
+              if reason:
+                  by_module[module]["reasons"].add(str(reason))
           for module, counts in sorted(by_module.items()):
-              reasons = "; ".join(sorted(counts["reasons"])) or "none"
-              output.append(
-                  "- **" + module + "** — " + str(counts["selected"]) + " selected; "
-                  + str(counts["omitted"]) + " omitted; " + str(counts["other"])
-                  + " unknown/other. Omission reason: " + reasons + "."
-              )
+              output.append("| " + " | ".join(cell(value) for value in (
+                  module, counts["selected"], counts["omitted"], counts["other"],
+                  "; ".join(sorted(counts["reasons"])) or "—"
+              )) + " |")
+          if not by_module:
+              output.append("| No module occurrence data supplied | 0 | 0 | 0 | — |")
+
+          output += [
+              "",
+              "## Execution stages",
+              "",
+              "| Stage | Planned activity | State at summary generation |",
+              "|:--|:--|:--|",
+              "| Source verification | Check out the exact captured source commit | Pending worker execution |",
+              "| Dependency ownership | Resolve Maven/npm declaration and property owners | Pending worker execution |",
+              "| Remediation | Apply candidate only within proven eligible scope | Pending worker execution |",
+              "| Graph comparison | Compare original and candidate dependency graphs | Pending worker execution |",
+              "| Compatibility | Build and test associated application modules | Pending worker execution |",
+              "| Security reassessment | Generate fresh SBOM and reassess vulnerabilities | Pending worker execution |",
+              "| Result submission | Submit structured evidence to EOSA API | Pending worker execution |",
+              "",
+              "_This summary is generated before the worker runs. The execution-stage states above are not validation results._",
+              "",
+          ]
           output += ["", "## Full dependency context", ""]
           render(dependency, 0)
           excluded = {"job_id", "assessment_id", "source_repository", "source_commit", "candidate_version", "package", "dependency_context"}
