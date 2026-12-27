@@ -643,6 +643,19 @@ def execute(job: dict) -> dict:
             checks["dependency_conflicts"] = _check("passed" if install["returncode"] == 0 else "failed",
                 "npm lockfile installation completed; npm reported no fatal resolution error.",
                 [install["output"][-5000:]])
+            lock_path = root / "package-lock.json"
+            if not lock_path.is_file():
+                raise RuntimeError("npm execution integrity is inconclusive: package-lock.json is missing")
+            lock = json.loads(lock_path.read_text())
+            package_name = str(package.get("name") or "")
+            if str(package.get("namespace") or "").startswith("@") and not package_name.startswith("@"):
+                package_name = str(package["namespace"]).rstrip("/") + "/" + package_name
+            resolved = [value.get("version") for key, value in (lock.get("packages") or {}).items()
+                        if key == "node_modules/" + package_name and isinstance(value, dict)]
+            if resolved != [candidate]:
+                raise RuntimeError("npm candidate lockfile did not resolve exactly the requested version; observed=" + repr(resolved))
+            checks["execution_integrity"] = _check("passed", "package-lock.json resolves the direct package to the requested candidate.", [candidate])
+            evidence["gate_3_execution_integrity"] = {"status": "passed", "resolved_version": candidate}
             manifest = json.loads((root / "package.json").read_text())
             scripts = manifest.get("scripts") or {}
             build = _run(["npm", "run", "build", "--if-present"], root, 2400)
