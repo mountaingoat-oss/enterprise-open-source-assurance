@@ -233,7 +233,7 @@ jobs:
               "",
               "_This is the API payload as received; it does not imply that every planned execution gate is already implemented or passed._",
           ]
-          markdown = "\\n".join(output) + "\\n"
+          markdown = "\n".join(output) + "\n"
           Path(os.environ["GITHUB_STEP_SUMMARY"]).write_text(markdown)
           print("EOSA remediation context received from API")
           print("A readable, structured version of the actual API context has been added to the GitHub Actions run summary.")
