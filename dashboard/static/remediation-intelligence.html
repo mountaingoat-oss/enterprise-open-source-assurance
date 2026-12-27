@@ -64,6 +64,7 @@
 .ri-evidence-section summary{cursor:pointer;padding:9px 12px;font-size:12px;font-weight:750;color:#24364d}
 .ri-evidence-output{margin:0;padding:12px;max-height:360px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;background:#f5f8fc;color:#24364d;font:12px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace}
 .ri-history-details{margin-top:12px}
+.ri-gates{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:14px 0}.ri-gate{border:1px solid #cbd5e1;border-radius:9px;background:#fff;overflow:hidden}.ri-gate-head{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:12px 13px;background:#f7f9fc;border-bottom:1px solid #e2e8f0}.ri-gate-head b{font-size:13px;color:#1e293b}.ri-gate-state{font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.3px;border-radius:20px;padding:5px 8px;background:#eef2f7;color:#475569}.ri-gate-state.passed{background:#dcfce7;color:#166534}.ri-gate-state.failed{background:#fee2e2;color:#991b1b}.ri-gate-state.inconclusive,.ri-gate-state.not_run,.ri-gate-state.unknown{background:#fef3c7;color:#92400e}.ri-gate-body{padding:12px;font-size:12px;line-height:1.55;color:#475569}.ri-gate-body p{margin:0 0 8px}.ri-gate-body details{margin-top:8px}.ri-gates-title{font-size:14px;font-weight:850;color:#1e293b;margin:16px 0 8px}.ri-check-list{margin:8px 0;padding-left:20px}.ri-check-list li{padding:3px 0;font-size:12px}@media(max-width:850px){.ri-gates{grid-template-columns:1fr}}
 </style>
 </head>
 <body>
@@ -231,7 +232,7 @@ async function watchCompatibilityJob(jobId,note,button,version){
    const result=job.result||{},checks=result.checks||{},runUrl=githubRunUrl(job);
    const checkRows=Object.entries(checks).map(([name,value])=>"<li>"+esc(name.replaceAll("_"," "))+": <b>"+esc(value.status||"unknown")+"</b> — "+esc(value.summary||"")+"</li>").join("");
    const runLink=runUrl?"<br><a class='ri-link' href='"+esc(runUrl)+"' target='_blank' rel='noopener noreferrer'>Open GitHub Actions run ↗</a>":"";
-   note.innerHTML="<b>Compatibility validation · "+esc(version)+"</b><br>Status: "+esc(job.status)+"<br>"+esc(workflowState(job))+"<br>Job: "+esc(jobId)+"<br>Source commit: "+esc(job.source_commit)+runLink+(checkRows?"<ul>"+checkRows+"</ul>":"")+(result.evidence?.fresh_sbom?"<small>Fresh SBOM: "+esc(result.evidence.fresh_sbom.component_count)+" components · SHA-256 "+esc(result.evidence.fresh_sbom.sha256)+"</small>":"");
+   note.innerHTML="<b>Compatibility validation · "+esc(version)+"</b><br>Status: "+esc(job.status)+"<br>"+esc(workflowState(job))+"<br>Job: "+esc(jobId)+"<br>Source commit: "+esc(job.source_commit)+runLink+renderGatePanel(checks,result.evidence||{})+(checkRows?"<details class='ri-evidence-section'><summary>All validation checks</summary><ul>"+checkRows+"</ul></details>":"")+(result.evidence?.fresh_sbom?"<small>Fresh SBOM: "+esc(result.evidence.fresh_sbom.component_count)+" components · SHA-256 "+esc(result.evidence.fresh_sbom.sha256)+"</small>":"");
    if(terminal.has(job.status)){
     button.textContent=job.status==="passed"?"Validation passed":job.status==="failed"?"Validation failed":job.status==="inconclusive"?"Needs review":"Passed with warnings";
     button.disabled=true;return;
@@ -253,9 +254,41 @@ function renderCheckEvidence(name,check){
  if(!evidence.length)return "";
  return evidence.map((item,index)=>renderEvidenceSection(name.replaceAll("_"," ")+" evidence "+(index+1),item)).join("");
 }
+const GATE_DEFINITIONS=[
+ {id:"advisory_eligibility",title:"1. Advisory eligibility",description:"Exact package identity, installed-version impact and candidate safety for every bound advisory."},
+ {id:"ownership",title:"2. Dependency ownership",description:"Proven declaration/property owner for selected occurrences, including collateral consumers."},
+ {id:"execution_integrity",title:"3. Execution integrity",description:"Candidate graph verification, preservation of omitted occurrences and evidence-backed execution."}
+];
+const CHECK_DEFINITIONS=[
+ ["dependency_resolution","Dependency resolution"],["dependency_conflicts","Dependency conflicts"],
+ ["build","Build"],["unit_tests","Unit tests"],["security_reassessment","Security reassessment"]
+];
+function gateStatus(check,evidence){
+ const raw=String(check?.status||evidence?.status||"not_run").toLowerCase();
+ return ["passed","failed","inconclusive","not_run"].includes(raw)?raw:"unknown";
+}
+function renderGateCard(definition,checks,evidence){
+ const check=checks[definition.id]||null;
+ const evidenceKey={advisory_eligibility:"gate_1_advisory",ownership:"gate_2_ownership",execution_integrity:"gate_3_execution_integrity"}[definition.id];
+ const gateEvidence=evidence[evidenceKey]||evidence[definition.id]||null;
+ const status=gateStatus(check,gateEvidence);
+ const summary=check?.summary||gateEvidence?.reason||gateEvidence?.summary||
+  (status==="not_run"?"This gate has no recorded result. It must not be treated as passed.":"No explanatory summary was supplied.");
+ const details=renderEvidenceSection("Gate evidence",check?.evidence?.length?check.evidence:gateEvidence);
+ return '<article class="ri-gate"><div class="ri-gate-head"><b>'+esc(definition.title)+'</b><span class="ri-gate-state '+esc(status)+'">'+esc(status.replaceAll("_"," "))+'</span></div><div class="ri-gate-body"><p>'+esc(definition.description)+'</p><p>'+esc(summary)+'</p>'+(details||'<small>No detailed evidence was recorded.</small>')+'</div></article>';
+}
+function renderGatePanel(checks,evidence){
+ const cards=GATE_DEFINITIONS.map(def=>renderGateCard(def,checks,evidence)).join("");
+ const downstream=CHECK_DEFINITIONS.map(([id,title])=>{
+  const check=checks[id]||{},status=gateStatus(check,null);
+  return '<li><b>'+esc(title)+'</b>: <span class="ri-gate-state '+esc(status)+'">'+esc(status.replaceAll("_"," "))+'</span> — '+esc(check.summary||"No result recorded; not assumed to have passed.")+'</li>';
+ }).join("");
+ return '<h3 class="ri-gates-title">Remediation decision gates</h3><div class="ri-gates">'+cards+'</div><h3 class="ri-gates-title">Execution and verification checks</h3><ul class="ri-check-list">'+downstream+'</ul>';
+}
 function renderCompatibilityJob(job){
  const result=job.result||{},checks=result.checks||{},evidence=result.evidence||{};
  const rows=Object.entries(checks).map(([name,value])=>'<li><b>'+esc(name.replaceAll("_"," "))+'</b>: '+esc(value.status||"unknown")+' — '+esc(value.summary||"No summary supplied")+'</li>').join("");
+ const gatePanel=renderGatePanel(checks,evidence);
  const sbom=evidence.fresh_sbom,osv=evidence.osv_reassessment;
  const checkEvidence=Object.entries(checks).map(([name,value])=>renderCheckEvidence(name,value)).join("");
  const diagnostics=[
@@ -268,7 +301,8 @@ function renderCompatibilityJob(job){
   renderEvidenceSection("Candidate update details",evidence.candidate_update),
   renderEvidenceSection("Canonical module scope",evidence.canonical_module_scope)
  ].join("")+checkEvidence;
- const details=(rows?'<ul class="ri-compat-checks">'+rows+'</ul>':'<p class="muted">No validation checks were recorded for this job.</p>')+
+ const details=gatePanel+
+  (rows?'<details class="ri-evidence-section"><summary>All raw validation checks ('+Object.keys(checks).length+')</summary><ul class="ri-compat-checks">'+rows+'</ul></details>':'<p class="muted">No additional validation checks were recorded for this job.</p>')+
   (sbom?'<p class="muted">Fresh SBOM: '+esc(sbom.component_count??"unknown")+' components · SHA-256 '+esc(sbom.sha256||"not supplied")+'</p>':'')+
   (osv?'<p class="muted">OSV: '+esc(osv.queried_components??0)+' queried · '+esc(osv.skipped_components??0)+' skipped · '+esc((osv.errors||[]).length)+' batch errors · '+esc(osv.vulnerability_match_count??0)+' vulnerability matches</p>':'')+
   (result.failure_reason?'<p><b>Failure reason:</b> '+esc(result.failure_reason)+'</p>':'')+
