@@ -42,3 +42,11 @@ See [Consolidated EOSA Architecture](architecture/eosa-architecture.md) and [Arc
 The API now preserves occurrence scope using explicit graph edge scope, edge attribute scope, or the raw Maven target coordinate's trailing scope. Canonical association scope metadata is used only as a fallback. Raw Maven values such as compile and test are retained; scope is never inferred from a module name or path position. This behavior applies to remediation-target occurrences and related-version context-only occurrences. A regression test verifies coordinate-based scope recovery when the edge itself has no scope field.
 
 The amqp-client validation after PRs #198 and #199 showed the intended evidence join: canonical inventory supplies package versions and module associations; the dependency graph supplies paths and selected/omitted status. The 5.38.0 occurrences in nifi-code-coverage and related modules are displayed as context only, while the 5.35.0 target occurrences retain their actual graph resolution status. This is evidence-context correctness, not proof of Maven declaration ownership or compatibility.
+
+### Advisory-bound compatibility remediation
+
+- Compatibility jobs now capture advisory evidence bound to exact canonical package identity.
+- Worker eligibility gate requires installed-version affected status and candidate-version not-affected status for every bound advisory.
+- Missing/undetermined advisory evidence blocks source edits.
+- Maven transitive dependencies without a proven declaration/property owner fail closed; no speculative dependencyManagement override is inserted.
+- Shared-property collateral impact remains a follow-up requirement before shared-owner edits can be considered fully scoped.
