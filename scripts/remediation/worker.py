@@ -764,17 +764,8 @@ def main() -> int:
     result_file = os.environ.get("EOSA_RESULT_FILE")
     if result_file:
         Path(result_file).write_text(json.dumps(result, indent=2, sort_keys=True))
-    try:
-        _log("Submitting structured check results and evidence to the EOSA API.")
-        _api_submit(api_url, job["job_id"], token, result)
-        submitted_marker = os.environ.get("EOSA_SUBMITTED_FILE")
-        if submitted_marker:
-            Path(submitted_marker).write_text("submitted\\n")
-        _log("EOSA API accepted the compatibility result submission.")
-        return 0
-    except Exception as exc:
-        print(f"Failed to submit compatibility evidence: {exc}", flush=True)
-        return 1
+    _log("Compatibility execution reached a terminal state; structured result is ready for the workflow submission step.")
+    return 0
 
 
 if __name__ == "__main__":
