@@ -183,13 +183,44 @@ jobs:
                   return parts[-2]
               return str(package.get("version") or package.get("installed_version") or "not supplied")
 
+          def omission_explanation(item, module, current):
+              reason = str(item.get("omission_reason") or (item.get("association") or {}).get("omission_reason") or "").strip()
+              match = re.search(r"conflict(?:ed)?(?:\s+with)?\s*[:=]?\s*([A-Za-z0-9_.+-]+)", reason, re.I)
+              if not match:
+                  return reason or "Graph marks this occurrence omitted; no reason was supplied."
+              conflicting_version = match.group(1)
+              siblings = []
+              for other_item in occurrences:
+                  other_module = str(other_item.get("module_path") or other_item.get("module_selector") or "unknown module")
+                  other_status = str(other_item.get("resolution_status") or "unknown").lower()
+                  if other_module != module or other_status != "selected":
+                      continue
+                  other_version = version_from_occurrence(other_item)
+                  if other_version != conflicting_version:
+                      continue
+                  other_nodes = other_item.get("nodes") or []
+                  other_path = " → ".join(str(node.get("coordinate") or node.get("package_name") or node.get("purl") or "unknown") for node in other_nodes)
+                  siblings.append(other_path or str(other_item.get("dependency_path") or other_item.get("path") or "selected path details unavailable"))
+              if siblings:
+                  return (
+                      f"Graph marks {current} omitted because it conflicts with {conflicting_version}. "
+                      f"The same module has a selected {conflicting_version} occurrence via: "
+                      + " ; ".join(sorted(set(siblings)))
+                      + ". This is dependency-version mediation, not a second remediation target."
+                  )
+              return (
+                  f"Graph marks {current} omitted because it conflicts with {conflicting_version}. "
+                  f"The captured job context does not contain the selected {conflicting_version} path for this module, "
+                  "so its route cannot be shown here. No competing path has been inferred."
+              )
+
           seen_rows = set()
           for item in occurrences:
               module = str(item.get("module_path") or item.get("module_selector") or "unknown module")
               index = item.get("occurrence_index")
               status = str(item.get("resolution_status") or "unknown").lower()
               current = version_from_occurrence(item)
-              omission = item.get("omission_reason") or (item.get("association") or {}).get("omission_reason") or ""
+              omission = omission_explanation(item, module, current) if status == "omitted" else (item.get("omission_reason") or (item.get("association") or {}).get("omission_reason") or "")
               nodes = item.get("nodes") or []
               path_nodes = []
               for node in nodes:
@@ -262,8 +293,6 @@ jobs:
               "_This summary is generated before the worker runs. The execution-stage states above are not validation results._",
               "",
           ]
-          output += ["", "## Full dependency context", ""]
-          render(dependency, 0)
           excluded = {"job_id", "assessment_id", "source_repository", "source_commit", "candidate_version", "package", "dependency_context"}
           other = {k:v for k,v in job.items() if k not in excluded and str(k).lower() not in sensitive}
           if other:
