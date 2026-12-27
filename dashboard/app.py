@@ -2022,11 +2022,12 @@ def create_compatibility_job(assessment_id: str, package_id: str,
             "SELECT source_commit FROM assessment_evidence WHERE assessment_id=:id"
         ), {"id": assessment_id}).first()
         inventory = conn.execute(text(
-            "SELECT inventory_document FROM assessment_inventory WHERE assessment_id=:id"
+            "SELECT inventory_document, vulnerability_document FROM assessment_inventory WHERE assessment_id=:id"
         ), {"id": assessment_id}).first()
         if evidence is None or inventory is None:
             raise HTTPException(404, "Assessment inventory or source evidence is unavailable")
         inventory_doc = json.loads(inventory[0])
+        vulnerability_doc = json.loads(inventory[1]) if inventory[1] else {}
         packages = inventory_doc.get("canonical_packages") or []
         known_ids = {str(item.get("package_id") or item.get("id") or "") for item in packages if isinstance(item, dict)}
         if package_id not in known_ids:
@@ -2043,6 +2044,8 @@ def create_compatibility_job(assessment_id: str, package_id: str,
         package_purl = str(package.get("purl") or "").strip()
         if not package_purl or not package_id:
             raise HTTPException(422, "Canonical package PURL and package ID are required for compatibility validation")
+        from scripts.remediation.eligibility import bind_package_advisories
+        advisory_evidence = bind_package_advisories(package, vulnerability_doc)
         association_rows = conn.execute(text("""
             SELECT module_selector, record_document
             FROM dashboard_inventory_associations
@@ -2147,6 +2150,7 @@ def create_compatibility_job(assessment_id: str, package_id: str,
         initial = {"status": "queued", "candidate_version": request.candidate_version,
                    "source_commit": source_commit, "source_repository": source_repository,
                    "package": package, "dependency_context": dependency_context,
+                   "advisory_evidence": advisory_evidence,
                    "checks": {}, "recommendation": None}
         conn.execute(text("""INSERT INTO compatibility_jobs
             (job_id,assessment_id,package_id,candidate_version,source_commit,status,result_document,created_by)
