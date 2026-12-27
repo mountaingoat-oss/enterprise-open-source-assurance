@@ -214,6 +214,19 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
         raise ValueError('Maven package is missing groupId or artifactId')
     targets = {}
     for module in selected_modules:
+        module_occurrences = [
+            item for item in (dependency_context.get("associated_occurrences") or [])
+            if str(item.get("module_path") or item.get("module_selector") or "") == module["module_path"]
+        ]
+        if not module_occurrences or any(
+            str(item.get("resolution_status") or "").lower() != "selected"
+            for item in module_occurrences
+        ):
+            raise RuntimeError(
+                "Selected module " + module["module_path"]
+                + " contains omitted or unresolved occurrences of the same package; "
+                + "a module-scoped edit could affect occurrences outside the selected remediation scope."
+            )
         chain = _maven_parent_chain(root, Path(module['pom']))
         declarations = []
         for pom in chain:
