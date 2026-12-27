@@ -172,7 +172,7 @@ class CompatibilityWorkerUnitTests(unittest.TestCase):
                 worker._update_maven(root, package, "5.39.0", context)
             self.assertEqual(pom.read_text(), original)
 
-    def test_maven_transitive_override_is_rejected_when_candidate_is_not_newer(self):
+    def test_maven_transitive_dependency_without_owner_is_rejected_before_version_check(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             module = root / "selected"
@@ -185,7 +185,7 @@ class CompatibilityWorkerUnitTests(unittest.TestCase):
                     {"purl": "pkg:maven/com.rabbitmq/amqp-client@5.35.0"}]}],
             }
             package = {"namespace": "com.rabbitmq", "name": "amqp-client", "purl": context["purl"]}
-            with self.assertRaisesRegex(RuntimeError, "not newer than graph-resolved installed version"):
+            with self.assertRaisesRegex(RuntimeError, "ownership is unproven"):
                 worker._update_maven(root, package, "5.35.0", context)
 
     def test_candidate_version_rejects_argument_like_values(self):
