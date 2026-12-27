@@ -77,12 +77,21 @@ def _api_submit(api_url: str, job_id: str, token: str, payload: dict) -> None:
 
 
 def _safe_repo(value: str) -> str:
-    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", value):
-        raise ValueError("source_repository must be owner/repository")
-    allowed = {x.strip() for x in os.environ.get("EOSA_ALLOWED_SOURCE_REPOSITORIES", "").split(",") if x.strip()}
-    if not allowed or value not in allowed:
-        raise ValueError("Source repository is not in EOSA_ALLOWED_SOURCE_REPOSITORIES")
-    return value
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", value):
+        raise ValueError("source_repository must be a plain owner/repository slug; URL or credential-bearing values are not accepted")
+    allowed = {
+        item.strip().rstrip("/").removesuffix(".git")
+        for item in os.environ.get("EOSA_ALLOWED_SOURCE_REPOSITORIES", "").split(",")
+        if item.strip()
+    }
+    requested = value.rstrip("/").removesuffix(".git")
+    if not allowed or requested not in allowed:
+        configured = ", ".join(sorted(allowed)) if allowed else "(empty)"
+        raise ValueError(
+            "Source repository '" + requested + "' is not in EOSA_ALLOWED_SOURCE_REPOSITORIES; "
+            "configured repository slugs: " + configured
+        )
+    return requested
 
 
 def _validated_version(version: str) -> str:
@@ -730,8 +739,6 @@ def main() -> int:
     document_file = os.environ.get("EOSA_JOB_DOCUMENT_FILE")
     job = (json.loads(Path(document_file).read_text()) if document_file
            else json.loads(os.environ["EOSA_JOB_DOCUMENT"]))
-    api_url = os.environ["EOSA_API_URL"]
-    token = os.environ["EOSA_JOB_TOKEN"]
     try:
         result = execute(job)
     except Exception as exc:
@@ -755,17 +762,8 @@ def main() -> int:
     result_file = os.environ.get("EOSA_RESULT_FILE")
     if result_file:
         Path(result_file).write_text(json.dumps(result, indent=2, sort_keys=True))
-    try:
-        _log("Submitting structured check results and evidence to the EOSA API.")
-        _api_submit(api_url, job["job_id"], token, result)
-        submitted_marker = os.environ.get("EOSA_SUBMITTED_FILE")
-        if submitted_marker:
-            Path(submitted_marker).write_text("submitted\\n")
-        _log("EOSA API accepted the compatibility result submission.")
-        return 0
-    except Exception as exc:
-        print(f"Failed to submit compatibility evidence: {exc}", flush=True)
-        return 1
+    _log("Compatibility execution reached a terminal state; structured result is ready for the workflow submission step.")
+    return 0
 
 
 if __name__ == "__main__":

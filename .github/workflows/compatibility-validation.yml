@@ -49,7 +49,11 @@ jobs:
             --data "${metadata}" > "${RUNNER_TEMP}/eosa-job-response.json"
           jq -e '.job.job_id == env.EOSA_JOB_ID and (.job.worker_token | length > 20)' "${RUNNER_TEMP}/eosa-job-response.json" >/dev/null
           jq -c '.job | del(.worker_token)' "${RUNNER_TEMP}/eosa-job-response.json" > "${RUNNER_TEMP}/eosa-job.json"
-          echo "worker_token=$(jq -r '.job.worker_token' "${RUNNER_TEMP}/eosa-job-response.json")" >> "$GITHUB_OUTPUT"
+          worker_token="$(jq -r '.job.worker_token' "${RUNNER_TEMP}/eosa-job-response.json")"
+          # Mask this short-lived credential before GitHub Actions prints it
+          # in later step environment metadata.
+          echo "::add-mask::${worker_token}"
+          echo "worker_token=${worker_token}" >> "$GITHUB_OUTPUT"
 
       - name: Display remediation context and execution plan
         env:
@@ -333,9 +337,7 @@ jobs:
 
       - name: Execute compatibility validation
         env:
-          EOSA_API_URL: ${{ vars.EOSA_API_URL }}
           EOSA_ALLOWED_SOURCE_REPOSITORIES: ${{ secrets.EOSA_ALLOWED_SOURCE_REPOSITORIES }}
-          EOSA_JOB_TOKEN: ${{ steps.claim.outputs.worker_token }}
         run: |
           set -euo pipefail
           : "${EOSA_ALLOWED_SOURCE_REPOSITORIES:?Repository secret EOSA_ALLOWED_SOURCE_REPOSITORIES is required}"
@@ -345,15 +347,35 @@ jobs:
           chmod 0777 "${RUNNER_TEMP}/eosa-result"
           docker run --rm \
             --memory=7g --cpus=2 \
-            -e EOSA_API_URL \
-            -e EOSA_JOB_TOKEN \
             -e EOSA_ALLOWED_SOURCE_REPOSITORIES \
             -e EOSA_JOB_DOCUMENT_FILE=/run/eosa/job.json \
             -e EOSA_RESULT_FILE=/run/eosa-result/result.json \
-            -e EOSA_SUBMITTED_FILE=/run/eosa-result/submitted \
             -v "${RUNNER_TEMP}/eosa-job.json:/run/eosa/job.json:ro" \
             -v "${RUNNER_TEMP}/eosa-result:/run/eosa-result" \
             eosa-compatibility-worker:run
+
+      - name: Submit terminal compatibility result to EOSA
+        if: always()
+        env:
+          EOSA_API_URL: ${{ vars.EOSA_API_URL }}
+          EOSA_JOB_TOKEN: ${{ steps.claim.outputs.worker_token }}
+          EOSA_JOB_ID: ${{ inputs.job_id }}
+          EOSA_RESULT_FILE: ${{ runner.temp }}/eosa-result/result.json
+          EOSA_SUBMITTED_FILE: ${{ runner.temp }}/eosa-result/submitted
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! -s "${EOSA_RESULT_FILE}" ]]; then
+            echo "::error title=EOSA result missing::Worker did not produce a terminal result JSON; nothing can be submitted."
+            exit 1
+          fi
+          curl --fail-with-body --silent --show-error \
+            -X POST "${EOSA_API_URL%/}/api/internal/compatibility/jobs/${EOSA_JOB_ID}/results" \
+            -H "Authorization: Bearer ${EOSA_JOB_TOKEN}" \
+            -H "Content-Type: application/json" \
+            --data-binary "@${EOSA_RESULT_FILE}"
+          printf 'submitted\\n' > "${EOSA_SUBMITTED_FILE}"
+          echo "EOSA accepted the terminal compatibility result."
 
       - name: Publish remediation gate results
         if: always()
@@ -408,21 +430,21 @@ jobs:
         env:
           EOSA_RESULT_FILE: ${{ runner.temp }}/eosa-result/result.json
           EOSA_CHECK: advisory_eligibility
-        run: python -c "import json,os,pathlib; p=pathlib.Path(os.environ['EOSA_RESULT_FILE']); d=json.loads(p.read_text()) if p.is_file() else {}; v=(d.get('checks') or {}).get(os.environ['EOSA_CHECK']) or {}; s=v.get('status','not_run'); print('::'+('notice' if s=='passed' else 'error' if s=='failed' else 'warning')+' title=Gate 1 — Advisory eligibility::'+str(s).upper()+' — '+str(v.get('summary','No result supplied')))"
+        run: python -c "import json,os,pathlib,sys; p=pathlib.Path(os.environ['EOSA_RESULT_FILE']); d=json.loads(p.read_text()) if p.is_file() else {}; v=(d.get('checks') or {}).get(os.environ['EOSA_CHECK']) or {}; s=str(v.get('status','not_run')).lower(); print('::'+('notice' if s=='passed' else 'error' if s=='failed' else 'warning')+' title=Gate 1 — Advisory eligibility::'+s.upper()+' — '+str(v.get('summary','No result supplied'))); sys.exit(0 if s=='passed' else 1)"
 
       - name: Gate 2 — Dependency ownership
         if: always()
         env:
           EOSA_RESULT_FILE: ${{ runner.temp }}/eosa-result/result.json
           EOSA_CHECK: ownership
-        run: python -c "import json,os,pathlib; p=pathlib.Path(os.environ['EOSA_RESULT_FILE']); d=json.loads(p.read_text()) if p.is_file() else {}; v=(d.get('checks') or {}).get(os.environ['EOSA_CHECK']) or {}; s=v.get('status','not_run'); print('::'+('notice' if s=='passed' else 'error' if s=='failed' else 'warning')+' title=Gate 2 — Dependency ownership::'+str(s).upper()+' — '+str(v.get('summary','No result supplied')))"
+        run: python -c "import json,os,pathlib,sys; p=pathlib.Path(os.environ['EOSA_RESULT_FILE']); d=json.loads(p.read_text()) if p.is_file() else {}; v=(d.get('checks') or {}).get(os.environ['EOSA_CHECK']) or {}; s=str(v.get('status','not_run')).lower(); print('::'+('notice' if s=='passed' else 'error' if s=='failed' else 'warning')+' title=Gate 2 — Dependency ownership::'+s.upper()+' — '+str(v.get('summary','No result supplied'))); sys.exit(0 if s=='passed' else 1)"
 
       - name: Gate 3 — Execution integrity
         if: always()
         env:
           EOSA_RESULT_FILE: ${{ runner.temp }}/eosa-result/result.json
           EOSA_CHECK: execution_integrity
-        run: python -c "import json,os,pathlib; p=pathlib.Path(os.environ['EOSA_RESULT_FILE']); d=json.loads(p.read_text()) if p.is_file() else {}; v=(d.get('checks') or {}).get(os.environ['EOSA_CHECK']) or {}; s=v.get('status','not_run'); print('::'+('notice' if s=='passed' else 'error' if s=='failed' else 'warning')+' title=Gate 3 — Execution integrity::'+str(s).upper()+' — '+str(v.get('summary','No result supplied')))"
+        run: python -c "import json,os,pathlib,sys; p=pathlib.Path(os.environ['EOSA_RESULT_FILE']); d=json.loads(p.read_text()) if p.is_file() else {}; v=(d.get('checks') or {}).get(os.environ['EOSA_CHECK']) or {}; s=str(v.get('status','not_run')).lower(); print('::'+('notice' if s=='passed' else 'error' if s=='failed' else 'warning')+' title=Gate 3 — Execution integrity::'+s.upper()+' — '+str(v.get('summary','No result supplied'))); sys.exit(0 if s=='passed' else 1)"
       - name: Upload structured remediation gate evidence
         if: always()
         uses: actions/upload-artifact@v4
