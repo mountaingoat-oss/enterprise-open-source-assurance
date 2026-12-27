@@ -630,10 +630,15 @@ def _verify_maven_occurrence_targets(package: dict, candidate: str, dependency_c
     """Verify selected occurrences move to candidate and omitted occurrences stay unchanged."""
     from scripts.vulnerability_applicability import _purl_identity
     target_identity = _purl_identity(str(package.get("purl") or ""))
+    package_namespace = str(package.get("namespace") or package.get("group") or "")
+    package_name = str(package.get("name") or package.get("artifact_id") or "")
     selected = {item["module_path"] for item in selected_modules}
-    associated = {item["module_path"] for item in associated_modules}
-    if not selected or not selected.issubset(associated):
-        raise RuntimeError("Selected modules are not a subset of the complete associated-module scope")
+    worker_scope = {item["module_path"] for item in associated_modules}
+    if not selected or worker_scope != selected:
+        raise RuntimeError(
+            "Worker module scope must contain exactly the selected remediation modules; "
+            + "selected=" + repr(sorted(selected)) + "; worker_scope=" + repr(sorted(worker_scope))
+        )
     occurrences = dependency_context.get("associated_occurrences") or []
     if not occurrences:
         raise RuntimeError("Assessment contains no occurrence-level baseline evidence")
@@ -641,36 +646,25 @@ def _verify_maven_occurrence_targets(package: dict, candidate: str, dependency_c
     for occurrence in occurrences:
         module = str(occurrence.get("module_path") or occurrence.get("module_selector") or "")
         status = str(occurrence.get("resolution_status") or "unknown").lower()
-        versions = {
-            str(node.get("version"))
-            for node in (occurrence.get("nodes") or [])
-            if _purl_identity(str(node.get("purl") or "")) == target_identity and node.get("version")
-        }
-        if module not in associated or not versions:
-            raise RuntimeError("Assessment baseline lacks package-version evidence for occurrence in " + (module or "unknown module"))
+        versions = _assessment_occurrence_versions(
+            [occurrence], module, str(package.get("purl") or ""),
+            package_namespace, package_name
+        )
+        if module not in selected or status != "selected" or not versions:
+            raise RuntimeError("Selected-module assessment baseline lacks selected package-version evidence for occurrence in " + (module or "unknown module"))
         baseline_by_module.setdefault(module, []).append({"status": status, "versions": sorted(versions),
                                                           "occurrence_index": occurrence.get("occurrence_index")})
-    missing = associated - set(baseline_by_module)
+    missing = selected - set(baseline_by_module)
     if missing:
-        raise RuntimeError("Assessment baseline is missing associated modules: " + ", ".join(sorted(missing)))
+        raise RuntimeError("Assessment baseline is missing selected modules: " + ", ".join(sorted(missing)))
     results = {}
-    for module in sorted(associated):
+    for module in sorted(selected):
         components = candidate_graph.get(module, {}).get("components", [])
         resolved = sorted({version for purl, version in components if _purl_identity(purl) == target_identity})
-        expected = candidate if module in selected else sorted({
-            version for item in baseline_by_module[module] if item["status"] == "omitted"
-            for version in item["versions"]
-        })
-        if module in selected:
-            if resolved != [candidate]:
-                raise RuntimeError("Selected module " + module + " did not resolve exactly candidate " + candidate + "; observed=" + repr(resolved))
-        else:
-            if not expected:
-                raise RuntimeError("Non-target module " + module + " has no omitted-version baseline to preserve")
-            if resolved != expected:
-                raise RuntimeError("Omitted occurrence changed in " + module + "; expected=" + repr(expected) + "; observed=" + repr(resolved))
-        results[module] = {"selected": module in selected, "baseline_occurrences": baseline_by_module[module],
-                           "candidate_resolved_versions": resolved, "expected": expected}
+        if resolved != [candidate]:
+            raise RuntimeError("Selected module " + module + " did not resolve exactly candidate " + candidate + "; observed=" + repr(resolved))
+        results[module] = {"selected": True, "baseline_occurrences": baseline_by_module[module],
+                           "candidate_resolved_versions": resolved, "expected": candidate}
     unexpected = {}
     for module, diff in graph_diff.items():
         changes = []
@@ -688,9 +682,9 @@ def _verify_maven_occurrence_targets(package: dict, candidate: str, dependency_c
     if unexpected:
         raise RuntimeError("Candidate graph contains unrelated dependency changes: " + json.dumps(unexpected)[:4000])
     return {"status": "passed", "selected_modules": sorted(selected),
-            "associated_modules": sorted(associated), "candidate_version": candidate,
+            "worker_scope": "selected_modules_only", "candidate_version": candidate,
             "occurrence_results": results, "unexpected_graph_changes": unexpected,
-            "summary": "Selected occurrence(s) resolve the candidate; omitted occurrences remain unchanged and no unrelated graph changes were detected."}
+            "summary": "Only selected module(s) were supplied to the worker; selected occurrence(s) resolve the candidate and no unrelated graph changes were detected within that scope."}
 
 
 

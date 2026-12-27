@@ -73,3 +73,15 @@ See [Compatibility validation contract](architecture/compatibility-validation-v1
 The worker now consumes the normalized dependency graph baseline captured in the immutable assessment context instead of resolving the original Maven dependency tree again. It resolves candidate trees only after a permitted edit and compares them with the captured baseline. A missing, incomplete or commit-mismatched baseline is inconclusive.
 
 For transitive Maven dependencies, a module-scoped override is allowed only when occurrence enumeration is complete, all occurrences in the selected module are selected, the installed version matches the captured occurrence, and no other reactor module inherits that POM. All selected owners are preflighted before edits. Candidate verification checks selected modules resolve the candidate, omitted modules preserve their assessed versions, and unrelated graph changes are rejected. The NiFi case remains subject to the actual Actions run and its ownership evidence; this implementation does not presume the override preconditions are satisfied.
+
+
+## Selected-module-only GitHub Actions execution
+
+The full assessment dependency context remains stored in EOSA. The API creates a versioned selected-module projection for GitHub Actions containing only selected module paths, selected occurrence paths and selected-module graph baselines. Omitted modules and their dependency paths are not sent to the worker or displayed as worker remediation context.
+
+Worker module discovery, candidate graph verification, builds and tests are limited to selected modules. Existing Maven parent/reactor inheritance and collateral-consumer checks remain mandatory to prove the selected-module edit cannot affect non-selected modules. If that boundary is not proven, Gate 2 stops inconclusively without editing.
+
+
+### GitHub Actions summary versus worker payload
+
+The GitHub Actions Remediation Context Summary must continue to render the complete immutable context returned by EOSA, including selected and omitted occurrences, competing package versions, dependency paths, module counts, advisory evidence and the execution plan. The worker container receives a separate `eosa.selected-module-remediation-context.v1` projection containing only explicitly selected remediation modules and their selected occurrence/path evidence. Do not use the worker projection as the source for the Actions Summary.

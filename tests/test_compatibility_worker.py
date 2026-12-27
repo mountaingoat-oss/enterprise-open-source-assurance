@@ -22,23 +22,23 @@ class CompatibilityWorkerUnitTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "selected paths"):
                 worker._selected_maven_modules(Path(temporary), {"package_id": "p", "purl": "pkg:maven/a/b@1", "selected_paths": []})
 
-    def test_associated_maven_modules_include_omitted_occurrence_modules(self):
+    def test_associated_maven_modules_are_limited_to_selected_worker_context(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            for module in ("selected", "omitted"):
-                path = root / module
-                path.mkdir()
-                (path / "pom.xml").write_text("<project/>")
+            selected = root / "selected"
+            selected.mkdir()
+            (selected / "pom.xml").write_text("<project/>")
             context = {
+                "schema": "eosa.selected-module-remediation-context.v1",
+                "scope": {"mode": "selected_modules_only", "selected_module_paths": ["selected"]},
                 "path_enumeration": {"complete": True, "truncated": False},
                 "selected_paths": [{"module_path": "selected", "nodes": [{"purl": "pkg:maven/org.example/library@1.0.0"}]}],
                 "associated_occurrences": [
                     {"module_path": "selected", "resolution_status": "selected"},
-                    {"module_path": "omitted", "resolution_status": "omitted", "omission_reason": "conflict: 2.0.0"},
                 ],
             }
             modules = worker._associated_maven_modules(root, context)
-            self.assertEqual([item["module_path"] for item in modules], ["omitted", "selected"])
+            self.assertEqual([item["module_path"] for item in modules], ["selected"])
 
     def test_incomplete_occurrence_enumeration_fails_closed(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -366,26 +366,37 @@ class CompatibilityWorkerUnitTests(unittest.TestCase):
             "associated_occurrences": [
                 {"module_path": "selected", "resolution_status": "selected",
                  "occurrence_index": 1, "nodes": [{"purl": purl + "@5.35.0", "version": "5.35.0"}]},
-                {"module_path": "omitted", "resolution_status": "omitted",
-                 "occurrence_index": 2, "nodes": [{"purl": purl + "@5.35.0", "version": "5.35.0"}]},
             ]
         }
-        original = {
-            "selected": {"components": [(purl + "@5.35.0", "5.35.0")]},
-            "omitted": {"components": [(purl + "@5.35.0", "5.35.0")]},
-        }
-        updated = {
-            "selected": {"components": [(purl + "@5.39.0", "5.39.0")]},
-            "omitted": {"components": [(purl + "@5.35.0", "5.35.0")]},
-        }
+        original = {"selected": {"components": [(purl + "@5.35.0", "5.35.0")]}}
+        updated = {"selected": {"components": [(purl + "@5.39.0", "5.39.0")]}}
         diff = worker._diff_maven_snapshots(original, updated)
         result = worker._verify_maven_occurrence_targets(
             {"purl": purl + "@5.35.0"}, "5.39.0", context, original, updated, diff,
-            [{"module_path": "selected"}],
-            [{"module_path": "selected"}, {"module_path": "omitted"}],
+            [{"module_path": "selected"}], [{"module_path": "selected"}],
         )
         self.assertEqual(result["status"], "passed")
-        self.assertEqual(result["occurrence_results"]["omitted"]["candidate_resolved_versions"], ["5.35.0"])
+        self.assertEqual(result["worker_scope"], "selected_modules_only")
+        self.assertEqual(result["occurrence_results"]["selected"]["candidate_resolved_versions"], ["5.39.0"])
+
+    def test_selected_only_verification_reads_coordinate_backed_occurrence(self):
+        purl = "pkg:maven/com.rabbitmq/amqp-client"
+        module = "nifi-extension-bundles/nifi-graph-bundle/nifi-graph-processors"
+        context = {"associated_occurrences": [{
+            "module_path": module, "resolution_status": "selected", "occurrence_index": 260,
+            "nodes": [{"purl": None, "version": None,
+                       "coordinate": "com.rabbitmq:amqp-client:jar:5.35.0:compile"}],
+        }]}
+        original = {module: {"components": [(purl + "@5.35.0", "5.35.0")]}}
+        candidate = {module: {"components": [(purl + "@5.39.0", "5.39.0")]}}
+        diff = worker._diff_maven_snapshots(original, candidate)
+        result = worker._verify_maven_occurrence_targets(
+            {"purl": purl + "@5.35.0", "namespace": "com.rabbitmq", "name": "amqp-client"},
+            "5.39.0", context, original, candidate, diff,
+            [{"module_path": module}], [{"module_path": module}],
+        )
+        self.assertEqual(result["status"], "passed")
+        self.assertEqual(result["worker_scope"], "selected_modules_only")
 
     def test_candidate_graph_rejects_unrelated_dependency_change(self):
         purl = "pkg:maven/com.rabbitmq/amqp-client"

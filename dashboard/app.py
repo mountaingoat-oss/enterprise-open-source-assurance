@@ -2049,6 +2049,72 @@ def _build_graph_explorer_dependency_context(
     return context
 
 
+def _selected_module_worker_context(dependency_context: dict) -> dict:
+    """Project full assessment evidence to only explicitly selected remediation modules."""
+    if not isinstance(dependency_context, dict):
+        raise ValueError("Dependency context is missing")
+    selected_paths = dependency_context.get("selected_paths") or []
+    selected_modules = {
+        str(item.get("module_path") or "").strip()
+        for item in selected_paths if str(item.get("module_path") or "").strip()
+    }
+    if not selected_modules:
+        raise ValueError("No selected module paths are available for worker execution")
+    enumeration = dependency_context.get("path_enumeration") or {}
+    if not enumeration.get("complete", False) or enumeration.get("truncated"):
+        raise ValueError("Selected-module worker context requires complete occurrence enumeration")
+
+    selected_occurrences = [
+        item for item in (dependency_context.get("associated_occurrences") or [])
+        if str(item.get("module_path") or item.get("module_selector") or "").strip() in selected_modules
+        and str(item.get("resolution_status") or "").lower() == "selected"
+    ]
+    selected_occurrence_modules = {
+        str(item.get("module_path") or item.get("module_selector") or "").strip()
+        for item in selected_occurrences
+    }
+    if selected_occurrence_modules != selected_modules:
+        raise ValueError("Every selected module must have selected occurrence evidence")
+
+    baselines = dependency_context.get("baseline_graphs") or {}
+    selected_baselines = {}
+    for module_path in sorted(selected_modules):
+        baseline = baselines.get(module_path)
+        if not isinstance(baseline, dict):
+            raise ValueError("Assessment graph baseline is missing for selected module " + module_path)
+        selected_baselines[module_path] = baseline
+
+    associations = [
+        item for item in (dependency_context.get("module_associations") or [])
+        if str(item.get("module_selector") or (item.get("record") or {}).get("module_selector") or "").strip() in selected_modules
+    ]
+    return {
+        "schema": "eosa.selected-module-remediation-context.v1",
+        "assessment_id": dependency_context.get("assessment_id"),
+        "package_id": dependency_context.get("package_id"),
+        "purl": dependency_context.get("purl"),
+        "module_associations": associations,
+        "selected_paths": [
+            item for item in selected_paths
+            if str(item.get("module_path") or "").strip() in selected_modules
+        ],
+        "associated_occurrences": selected_occurrences,
+        "baseline_graphs": selected_baselines,
+        "path_enumeration": {
+            "complete": True,
+            "truncated": False,
+            "missing_occurrences": 0,
+            "occurrences_seen": len(selected_occurrences),
+        },
+        "scope": {
+            "mode": "selected_modules_only",
+            "selected_module_paths": sorted(selected_modules),
+            "worker_may_edit_only_selected_modules": True,
+        },
+        "graph_sources": dependency_context.get("graph_sources") or [],
+    }
+
+
 @app.post("/api/assessments/{assessment_id}/packages/{package_id}/compatibility")
 def create_compatibility_job(assessment_id: str, package_id: str,
                              request: CompatibilityJobRequest,
@@ -2184,9 +2250,14 @@ def create_compatibility_job(assessment_id: str, package_id: str,
             raise HTTPException(422, "Assessment must have exactly one validated source repository")
         source_repository = next(iter(repositories))
         job_id = str(uuid.uuid4())
+        try:
+            worker_dependency_context = _selected_module_worker_context(dependency_context)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
         initial = {"status": "queued", "candidate_version": request.candidate_version,
                    "source_commit": source_commit, "source_repository": source_repository,
                    "package": package, "dependency_context": dependency_context,
+                   "worker_dependency_context": worker_dependency_context,
                    "advisory_evidence": advisory_evidence,
                    "checks": {}, "recommendation": None}
         conn.execute(text("""INSERT INTO compatibility_jobs
@@ -2374,7 +2445,10 @@ def register_compatibility_workflow_start(job_id: str, payload: CompatibilityWor
                "candidate_version": row[2], "source_commit": row[3],
                "source_repository": document.get("source_repository"),
                "package": document.get("package"),
+               # Full context is returned for the Actions Summary; the worker gets
+               # a separate selected-module-only projection.
                "dependency_context": document.get("dependency_context"),
+               "worker_dependency_context": document.get("worker_dependency_context"),
                "advisory_evidence": document.get("advisory_evidence") or [],
                "worker_token": worker_token}
     return {"job_id": job_id, "status": "running", "workflow_run_id": payload.run_id, "job": job}
