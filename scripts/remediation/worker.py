@@ -522,52 +522,58 @@ def _osv_reassess(components: list[dict]) -> tuple[dict, dict]:
         check = _check("passed", f"No OSV matches returned for {queried} queried components; {skipped} components lacked a versioned PURL.")
     return report, check
 
-def _verify_maven_candidate_graph(package: dict, candidate: str, original: dict,
-                                 updated: dict, graph_diff: dict,
-                                 selected_modules: list[dict],
-                                 associated_modules: list[dict]) -> dict:
-    """Allow only the intended package-version change and prove selected resolution."""
+def _verify_maven_occurrence_targets(package: dict, candidate: str, dependency_context: dict,
+                                    candidate_graph: dict, selected_modules: list[dict],
+                                    associated_modules: list[dict]) -> dict:
+    """Verify selected occurrences move to candidate and omitted occurrences stay unchanged."""
     from scripts.vulnerability_applicability import _purl_identity
     target_identity = _purl_identity(str(package.get("purl") or ""))
     selected = {item["module_path"] for item in selected_modules}
     associated = {item["module_path"] for item in associated_modules}
     if not selected or not selected.issubset(associated):
-        raise RuntimeError("Selected remediation modules are not a subset of the complete associated validation scope")
-    for module in sorted(selected):
-        components = updated.get(module, {}).get("components", [])
-        versions = sorted({version for purl, version in components if _purl_identity(purl) == target_identity})
-        if versions != [candidate]:
-            raise RuntimeError("Candidate graph did not resolve exactly " + candidate + " for " + module + "; observed=" + repr(versions))
-    preserved = {}
-    for module in sorted(associated - selected):
-        before = sorted({version for purl, version in original.get(module, {}).get("components", [])
-                         if _purl_identity(purl) == target_identity})
-        after = sorted({version for purl, version in updated.get(module, {}).get("components", [])
-                        if _purl_identity(purl) == target_identity})
-        if before != after:
-            preserved[module] = {"before": before, "after": after}
-    if preserved:
-        raise RuntimeError("Omitted or non-target associated module occurrences changed unexpectedly: " + json.dumps(preserved)[:3000])
-    unexpected = {}
-    for module, diff in graph_diff.items():
-        changes = []
-        for item in diff.get("added", []):
-            if _purl_identity(item.get("purl", "")) != target_identity or item.get("version") != candidate:
-                changes.append({"kind": "added", **item})
-        for item in diff.get("removed", []):
-            if _purl_identity(item.get("purl", "")) != target_identity:
-                changes.append({"kind": "removed", **item})
-        for item in diff.get("version_changes", []):
-            if _purl_identity(item.get("purl", "")) != target_identity or item.get("to") != candidate:
-                changes.append({"kind": "version_changed", **item})
-        if changes: unexpected[module] = changes
-    if unexpected:
-        raise RuntimeError("Unexplained dependency graph changes: " + json.dumps(unexpected)[:3000])
+        raise RuntimeError("Selected modules are not a subset of the complete associated-module scope")
+    occurrences = dependency_context.get("associated_occurrences") or []
+    if not occurrences:
+        raise RuntimeError("Assessment contains no occurrence-level baseline evidence")
+    baseline_by_module = {}
+    for occurrence in occurrences:
+        module = str(occurrence.get("module_path") or occurrence.get("module_selector") or "")
+        status = str(occurrence.get("resolution_status") or "unknown").lower()
+        versions = {
+            str(node.get("version"))
+            for node in (occurrence.get("nodes") or [])
+            if _purl_identity(str(node.get("purl") or "")) == target_identity and node.get("version")
+        }
+        if module not in associated or not versions:
+            raise RuntimeError("Assessment baseline lacks package-version evidence for occurrence in " + (module or "unknown module"))
+        baseline_by_module.setdefault(module, []).append({"status": status, "versions": sorted(versions),
+                                                          "occurrence_index": occurrence.get("occurrence_index")})
+    missing = associated - set(baseline_by_module)
+    if missing:
+        raise RuntimeError("Assessment baseline is missing associated modules: " + ", ".join(sorted(missing)))
+    results = {}
+    for module in sorted(associated):
+        components = candidate_graph.get(module, {}).get("components", [])
+        resolved = sorted({version for purl, version in components if _purl_identity(purl) == target_identity})
+        expected = candidate if module in selected else sorted({
+            version for item in baseline_by_module[module] if item["status"] == "omitted"
+            for version in item["versions"]
+        })
+        if module in selected:
+            if resolved != [candidate]:
+                raise RuntimeError("Selected module " + module + " did not resolve exactly candidate " + candidate + "; observed=" + repr(resolved))
+        else:
+            if not expected:
+                raise RuntimeError("Non-target module " + module + " has no omitted-version baseline to preserve")
+            if resolved != expected:
+                raise RuntimeError("Omitted occurrence changed in " + module + "; expected=" + repr(expected) + "; observed=" + repr(resolved))
+        results[module] = {"selected": module in selected, "baseline_occurrences": baseline_by_module[module],
+                           "candidate_resolved_versions": resolved, "expected": expected}
     return {"status": "passed", "selected_modules": sorted(selected),
             "associated_modules": sorted(associated), "candidate_version": candidate,
-            "preserved_non_target_modules": sorted(associated - selected),
-            "unexpected_graph_changes": unexpected,
-            "summary": "Selected modules resolve the candidate and no unrelated graph changes were detected."}
+            "occurrence_results": results,
+            "summary": "Selected occurrence(s) resolve the candidate; omitted associated occurrence(s) retain their assessment versions."}
+
 
 
 def _log(message: str) -> None:
