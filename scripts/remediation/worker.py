@@ -219,10 +219,20 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
         for pom in chain:
             declarations.extend((pom, item) for item in _maven_dependency_declarations(pom, str(group), str(artifact)))
         if not declarations:
+            module_paths = [
+                [str(node.get("purl") or node.get("name") or "unknown") for node in (path.get("nodes") or [])]
+                for path in (dependency_context.get("selected_paths") or [])
+                if str(path.get("module_path") or "") == module["module_path"]
+                and any(str(node.get("purl") or "") == canonical_purl for node in (path.get("nodes") or []))
+            ]
+            rendered_paths = [" -> ".join(nodes) for nodes in module_paths[:10]]
+            path_detail = (" Graph-proven dependency path(s): " + " | ".join(rendered_paths)) if rendered_paths else " No complete dependency path was supplied."
             raise RuntimeError(
                 "Maven ownership is unproven for transitive package "
                 + str(group) + ":" + str(artifact) + " in " + module["module_path"]
-                + "; no direct or inherited declaration/property owner was found. "
+                + "; no direct or inherited declaration/property owner was found."
+                + path_detail
+                + " The path identifies the transitive chain, not an editable version owner. "
                 + "Refusing to inject a dependencyManagement override."
             )
         # Prefer the nearest declaration in the module's inheritance chain.
@@ -306,6 +316,8 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
                         '_owner_path': owner, '_property_name': property_name})
     # All owners and collateral consumers are proven before the first file is modified.
     for update in updates:
+        if update.get('change_type') == 'module_scoped_dependency_management_override':
+            continue
         _replace_maven_property(update['_owner_path'], update['_property_name'],
                                  update['previous_version'], version, root)
         update.pop('_owner_path', None)
