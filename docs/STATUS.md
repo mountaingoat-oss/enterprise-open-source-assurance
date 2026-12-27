@@ -50,3 +50,8 @@ The amqp-client validation after PRs #198 and #199 showed the intended evidence 
 - Missing/undetermined advisory evidence blocks source edits.
 - Maven transitive dependencies without a proven declaration/property owner fail closed; no speculative dependencyManagement override is inserted.
 - Shared-property collateral impact remains a follow-up requirement before shared-owner edits can be considered fully scoped.
+
+
+## Ordered compatibility execution correction
+
+The worker now preserves completed gate outcomes and evidence when a later stage stops. GitHub Actions no longer presents post-hoc JSON readers as independent gate execution steps; it publishes the authoritative worker decision after terminal result submission. Maven owner/collateral checks are preflighted before any POM edit. Transitive dependency paths are included in ownership diagnostics when no editable owner is proven; no speculative override is inserted.

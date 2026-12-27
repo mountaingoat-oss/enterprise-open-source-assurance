@@ -250,5 +250,30 @@ class CompatibilityWorkerUnitTests(unittest.TestCase):
                 worker._api_submit("https://eosa.invalid", "job-id", "token", {})
 
 
+    def test_main_preserves_passed_gate_when_later_gate_is_inconclusive(self):
+        import json
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            job_file = root / "job.json"
+            result_file = root / "result.json"
+            job_file.write_text(json.dumps({"candidate_version": "5.39.0", "source_commit": "a" * 40}))
+            def stop_at_ownership(job, state):
+                state["checks"]["advisory_eligibility"] = worker._check(
+                    "passed", "Both bound advisories affect installed version; candidate is safe.")
+                state["evidence"]["gate_1_advisory"] = {"status": "passed", "advisories": ["GHSA-one", "GHSA-two"]}
+                raise worker.GateExecutionError("ownership", "inconclusive", "No editable owner proven.")
+            with patch.dict(os.environ, {
+                "EOSA_JOB_DOCUMENT_FILE": str(job_file),
+                "EOSA_RESULT_FILE": str(result_file),
+            }, clear=False), patch.object(worker, "execute", side_effect=stop_at_ownership):
+                self.assertEqual(worker.main(), 0)
+            result = json.loads(result_file.read_text())
+            self.assertEqual(result["checks"]["advisory_eligibility"]["status"], "passed")
+            self.assertEqual(result["checks"]["ownership"]["status"], "inconclusive")
+            self.assertEqual(result["checks"]["execution_integrity"]["status"], "not_run")
+            self.assertEqual(result["evidence"]["gate_1_advisory"]["advisories"], ["GHSA-one", "GHSA-two"])
+            self.assertEqual(result["evidence"]["stopped_at_gate"], "ownership")
+
+
 if __name__ == "__main__":
     unittest.main()

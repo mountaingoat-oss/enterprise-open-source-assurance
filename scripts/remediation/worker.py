@@ -219,10 +219,20 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
         for pom in chain:
             declarations.extend((pom, item) for item in _maven_dependency_declarations(pom, str(group), str(artifact)))
         if not declarations:
+            module_paths = [
+                [str(node.get("purl") or node.get("name") or "unknown") for node in (path.get("nodes") or [])]
+                for path in (dependency_context.get("selected_paths") or [])
+                if str(path.get("module_path") or "") == module["module_path"]
+                and any(str(node.get("purl") or "") == canonical_purl for node in (path.get("nodes") or []))
+            ]
+            rendered_paths = [" -> ".join(nodes) for nodes in module_paths[:10]]
+            path_detail = (" Graph-proven dependency path(s): " + " | ".join(rendered_paths)) if rendered_paths else " No complete dependency path was supplied."
             raise RuntimeError(
                 "Maven ownership is unproven for transitive package "
                 + str(group) + ":" + str(artifact) + " in " + module["module_path"]
-                + "; no direct or inherited declaration/property owner was found. "
+                + "; no direct or inherited declaration/property owner was found."
+                + path_detail
+                + " The path identifies the transitive chain, not an editable version owner. "
                 + "Refusing to inject a dependencyManagement override."
             )
         # Prefer the nearest declaration in the module's inheritance chain.
@@ -300,10 +310,18 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
                 + ", ".join(external_consumers[:20])
                 + ". Refusing a shared-owner edit until collateral occurrences are explicitly validated."
             )
-        _replace_maven_property(owner, property_name, target['current'], version, root)
         updates.append({'pom': str(owner.relative_to(root)), 'property': property_name,
                         'previous_version': target['current'], 'candidate_version': version,
-                        'selected_modules': sorted(target['modules']), 'property_definitions': consumers})
+                        'selected_modules': sorted(target['modules']), 'property_definitions': consumers,
+                        '_owner_path': owner, '_property_name': property_name})
+    # All owners and collateral consumers are proven before the first file is modified.
+    for update in updates:
+        if update.get('change_type') == 'module_scoped_dependency_management_override':
+            continue
+        _replace_maven_property(update['_owner_path'], update['_property_name'],
+                                 update['previous_version'], version, root)
+        update.pop('_owner_path', None)
+        update.pop('_property_name', None)
     changed = _run(['git', 'status', '--porcelain'], root, 30)
     if not changed['output'].strip(): raise RuntimeError('Maven declaration update produced no source changes')
     evidence = {'maven_declarations': updates,
@@ -557,16 +575,18 @@ def _log(message: str) -> None:
     print("[EOSA] " + message, flush=True)
 
 
-def execute(job: dict) -> dict:
+def execute(job: dict, state: dict | None = None) -> dict:
     job_id, candidate = job["job_id"], job["candidate_version"]
     source_commit = job["source_commit"]
     repository = _safe_repo(job["source_repository"])
     package = job["package"]
     ecosystem = str(package.get("ecosystem") or package.get("type") or "").lower()
-    checks: dict[str, dict] = {}
+    state = state if state is not None else {}
+    checks: dict[str, dict] = state.setdefault("checks", {})
     resolved_components: list[dict] = []
-    evidence: dict = {"source_repository": repository, "source_commit": source_commit,
-                      "candidate_version": candidate, "ecosystem": ecosystem}
+    evidence: dict = state.setdefault("evidence", {})
+    evidence.update({"source_repository": repository, "source_commit": source_commit,
+                     "candidate_version": candidate, "ecosystem": ecosystem})
     _log(f"Starting compatibility execution for job {job_id}; candidate={candidate}; source={repository}@{source_commit}.")
     with tempfile.TemporaryDirectory(prefix="eosa-compat-") as temporary:
         _log("Step 1/7: checking out the pinned source repository and verifying the exact commit.")
@@ -739,10 +759,13 @@ def main() -> int:
     document_file = os.environ.get("EOSA_JOB_DOCUMENT_FILE")
     job = (json.loads(Path(document_file).read_text()) if document_file
            else json.loads(os.environ["EOSA_JOB_DOCUMENT"]))
+    state = {"checks": {}, "evidence": {}}
     try:
-        result = execute(job)
+        result = execute(job, state)
     except Exception as exc:
-        checks = {
+        checks = state["checks"]
+        evidence = state["evidence"]
+        defaults = {
             "advisory_eligibility": _check("not_run", "Advisory gate did not run."),
             "ownership": _check("not_run", "Ownership gate did not run."),
             "execution_integrity": _check("not_run", "Execution integrity gate did not run."),
@@ -752,13 +775,17 @@ def main() -> int:
             "unit_tests": _check("not_run", "Tests did not run."),
             "security_reassessment": _check("not_run", "Fresh SBOM/security reassessment did not run."),
         }
+        for name, value in defaults.items():
+            checks.setdefault(name, value)
         if isinstance(exc, GateExecutionError):
             checks[exc.gate] = _check(exc.status, str(exc))
+            evidence["stopped_at_gate"] = exc.gate
         else:
-            checks["dependency_resolution"] = _check("inconclusive", str(exc))
+            checks.setdefault("dependency_resolution", _check("inconclusive", str(exc)))
+            evidence["execution_error"] = str(exc)[:2000]
         result = {"candidate_version": job.get("candidate_version"),
                   "source_commit": job.get("source_commit"),
-                  "checks": checks, "evidence": {"execution_error": str(exc)[:2000]}}
+                  "checks": checks, "evidence": evidence}
     result_file = os.environ.get("EOSA_RESULT_FILE")
     if result_file:
         Path(result_file).write_text(json.dumps(result, indent=2, sort_keys=True))
