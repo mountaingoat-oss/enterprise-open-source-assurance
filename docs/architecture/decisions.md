@@ -153,3 +153,27 @@ The legacy `eosa-worker-dispatcher` Deployment in namespace `eosa-workers` was s
 **Status:** Implemented with hardening gap.
 
 The GitHub App installation token is used by the API to dispatch the workflow. A shared callback bearer secret authenticates workflow-start/failure callbacks. The API issues a separate short-lived, job-scoped worker token for result submission and stores only its hash. Do not conflate these credentials. The shared callback secret is a current trust-boundary limitation; GitHub OIDC token verification remains a hardening item. Never put credential values in repository documentation, logs, or artifacts.
+
+
+## D-025 — Remediation is advisory-scoped, occurrence-aware, and reuses assessment evidence
+
+**Status:** Accepted product and architecture decision; implementation work remains.
+
+EOSA is an advisory-driven remediation platform, not a general dependency-upgrade bot. A dependency occurrence is eligible for a POM edit only when (1) its installed version is affected by an applicable selected advisory, (2) the occurrence is selected/effective in the dependency graph, and (3) the actual Maven declaration/property owner is proven and its full impact scope is understood. A newer published version or a graph version difference alone is not a reason to upgrade.
+
+**Reuse existing evidence; do not reinvent it.** Remediation Intelligence and the assessment already expose canonical package identity and installed version, package/advisory matches and affected-version evidence, candidate versions with per-advisory assessments and publication metadata, and Dependency Graph Explorer module/occurrence/path/resolution evidence. Compatibility jobs should bind immutable references or snapshots/digests of these records. Do not build parallel advisory matching, candidate ranking, canonical inventory, or dependency graph implementations. The worker may independently verify facts against the pinned source and resolved Maven trees.
+
+**Occurrence and edit rules**
+- Selected and advisory-affected occurrences may be considered for remediation after ownership is proven.
+- Omitted/conflicting occurrences remain evidence and validation scope, not automatic edit targets.
+- Selected but advisory-unaffected occurrences must not be upgraded.
+- A shared upstream owner must be evaluated against every path/module it controls. If its change would affect omitted or unaffected occurrences, prove that the collateral effect is acceptable and record it; otherwise make no edit and return inconclusive.
+- Never use a blind module-level dependencyManagement override to compensate for unknown transitive ownership.
+
+**Conflict-analysis rule:** expected, advisory-driven version changes are not conflicts merely because original and candidate graphs differ. Conflict analysis must detect unintended mediation, incompatible constraints, unresolved dependencies, unexpected additions/removals and collateral changes. Preserve and explain expected graph changes separately from actual conflicts.
+
+**Compatibility job contract gap:** current job creation accepts the candidate version and captures canonical dependency context, but must also bind the selected advisory IDs and the candidate's per-advisory affected/fixed assessment (or immutable evidence references/digests). The worker must not reconstruct advisory scope later from mutable dashboard state. Missing or ambiguous advisory evidence is inconclusive.
+
+**Reference case:** com.rabbitmq:amqp-client in NiFi. nifi-graph-processors is the selected occurrence; nifi-code-coverage is omitted/conflicting. The selected occurrence is the only initial edit candidate, and only if affected by the selected advisory. The omitted occurrence remains in validation scope. A shared upstream owner cannot be changed without proving and recording its impact on both paths.
+
+See [Compatibility validation contract](compatibility-validation-v1.md) for the six-stage execution model, reuse map, eligibility matrix, conflict semantics and required evidence.
