@@ -318,6 +318,40 @@ class CompatibilityWorkerUnitTests(unittest.TestCase):
         )
         self.assertEqual(versions, {"5.35.0"})
 
+    def test_matching_versionless_purl_uses_maven_coordinate_version(self):
+        module = "nifi-extension-bundles/nifi-graph-bundle/nifi-graph-processors"
+        occurrences = [{
+            "module_path": module,
+            "resolution_status": "selected",
+            "occurrence_index": 260,
+            "nodes": [{
+                "purl": "pkg:maven/com.rabbitmq/amqp-client",
+                "version": None,
+                "coordinate": "com.rabbitmq:amqp-client:jar:5.35.0:test",
+            }],
+        }]
+        versions = worker._assessment_occurrence_versions(
+            occurrences, module, "pkg:maven/com.rabbitmq/amqp-client@5.35.0",
+            "com.rabbitmq", "amqp-client",
+        )
+        self.assertEqual(versions, {"5.35.0"})
+
+    def test_matching_purl_rejects_conflicting_maven_coordinate_identity(self):
+        module = "selected"
+        occurrences = [{
+            "module_path": module,
+            "nodes": [{
+                "purl": "pkg:maven/com.rabbitmq/amqp-client",
+                "version": None,
+                "coordinate": "org.example:other-library:jar:5.35.0:test",
+            }],
+        }]
+        with self.assertRaisesRegex(RuntimeError, "conflicting PURL and Maven coordinate identity"):
+            worker._assessment_occurrence_versions(
+                occurrences, module, "pkg:maven/com.rabbitmq/amqp-client@5.35.0",
+                "com.rabbitmq", "amqp-client",
+            )
+
     def test_selected_occurrence_baseline_matches_versioned_purl(self):
         occurrences = [{
             "module_path": "selected",
