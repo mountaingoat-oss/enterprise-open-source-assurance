@@ -1,8 +1,8 @@
 """Disposable EOSA compatibility worker.
 
-Runs only inside a Kubernetes Job created by the trusted dispatcher. It checks out
-an immutable public source revision, applies one candidate update, executes the
-project toolchain, generates a fresh SBOM, queries OSV, and submits evidence.
+Runs in an isolated Docker container on a GitHub Actions hosted runner. It checks
+out a pinned source revision, enforces remediation gates, applies and verifies a
+candidate update, builds/tests the project, reassesses security, and submits evidence.
 """
 from __future__ import annotations
 
@@ -32,6 +32,14 @@ def _run(command: list[str], cwd: Path, timeout: int = 1800) -> dict:
         if isinstance(output, bytes):
             output = output.decode("utf-8", "replace")
         return {"returncode": 124, "output": str(output)[-30000:] + "\nCommand timed out"}
+
+
+class GateExecutionError(RuntimeError):
+    """A remediation gate stopped execution before downstream work was safe."""
+    def __init__(self, gate: str, status: str, message: str):
+        super().__init__(message)
+        self.gate = gate
+        self.status = status
 
 
 def _check(status: str, summary: str, evidence: list[str] | None = None) -> dict:
@@ -572,13 +580,18 @@ def execute(job: dict) -> dict:
         _log(f"Source checkout verified at {actual}. Detected ecosystem: {ecosystem}.")
         _log("GATE 1 — validating exact package/advisory identity and candidate applicability.")
         from scripts.remediation.eligibility import evaluate_remediation_eligibility
-        eligibility = evaluate_remediation_eligibility(package, candidate, job.get("advisory_evidence") or [])
-        checks["advisory_eligibility"] = _check("passed" if eligibility.get("eligible") else "inconclusive",
+        try:
+            eligibility = evaluate_remediation_eligibility(package, candidate, job.get("advisory_evidence") or [])
+        except Exception as exc:
+            raise GateExecutionError("advisory_eligibility", "inconclusive", str(exc)) from exc
+        advisory_status = "passed" if eligibility.get("eligible") else (
+            "failed" if eligibility.get("status") in {"not_eligible", "affected"} else "inconclusive")
+        checks["advisory_eligibility"] = _check(advisory_status,
             eligibility.get("reason") or "Advisory eligibility evaluated.", [json.dumps(eligibility)[:1800]])
-        evidence["gate_1_advisory"] = {"status": checks["advisory_eligibility"]["status"], **eligibility}
+        evidence["gate_1_advisory"] = {"status": advisory_status, **eligibility}
         if not eligibility.get("eligible"):
-            raise RuntimeError("Remediation is " + str(eligibility.get("status") or "inconclusive")
-                + ": " + str(eligibility.get("reason") or "advisory evidence gate did not pass"))
+            raise GateExecutionError("advisory_eligibility", advisory_status,
+                str(eligibility.get("reason") or "Advisory evidence did not establish installed impact and candidate safety"))
         _log("GATE 1 PASSED — advisory impact and candidate safety established.")
         if ecosystem in {"maven", "mvn"} or str(package.get("purl") or "").startswith("pkg:maven/"):
             dependency_context = job.get("dependency_context") or {}
@@ -595,6 +608,18 @@ def execute(job: dict) -> dict:
             evidence["original_dependency_graph"] = original_graph
             evidence["original_dependency_resolution"] = original_logs
             evidence["remediation_eligibility"] = eligibility
+            _log("GATE 2 — proving Maven declaration/property ownership and checking all collateral consumers before candidate edits.")
+            try:
+                update, update_evidence = _update_maven(root, package, candidate, dependency_context)
+            except Exception as exc:
+                raise GateExecutionError("ownership", "inconclusive", str(exc)) from exc
+            checks["ownership"] = _check("passed",
+                "All selected Maven occurrences have proven editable owners; out-of-scope shared consumers were checked.",
+                [json.dumps(update_evidence.get("maven_declarations") or [])[:1800]])
+            evidence["gate_2_ownership"] = {"status": "passed", **update_evidence}
+            evidence["candidate_update"] = update["output"][-10000:]
+            evidence.update(update_evidence)
+            _log("GATE 2 PASSED — candidate source edit applied only after ownership preflight.")
             _log("Step 4/7: resolving candidate dependency graphs and comparing them with the original graphs.")
             candidate_graph, candidate_logs = _maven_module_snapshot(root, associated_modules)
             evidence["candidate_dependency_graph"] = candidate_graph
@@ -605,8 +630,11 @@ def execute(job: dict) -> dict:
                 for purl, resolved_version in snapshot["components"]:
                     resolved_components.append({"type": "library", "name": purl.rsplit("/", 1)[-1].split("@", 1)[0], "version": resolved_version, "purl": purl, "bom-ref": purl, "scope": "required"})
             checks["dependency_resolution"] = _check("passed", "Maven dependency trees resolved for all canonical selected modules.", [json.dumps(candidate_logs)[:12000]])
-            integrity = _verify_maven_candidate_graph(package, candidate, original_graph, candidate_graph,
-                graph_diff, selected_modules, associated_modules)
+            try:
+                integrity = _verify_maven_candidate_graph(package, candidate, original_graph, candidate_graph,
+                    graph_diff, selected_modules, associated_modules)
+            except Exception as exc:
+                raise GateExecutionError("execution_integrity", "failed", str(exc)) from exc
             evidence["gate_3_execution_integrity"] = integrity
             checks["execution_integrity"] = _check("passed", integrity["summary"], [json.dumps(integrity)[:1800]])
             changed = any(bool(item["added"] or item["removed"] or item["version_changes"]) for item in graph_diff.values())
@@ -640,7 +668,10 @@ def execute(job: dict) -> dict:
             checks["unit_tests"] = _check(test_status, "Module-scoped Maven tests: reports=" + str(report_count) + "; tests=" + str(test_count) + ".", [json.dumps(test_results)[:18000]])
         elif ecosystem == "npm" or str(package.get("purl") or "").startswith("pkg:npm/"):
             _log("GATE 2 — proving direct manifest ownership before npm lockfile update.")
-            update = _update_npm(root, package, candidate)
+            try:
+                update = _update_npm(root, package, candidate)
+            except Exception as exc:
+                raise GateExecutionError("ownership", "inconclusive", str(exc)) from exc
             evidence["candidate_update"] = update["output"][-10000:]
             checks["ownership"] = _check("passed", "Package is directly declared in the root manifest; speculative overrides are disabled.", ["package.json"])
             evidence["gate_2_ownership"] = {"status": "passed", "manifest": "package.json", "ownership": "direct"}
@@ -704,24 +735,32 @@ def main() -> int:
     try:
         result = execute(job)
     except Exception as exc:
+        checks = {
+            "advisory_eligibility": _check("not_run", "Advisory gate did not run."),
+            "ownership": _check("not_run", "Ownership gate did not run."),
+            "execution_integrity": _check("not_run", "Execution integrity gate did not run."),
+            "dependency_resolution": _check("not_run", "Dependency resolution did not run."),
+            "dependency_conflicts": _check("not_run", "Conflict analysis did not run."),
+            "build": _check("not_run", "Build did not run."),
+            "unit_tests": _check("not_run", "Tests did not run."),
+            "security_reassessment": _check("not_run", "Fresh SBOM/security reassessment did not run."),
+        }
+        if isinstance(exc, GateExecutionError):
+            checks[exc.gate] = _check(exc.status, str(exc))
+        else:
+            checks["dependency_resolution"] = _check("inconclusive", str(exc))
         result = {"candidate_version": job.get("candidate_version"),
                   "source_commit": job.get("source_commit"),
-                  "checks": {
-                      "advisory_eligibility": _check("inconclusive", str(exc)),
-                      "ownership": _check("not_run", "Ownership gate did not complete."),
-                      "execution_integrity": _check("not_run", "Candidate graph integrity gate did not run."),
-                      "dependency_resolution": _check("inconclusive", str(exc)),
-                      "dependency_conflicts": _check("inconclusive", "Execution stopped before dependency conflict analysis."),
-                      "build": _check("not_run", "Execution stopped before build."),
-                      "unit_tests": _check("not_run", "Execution stopped before tests."),
-                      "security_reassessment": _check("not_run", "Execution stopped before fresh SBOM/OSV reassessment."),
-                  }, "evidence": {"execution_error": str(exc)[:2000]}}
+                  "checks": checks, "evidence": {"execution_error": str(exc)[:2000]}}
     result_file = os.environ.get("EOSA_RESULT_FILE")
     if result_file:
         Path(result_file).write_text(json.dumps(result, indent=2, sort_keys=True))
     try:
         _log("Submitting structured check results and evidence to the EOSA API.")
         _api_submit(api_url, job["job_id"], token, result)
+        submitted_marker = os.environ.get("EOSA_SUBMITTED_FILE")
+        if submitted_marker:
+            Path(submitted_marker).write_text("submitted\\n")
         _log("EOSA API accepted the compatibility result submission.")
         return 0
     except Exception as exc:
