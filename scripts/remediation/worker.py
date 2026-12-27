@@ -557,16 +557,18 @@ def _log(message: str) -> None:
     print("[EOSA] " + message, flush=True)
 
 
-def execute(job: dict) -> dict:
+def execute(job: dict, state: dict | None = None) -> dict:
     job_id, candidate = job["job_id"], job["candidate_version"]
     source_commit = job["source_commit"]
     repository = _safe_repo(job["source_repository"])
     package = job["package"]
     ecosystem = str(package.get("ecosystem") or package.get("type") or "").lower()
-    checks: dict[str, dict] = {}
+    state = state if state is not None else {}
+    checks: dict[str, dict] = state.setdefault("checks", {})
     resolved_components: list[dict] = []
-    evidence: dict = {"source_repository": repository, "source_commit": source_commit,
-                      "candidate_version": candidate, "ecosystem": ecosystem}
+    evidence: dict = state.setdefault("evidence", {})
+    evidence.update({"source_repository": repository, "source_commit": source_commit,
+                     "candidate_version": candidate, "ecosystem": ecosystem})
     _log(f"Starting compatibility execution for job {job_id}; candidate={candidate}; source={repository}@{source_commit}.")
     with tempfile.TemporaryDirectory(prefix="eosa-compat-") as temporary:
         _log("Step 1/7: checking out the pinned source repository and verifying the exact commit.")
@@ -739,10 +741,13 @@ def main() -> int:
     document_file = os.environ.get("EOSA_JOB_DOCUMENT_FILE")
     job = (json.loads(Path(document_file).read_text()) if document_file
            else json.loads(os.environ["EOSA_JOB_DOCUMENT"]))
+    state = {"checks": {}, "evidence": {}}
     try:
-        result = execute(job)
+        result = execute(job, state)
     except Exception as exc:
-        checks = {
+        checks = state["checks"]
+        evidence = state["evidence"]
+        defaults = {
             "advisory_eligibility": _check("not_run", "Advisory gate did not run."),
             "ownership": _check("not_run", "Ownership gate did not run."),
             "execution_integrity": _check("not_run", "Execution integrity gate did not run."),
@@ -752,13 +757,17 @@ def main() -> int:
             "unit_tests": _check("not_run", "Tests did not run."),
             "security_reassessment": _check("not_run", "Fresh SBOM/security reassessment did not run."),
         }
+        for name, value in defaults.items():
+            checks.setdefault(name, value)
         if isinstance(exc, GateExecutionError):
             checks[exc.gate] = _check(exc.status, str(exc))
+            evidence["stopped_at_gate"] = exc.gate
         else:
-            checks["dependency_resolution"] = _check("inconclusive", str(exc))
+            checks.setdefault("dependency_resolution", _check("inconclusive", str(exc)))
+            evidence["execution_error"] = str(exc)[:2000]
         result = {"candidate_version": job.get("candidate_version"),
                   "source_commit": job.get("source_commit"),
-                  "checks": checks, "evidence": {"execution_error": str(exc)[:2000]}}
+                  "checks": checks, "evidence": evidence}
     result_file = os.environ.get("EOSA_RESULT_FILE")
     if result_file:
         Path(result_file).write_text(json.dumps(result, indent=2, sort_keys=True))
