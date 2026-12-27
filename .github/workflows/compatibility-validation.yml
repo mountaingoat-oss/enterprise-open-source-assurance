@@ -128,8 +128,8 @@ jobs:
               output.append("- No top-level advisory-specific fields were supplied in the job document.")
           output += ["", "## Change plan — what will and will not be updated", ""]
           output += [
-              "| Module | Occurrence | Current version | Candidate version | Graph selection | Planned treatment |",
-              "|---|---:|---|---|---|---|",
+              "| Module | Occurrence | Installed | Proposed | Decision |",
+              "|:--|--:|--:|--:|:--|",
           ]
 
           occurrences = dependency.get("associated_occurrences") or []
@@ -163,19 +163,25 @@ jobs:
                   continue
               seen_rows.add(row_key)
               safe = lambda value: str(value).replace("|", "\\\\|").replace("\\n", " ")
+              short_module = module.rstrip("/").split("/")[-1]
+              if status == "selected":
+                  decision = "Candidate in scope*"
+              elif status == "omitted":
+                  decision = "No change"
+              else:
+                  decision = "No change (" + status + ")"
               output.append(
-                  "| " + safe(module) + " | " + safe(index if index is not None else "—")
+                  "| " + safe(short_module) + " | " + safe(index if index is not None else "—")
                   + " | " + safe(current) + " | " + safe(candidate_display)
-                  + " | " + safe(status) + " | " + safe(treatment)
-                  + (("; omission: " + safe(omitted)) if omitted else "") + " |"
+                  + " | " + safe(decision) + " |"
               )
           if not occurrences:
               output.append("| No occurrence data supplied | — | — | — | unknown | No update decision can be shown |")
           output += [
               "",
-              "**Interpretation:** selected occurrences are the only ones currently in candidate-update scope. Omitted and unknown occurrences are shown as unchanged. Selection does not prove advisory eligibility or ownership; execution evidence must establish those.",
+              "**Important:** “Candidate in scope” is a proposed action, not a completed update. Advisory eligibility and declaration ownership must still be verified by the worker. Omitted and unknown occurrences are not targeted.",
               "",
-              "### Module-level summary",
+              "### Module details",
               "",
           ]
           by_module = {}
@@ -189,9 +195,9 @@ jobs:
           for module, counts in sorted(by_module.items()):
               reasons = "; ".join(sorted(counts["reasons"])) or "none"
               output.append(
-                  "- **" + module + ":** " + str(counts["selected"]) + " selected, "
-                  + str(counts["omitted"]) + " omitted, " + str(counts["other"])
-                  + " unknown/other; omission reasons: " + reasons
+                  "- **" + module + "** — " + str(counts["selected"]) + " selected; "
+                  + str(counts["omitted"]) + " omitted; " + str(counts["other"])
+                  + " unknown/other. Omission reason: " + reasons + "."
               )
           output += ["", "## Full dependency context", ""]
           render(dependency, 0)
@@ -219,8 +225,7 @@ jobs:
           Path(os.environ["GITHUB_STEP_SUMMARY"]).write_text(markdown)
           print("EOSA remediation context received from API")
           print("A readable, structured version of the actual API context has been added to the GitHub Actions run summary.")
-          for line in output:
-              print(line)
+          print("Readable remediation context and change-impact table written to the GitHub Actions run summary.")
           PY
 
       - name: Build isolated compatibility worker image
