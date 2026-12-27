@@ -1,6 +1,6 @@
 # Project Status
 
-**As of:** 2026-12-24  
+**As of:** 2026-12-27  
 **Baseline:** Repository main branch reviewed for the consolidated architecture documentation.
 
 ## Current product architecture
@@ -14,7 +14,7 @@ EOSA now has an integrated assessment and dashboard prototype:
 - Maven impact analysis maps findings to exact module-local selected dependency paths while preserving omitted/conflicting occurrences. npm module attribution exists; equivalent npm impact analysis remains incomplete.
 - Authenticated chunked ingestion feeds the FastAPI dashboard/API. PostgreSQL stores assessment/finding data, graph snapshots, and the derived inventory/advisory read model.
 - Finding disposition and remediation lifecycle are separate. Candidate version discovery is separate from compatibility validation.
-- A K3s dispatcher creates disposable compatibility worker Jobs. The API does not execute application build scripts.
+- Compatibility jobs are dispatched by the API to the central GitHub Actions workflow through a GitHub App. A GitHub-hosted runner builds and executes the isolated worker container; the API does not execute application build scripts. The legacy K3s dispatcher is inactive/rollback-only.
 - API and worker container images are built/published separately.
 
 See [Consolidated EOSA Architecture](architecture/eosa-architecture.md) and [Architecture Decision Register](architecture/decisions.md) for the complete architecture, diagrams, decision rationale, and implementation matrix.
@@ -55,3 +55,14 @@ The amqp-client validation after PRs #198 and #199 showed the intended evidence 
 ## Ordered compatibility execution correction
 
 The worker now preserves completed gate outcomes and evidence when a later stage stops. GitHub Actions no longer presents post-hoc JSON readers as independent gate execution steps; it publishes the authoritative worker decision after terminal result submission. Maven owner/collateral checks are preflighted before any POM edit. Transitive dependency paths are included in ownership diagnostics when no editable owner is proven; no speculative override is inserted.
+
+
+## 2026-12-27 — Compatibility workflow architecture and gate lifecycle
+
+PR #207 (merge commit `bd63e4206370f3b69f75704a29dc34648a9ed5ec`) is the current documentation/implementation baseline for ordered compatibility execution. API dispatches central GitHub Actions; Actions builds the isolated worker image and runs it on a GitHub-hosted runner. The worker writes terminal `result.json`; a separate Actions step submits it to EOSA; Actions then publishes the summary/artifact and enforces the final decision. K3s dispatcher/Job execution is inactive and rollback-only.
+
+The worker owns the actual ordered decisions: (1) exact advisory eligibility, (2) dependency declaration/property ownership plus collateral-consumer preflight, (3) candidate graph integrity, followed by dependency resolution/conflict checks, affected-module builds/tests and fresh SBOM/security reassessment. Completed gate evidence is preserved if a later gate stops; unreached checks are `not_run`. API acceptance and green workflow completion are not remediation passes. Missing/inconclusive evidence is never a pass; human approval remains mandatory.
+
+Maven owner/collateral scope must be fully preflighted before the first POM edit. A transitive dependency path is diagnostic evidence, not proof of an editable owner. No speculative module-level `dependencyManagement` override is allowed. The NiFi `com.rabbitmq:amqp-client` transitive owner remains unresolved; the next real-job test must verify Gate 1 evidence survives a Gate 2 stop and that no source edit occurs when ownership is inconclusive.
+
+See [Compatibility validation contract](architecture/compatibility-validation-v1.md), [Consolidated architecture](architecture/eosa-architecture.md), and [Decision register D-028](architecture/decisions.md).
