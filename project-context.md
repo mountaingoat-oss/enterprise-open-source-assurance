@@ -211,3 +211,18 @@ Expected advisory-driven version changes are not conflicts merely because the de
 For com.rabbitmq:amqp-client, nifi-graph-processors is the selected occurrence and nifi-code-coverage is omitted/conflicting. The selected occurrence is the initial edit candidate only if the installed version is affected by the selected advisory. The omitted module remains in validation scope. If a shared upstream owner changes both paths, EOSA must prove and record the impact on both; otherwise it must not edit.
 
 Normative details: [Compatibility validation contract](docs/architecture/compatibility-validation-v1.md), [Architecture decision register D-025](docs/architecture/decisions.md).
+
+## 2026-12-27 — Scope evidence and canonical/graph separation
+
+**Implemented in PR #200**
+
+- Dependency occurrence scope is extracted from explicit graph edge scope, edge attributes, or the trailing scope in the raw Maven target coordinate. Canonical association scope is a fallback only.
+- Raw Maven scopes such as compile and test are retained. Missing scope is not inferred.
+- The same scope extraction applies to target occurrences and related-version context-only occurrences.
+- Regression coverage verifies that a selected occurrence still reports compile when the edge's explicit scope field is absent but its target coordinate carries the Maven scope.
+
+**Evidence-model clarification (PRs #197–#199)**
+
+Canonical inventory determines which package versions exist and where they are associated. The dependency graph enriches those canonical associations with exact paths, occurrence indices, dependency scope, and selected/omitted resolution status. Related package versions are retained as context-only evidence and never become remediation targets. The amqp-client reference validation now shows the omitted 5.35.0 path and selected 5.38.0 competing path in nifi-code-coverage, plus the selected 5.35.0 occurrence in nifi-graph-processors.
+
+This confirms the dependency-context presentation for the reference case. It does not establish advisory applicability, declaration ownership, safe edit scope, or compatibility; those remain separate gates.
