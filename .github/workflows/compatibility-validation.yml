@@ -347,6 +347,7 @@ jobs:
             -e EOSA_ALLOWED_SOURCE_REPOSITORIES \
             -e EOSA_JOB_DOCUMENT_FILE=/run/eosa/job.json \
             -e EOSA_RESULT_FILE=/run/eosa-result/result.json \
+            -e EOSA_SUBMITTED_FILE=/run/eosa-result/submitted \
             -v "${RUNNER_TEMP}/eosa-job.json:/run/eosa/job.json:ro" \
             -v "${RUNNER_TEMP}/eosa-result:/run/eosa-result" \
             eosa-compatibility-worker:run
@@ -428,8 +429,42 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
+      - name: Enforce final remediation decision
+        if: always()
+        env:
+          EOSA_RESULT_FILE: ${{ runner.temp }}/eosa-result/result.json
+          EOSA_SUBMITTED_FILE: ${{ runner.temp }}/eosa-result/submitted
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! -s "${EOSA_RESULT_FILE}" || ! -s "${EOSA_SUBMITTED_FILE}" ]]; then
+            echo "::error title=EOSA execution failure::No successfully submitted worker result is available."
+            exit 1
+          fi
+          python - <<'PY'
+          import json, os, sys
+          from pathlib import Path
+          result = json.loads(Path(os.environ["EOSA_RESULT_FILE"]).read_text())
+          checks = result.get("checks") or {}
+          required = ["advisory_eligibility", "ownership", "execution_integrity",
+                      "dependency_resolution", "dependency_conflicts", "build",
+                      "unit_tests", "security_reassessment"]
+          states = {name: str((checks.get(name) or {}).get("status") or "not_run").lower() for name in required}
+          failed = [name for name, state in states.items() if state == "failed"]
+          incomplete = [name for name, state in states.items() if state != "passed" and state != "failed"]
+          if failed:
+              print("::error title=EOSA remediation rejected::Failed checks: " + ", ".join(failed))
+              print("The worker submitted its result successfully; this is a remediation decision, not an infrastructure failure.")
+              sys.exit(1)
+          if incomplete:
+              print("::warning title=EOSA remediation inconclusive::Checks not passed: " + ", ".join(incomplete))
+              print("The worker submitted its result successfully; missing evidence is not a pass.")
+              sys.exit(1)
+          print("All required remediation gates and execution checks passed. Eligible for human review; not an automatic source merge.")
+          PY
+
       - name: Report runner failure to EOSA
-        if: failure() || cancelled()
+        if: (failure() || cancelled()) && !hashFiles(format('{0}/eosa-result/submitted', runner.temp))
         continue-on-error: true
         env:
           EOSA_API_URL: ${{ vars.EOSA_API_URL }}
