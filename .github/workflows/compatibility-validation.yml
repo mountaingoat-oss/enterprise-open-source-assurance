@@ -339,14 +339,74 @@ jobs:
         run: |
           set -euo pipefail
           : "${EOSA_ALLOWED_SOURCE_REPOSITORIES:?Repository secret EOSA_ALLOWED_SOURCE_REPOSITORIES is required}"
+          mkdir -p "${RUNNER_TEMP}/eosa-result"
           docker run --rm \
             --memory=7g --cpus=2 \
             -e EOSA_API_URL \
             -e EOSA_JOB_TOKEN \
             -e EOSA_ALLOWED_SOURCE_REPOSITORIES \
             -e EOSA_JOB_DOCUMENT_FILE=/run/eosa/job.json \
+            -e EOSA_RESULT_FILE=/run/eosa-result/result.json \
             -v "${RUNNER_TEMP}/eosa-job.json:/run/eosa/job.json:ro" \
+            -v "${RUNNER_TEMP}/eosa-result:/run/eosa-result" \
             eosa-compatibility-worker:run
+
+      - name: Publish remediation gate results
+        if: always()
+        env:
+          EOSA_RESULT_FILE: ${{ runner.temp }}/eosa-result/result.json
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! -s "${EOSA_RESULT_FILE}" ]]; then
+            { echo '## EOSA remediation gate results'; echo; echo '**Overall decision: INCONCLUSIVE**'; echo; echo 'Worker produced no structured result. No gate is assumed to have passed.'; } >> "$GITHUB_STEP_SUMMARY"
+            echo '::error title=EOSA validation result missing::Worker did not produce structured gate results.'
+            exit 0
+          fi
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          result = json.loads(Path(os.environ['EOSA_RESULT_FILE']).read_text())
+          checks = result.get('checks') or {}
+          gates = [('advisory_eligibility','Gate 1 — Advisory eligibility','Exact package identity, installed-version impact and candidate safety for every bound advisory.'),('ownership','Gate 2 — Dependency ownership','Proven declaration/property owner and collateral-consumer scope.'),('execution_integrity','Gate 3 — Execution integrity','Candidate graph verification and preservation of omitted/non-target occurrences.') ]
+          downstream = [('dependency_resolution','Dependency resolution'),('dependency_conflicts','Dependency conflict analysis'),('build','Build'),('unit_tests','Unit tests'),('security_reassessment','Fresh SBOM and security reassessment')]
+          allowed = {'passed','failed','inconclusive','not_run','not_configured'}
+          def state(name):
+              value = str((checks.get(name) or {}).get('status') or 'not_run').lower()
+              return value if value in allowed else 'unknown'
+          required = [state(name) for name,_,_ in gates] + [state(name) for name,_ in downstream]
+          overall = 'FAILED' if 'failed' in required else ('INCONCLUSIVE — NOT APPROVED' if any(x in {'not_run','not_configured','inconclusive','unknown'} for x in required) else 'PASSED — ELIGIBLE FOR REVIEW')
+          lines = ['# EOSA remediation gate results','',f'**Overall decision: {overall}**','','> Worker structured result submitted to EOSA. A green Actions workflow does not override this remediation decision.','','## Decision gates','','| Gate | Status | Summary |','|:--|:--:|:--|']
+          for name,title,purpose in gates:
+              check = checks.get(name) or {}
+              summary = str(check.get('summary') or 'No result supplied').replace('|','\\|').replace('\n',' ')
+              lines.append(f'| **{title}**<br>{purpose} | **{state(name).upper()}** | {summary} |')
+          lines += ['','## Execution checks','','| Check | Status | Summary |','|:--|:--:|:--|']
+          for name,title in downstream:
+              check = checks.get(name) or {}
+              summary = str(check.get('summary') or 'No result supplied').replace('|','\\|').replace('\n',' ')
+              lines.append(f'| {title} | **{state(name).upper()}** | {summary} |')
+          evidence = result.get('evidence') or {}
+          if evidence.get('execution_error'): lines += ['','## Execution error','','```text',str(evidence['execution_error'])[:3000],'```']
+          sbom = evidence.get('fresh_sbom') or {}
+          if sbom: lines += ['',f"Fresh SBOM: {sbom.get('component_count','unknown')} components · SHA-256 {sbom.get('sha256','not supplied')}"]
+          lines += ['',f"Source commit: {result.get('source_commit','not supplied')}",'']
+          Path(os.environ['GITHUB_STEP_SUMMARY']).write_text('\n'.join(lines))
+          for name,title,_ in gates:
+              value = state(name); summary = str((checks.get(name) or {}).get('summary') or 'No result supplied').replace('\n',' ')[:500]
+              command = 'error' if value == 'failed' else ('warning' if value != 'passed' else 'notice')
+              print(f'::{command} title={title}::{value.upper()}: {summary}')
+          print('EOSA overall decision: ' + overall)
+          PY
+
+      - name: Upload structured remediation gate evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eosa-remediation-gate-results-${{ inputs.job_id }}
+          path: ${{ runner.temp }}/eosa-result/result.json
+          if-no-files-found: warn
+          retention-days: 30
 
       - name: Report runner failure to EOSA
         if: failure() || cancelled()
