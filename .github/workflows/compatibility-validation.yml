@@ -335,7 +335,7 @@ jobs:
       - name: Build isolated compatibility worker image
         run: docker build --pull -f dashboard/worker.Dockerfile -t eosa-compatibility-worker:run .
 
-      - name: Execute compatibility validation
+      - name: Execute ordered compatibility gates (worker owns gate decisions)
         env:
           EOSA_ALLOWED_SOURCE_REPOSITORIES: ${{ secrets.EOSA_ALLOWED_SOURCE_REPOSITORIES }}
         run: |
@@ -377,7 +377,7 @@ jobs:
           printf 'submitted\\n' > "${EOSA_SUBMITTED_FILE}"
           echo "EOSA accepted the terminal compatibility result."
 
-      - name: Publish remediation gate results
+      - name: Publish authoritative gate summary
         if: always()
         env:
           EOSA_RESULT_FILE: ${{ runner.temp }}/eosa-result/result.json
@@ -402,7 +402,7 @@ jobs:
               return value if value in allowed else 'unknown'
           required = [state(name) for name,_,_ in gates] + [state(name) for name,_ in downstream]
           overall = 'FAILED' if 'failed' in required else ('INCONCLUSIVE — NOT APPROVED' if any(x in {'not_run','not_configured','inconclusive','unknown'} for x in required) else 'PASSED — ELIGIBLE FOR REVIEW')
-          lines = ['# EOSA remediation gate results','',f'**Overall decision: {overall}**','','> Worker structured result submitted to EOSA. A green Actions workflow does not override this remediation decision.','','## Decision gates','','| Gate | Status | Summary |','|:--|:--:|:--|']
+          lines = ['# EOSA remediation gate results','',f'**Overall decision: {overall}**','',' > Gate statuses below come from worker execution, not from reporting-step completion. A green Actions workflow does not override this remediation decision.','','## Decision gates','','| Gate | Status | Summary |','|:--|:--:|:--|']
           for name,title,purpose in gates:
               check = checks.get(name) or {}
               summary = str(check.get('summary') or 'No result supplied').replace('|','\\|').replace('\n',' ')
@@ -425,26 +425,6 @@ jobs:
           print('EOSA overall decision: ' + overall)
           PY
 
-      - name: Gate 1 — Advisory eligibility
-        if: always()
-        env:
-          EOSA_RESULT_FILE: ${{ runner.temp }}/eosa-result/result.json
-          EOSA_CHECK: advisory_eligibility
-        run: python -c "import json,os,pathlib,sys; p=pathlib.Path(os.environ['EOSA_RESULT_FILE']); d=json.loads(p.read_text()) if p.is_file() else {}; v=(d.get('checks') or {}).get(os.environ['EOSA_CHECK']) or {}; s=str(v.get('status','not_run')).lower(); print('::'+('notice' if s=='passed' else 'error' if s=='failed' else 'warning')+' title=Gate 1 — Advisory eligibility::'+s.upper()+' — '+str(v.get('summary','No result supplied'))); sys.exit(0 if s=='passed' else 1)"
-
-      - name: Gate 2 — Dependency ownership
-        if: always()
-        env:
-          EOSA_RESULT_FILE: ${{ runner.temp }}/eosa-result/result.json
-          EOSA_CHECK: ownership
-        run: python -c "import json,os,pathlib,sys; p=pathlib.Path(os.environ['EOSA_RESULT_FILE']); d=json.loads(p.read_text()) if p.is_file() else {}; v=(d.get('checks') or {}).get(os.environ['EOSA_CHECK']) or {}; s=str(v.get('status','not_run')).lower(); print('::'+('notice' if s=='passed' else 'error' if s=='failed' else 'warning')+' title=Gate 2 — Dependency ownership::'+s.upper()+' — '+str(v.get('summary','No result supplied'))); sys.exit(0 if s=='passed' else 1)"
-
-      - name: Gate 3 — Execution integrity
-        if: always()
-        env:
-          EOSA_RESULT_FILE: ${{ runner.temp }}/eosa-result/result.json
-          EOSA_CHECK: execution_integrity
-        run: python -c "import json,os,pathlib,sys; p=pathlib.Path(os.environ['EOSA_RESULT_FILE']); d=json.loads(p.read_text()) if p.is_file() else {}; v=(d.get('checks') or {}).get(os.environ['EOSA_CHECK']) or {}; s=str(v.get('status','not_run')).lower(); print('::'+('notice' if s=='passed' else 'error' if s=='failed' else 'warning')+' title=Gate 3 — Execution integrity::'+s.upper()+' — '+str(v.get('summary','No result supplied'))); sys.exit(0 if s=='passed' else 1)"
       - name: Upload structured remediation gate evidence
         if: always()
         uses: actions/upload-artifact@v4
