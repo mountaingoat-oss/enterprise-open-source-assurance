@@ -292,6 +292,32 @@ class CompatibilityWorkerUnitTests(unittest.TestCase):
         )
         self.assertEqual(versions, {"5.35.0"})
 
+    def test_selected_occurrence_baseline_reads_maven_coordinate_when_purl_and_version_are_null(self):
+        occurrences = [{
+            "module_path": "nifi-extension-bundles/nifi-graph-bundle/nifi-graph-processors",
+            "resolution_status": "selected",
+            "occurrence_index": 260,
+            "nodes": [
+                {"purl": None, "version": None,
+                 "coordinate": "org.apache.nifi:nifi-graph-processors:pom:2.14.0-SNAPSHOT"},
+                {"purl": None, "version": None,
+                 "coordinate": "org.apache.nifi:nifi-graph-test-clients:jar:2.14.0-SNAPSHOT:compile"},
+                {"purl": None, "version": None,
+                 "coordinate": "org.janusgraph:janusgraph-core:jar:1.3.0-20261028-235300.a59ae8d:compile"},
+                {"purl": None, "version": None,
+                 "coordinate": "io.dropwizard.metrics:metrics-graphite:jar:4.2.40:compile"},
+                {"purl": None, "version": None,
+                 "coordinate": "com.rabbitmq:amqp-client:jar:5.35.0:compile"},
+            ],
+        }]
+        versions = worker._assessment_occurrence_versions(
+            occurrences,
+            "nifi-extension-bundles/nifi-graph-bundle/nifi-graph-processors",
+            "pkg:maven/com.rabbitmq/amqp-client@5.35.0",
+            "com.rabbitmq", "amqp-client",
+        )
+        self.assertEqual(versions, {"5.35.0"})
+
     def test_selected_occurrence_baseline_matches_versioned_purl(self):
         occurrences = [{
             "module_path": "selected",
