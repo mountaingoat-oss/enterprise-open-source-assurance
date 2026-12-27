@@ -58,41 +58,102 @@ jobs:
         run: |
           set -euo pipefail
           python - <<'PY'
-          import json, os
+          import json, os, re
           from pathlib import Path
 
           job = json.loads(Path(os.environ["EOSA_JOB_FILE"]).read_text())
+          output = []
+          sensitive = {"worker_token", "callback_token", "authorization", "token", "secret"}
+
+          def label(value):
+              value = re.sub(r"([a-z0-9])([A-Z])", r"\\1 \\2", str(value))
+              return value.replace("_", " ").strip().capitalize()
+
+          def render(value, depth=0, key=None):
+              indent = "  " * depth
+              if isinstance(value, dict):
+                  if not value:
+                      output.append(indent + "- " + label(key or "Details") + ": none supplied")
+                  for child_key, child_value in value.items():
+                      if str(child_key).lower() in sensitive:
+                          continue
+                      title = label(child_key)
+                      if isinstance(child_value, (dict, list)):
+                          output.append(indent + "- **" + title + "**")
+                          render(child_value, depth + 1, child_key)
+                      else:
+                          shown = "not supplied" if child_value is None or child_value == "" else str(child_value)
+                          output.append(indent + "- **" + title + ":** " + shown.replace("\\n", " "))
+              elif isinstance(value, list):
+                  if not value:
+                      output.append(indent + "- None supplied")
+                  for index, item in enumerate(value, 1):
+                      if isinstance(item, (dict, list)):
+                          output.append(indent + "- **Item " + str(index) + "**")
+                          render(item, depth + 1, key)
+                      else:
+                          output.append(indent + "- " + str(item))
+              else:
+                  output.append(indent + "- " + str(value))
+
           package = job.get("package") or {}
-          context = job.get("dependency_context") or {}
-          selected = context.get("selected_paths") or []
-          associated = context.get("associated_occurrences") or []
-          print("::group::EOSA remediation context received from API")
-          print("Job ID:             " + str(job.get("job_id", "unknown")))
-          print("Source repository:  " + str(job.get("source_repository", "unknown")))
-          print("Source commit:      " + str(job.get("source_commit", "unknown")))
-          print("Package:            " + str(package.get("name") or package.get("artifact") or package.get("purl") or "unknown"))
-          print("Package PURL:       " + str(package.get("purl", "not supplied")))
-          print("Installed version:  " + str(package.get("version") or package.get("installed_version") or "not supplied"))
-          print("Candidate version:  " + str(job.get("candidate_version", "unknown")))
-          print("Selected paths:     " + str(len(selected)))
-          print("Associated occurrences (including omitted): " + str(len(associated)))
-          print("Dependency context keys: " + ", ".join(sorted(context.keys())))
-          print("Sanitized job document (worker token excluded):")
-          print(json.dumps(job, indent=2, sort_keys=True))
-          print("::endgroup::")
-          print("::group::What happens next")
-          for step in (
+          dependency = job.get("dependency_context") or {}
+          output += [
+              "# EOSA — Remediation context received",
+              "",
+              "> Actual values retrieved from the EOSA API for this validation job. Secrets and worker credentials are excluded.",
+              "",
+              "## Job and source",
+              "",
+          ]
+          core = {
+              "Job ID": job.get("job_id"),
+              "Assessment ID": job.get("assessment_id"),
+              "Source repository": job.get("source_repository"),
+              "Pinned source commit": job.get("source_commit"),
+              "Candidate version": job.get("candidate_version"),
+          }
+          for k, v in core.items():
+              output.append(f"- **{k}:** {v if v not in (None, '') else 'Not supplied'}")
+          output += ["", "## Package", ""]
+          render(package, 0)
+          output += ["", "## Advisory and remediation scope", ""]
+          advisory_keys = [k for k in job if any(term in k.lower() for term in ("advis", "candidate", "rationale", "remediat", "eligib"))]
+          if advisory_keys:
+              for k in advisory_keys:
+                  if k.lower() not in sensitive:
+                      output.append("- **" + label(k) + "**")
+                      render(job[k], 1, k)
+          else:
+              output.append("- No top-level advisory-specific fields were supplied in the job document.")
+          output += ["", "## Dependency context", ""]
+          render(dependency, 0)
+          excluded = {"job_id", "assessment_id", "source_repository", "source_commit", "candidate_version", "package", "dependency_context"}
+          other = {k:v for k,v in job.items() if k not in excluded and str(k).lower() not in sensitive}
+          if other:
+              output += ["", "## Other API-supplied context", ""]
+              render(other, 0)
+          output += [
+              "",
+              "## Execution plan",
+              "",
               "1. Build the isolated EOSA compatibility worker image.",
-              "2. Check out the exact source commit captured by EOSA.",
-              "3. Resolve dependency ownership and apply the candidate only within the eligible remediation scope.",
+              "2. Check out and verify the exact source commit captured by EOSA.",
+              "3. Resolve Maven/npm dependency ownership and apply the candidate update within the supplied scope.",
               "4. Compare original and candidate dependency graphs.",
               "5. Build and test all associated application modules.",
               "6. Generate a fresh SBOM and reassess vulnerabilities.",
               "7. Submit structured results and evidence to the EOSA API.",
-              "8. Review the final compatibility decision in Remediation Intelligence."
-          ):
-              print(step)
-          print("::endgroup::")
+              "8. Review the final compatibility decision in Remediation Intelligence.",
+              "",
+              "_This is the API payload as received; it does not imply that every planned execution gate is already implemented or passed._",
+          ]
+          markdown = "\\n".join(output) + "\\n"
+          Path(os.environ["GITHUB_STEP_SUMMARY"]).write_text(markdown)
+          print("EOSA remediation context received from API")
+          print("A readable, structured version of the actual API context has been added to the GitHub Actions run summary.")
+          for line in output:
+              print(line)
           PY
 
       - name: Build isolated compatibility worker image
