@@ -630,6 +630,8 @@ def _verify_maven_occurrence_targets(package: dict, candidate: str, dependency_c
     """Verify selected occurrences move to candidate and omitted occurrences stay unchanged."""
     from scripts.vulnerability_applicability import _purl_identity
     target_identity = _purl_identity(str(package.get("purl") or ""))
+    package_namespace = str(package.get("namespace") or package.get("group") or "")
+    package_name = str(package.get("name") or package.get("artifact_id") or "")
     selected = {item["module_path"] for item in selected_modules}
     worker_scope = {item["module_path"] for item in associated_modules}
     if not selected or worker_scope != selected:
@@ -644,13 +646,12 @@ def _verify_maven_occurrence_targets(package: dict, candidate: str, dependency_c
     for occurrence in occurrences:
         module = str(occurrence.get("module_path") or occurrence.get("module_selector") or "")
         status = str(occurrence.get("resolution_status") or "unknown").lower()
-        versions = {
-            str(node.get("version"))
-            for node in (occurrence.get("nodes") or [])
-            if _purl_identity(str(node.get("purl") or "")) == target_identity and node.get("version")
-        }
-        if module not in selected or not versions:
-            raise RuntimeError("Selected-module assessment baseline lacks package-version evidence for occurrence in " + (module or "unknown module"))
+        versions = _assessment_occurrence_versions(
+            [occurrence], module, str(package.get("purl") or ""),
+            package_namespace, package_name
+        )
+        if module not in selected or status != "selected" or not versions:
+            raise RuntimeError("Selected-module assessment baseline lacks selected package-version evidence for occurrence in " + (module or "unknown module"))
         baseline_by_module.setdefault(module, []).append({"status": status, "versions": sorted(versions),
                                                           "occurrence_index": occurrence.get("occurrence_index")})
     missing = selected - set(baseline_by_module)
