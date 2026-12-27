@@ -214,24 +214,24 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
         raise ValueError('Maven package is missing groupId or artifactId')
     targets = {}
     for module in selected_modules:
-        module_occurrences = [
-            item for item in (dependency_context.get("associated_occurrences") or [])
-            if str(item.get("module_path") or item.get("module_selector") or "") == module["module_path"]
-        ]
-        if not module_occurrences or any(
-            str(item.get("resolution_status") or "").lower() != "selected"
-            for item in module_occurrences
-        ):
-            raise RuntimeError(
-                "Selected module " + module["module_path"]
-                + " contains omitted or unresolved occurrences of the same package; "
-                + "a module-scoped edit could affect occurrences outside the selected remediation scope."
-            )
         chain = _maven_parent_chain(root, Path(module['pom']))
         declarations = []
         for pom in chain:
             declarations.extend((pom, item) for item in _maven_dependency_declarations(pom, str(group), str(artifact)))
         if not declarations:
+            module_occurrences = [
+                item for item in (dependency_context.get("associated_occurrences") or [])
+                if str(item.get("module_path") or item.get("module_selector") or "") == module["module_path"]
+            ]
+            if not module_occurrences or any(
+                str(item.get("resolution_status") or "").lower() != "selected"
+                for item in module_occurrences
+            ):
+                raise RuntimeError(
+                    "Maven ownership is unproven for transitive package "
+                    + str(group) + ":" + str(artifact) + " in " + module["module_path"]
+                    + "; module-scoped override is unsafe because this module contains omitted or unresolved occurrences."
+                )
             # A module-scoped dependencyManagement entry is permitted only when the
             # assessment proves the complete occurrence set and every occurrence
             # in this selected module is itself selected for remediation.
