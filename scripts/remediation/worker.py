@@ -739,8 +739,6 @@ def main() -> int:
     document_file = os.environ.get("EOSA_JOB_DOCUMENT_FILE")
     job = (json.loads(Path(document_file).read_text()) if document_file
            else json.loads(os.environ["EOSA_JOB_DOCUMENT"]))
-    api_url = os.environ["EOSA_API_URL"]
-    token = os.environ["EOSA_JOB_TOKEN"]
     try:
         result = execute(job)
     except Exception as exc:
