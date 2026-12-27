@@ -391,14 +391,10 @@ def _update_npm(root: Path, package: dict, version: str) -> dict:
     document = json.loads(manifest.read_text())
     dependency_sections = ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
     found = any(name in (document.get(section) or {}) for section in dependency_sections)
-    if found:
-        update = _run(["npm", "install", "--package-lock-only", "--ignore-scripts",
-                       "--save-exact", f"{name}@{version}"], root, 900)
-    else:
-        overrides = document.setdefault("overrides", {})
-        overrides[name] = version
-        manifest.write_text(json.dumps(document, indent=2) + "\n")
-        update = _run(["npm", "install", "--package-lock-only", "--ignore-scripts"], root, 900)
+    if not found:
+        raise RuntimeError("npm ownership is unproven: package is not declared directly in the root manifest; refusing to add a speculative override")
+    update = _run(["npm", "install", "--package-lock-only", "--ignore-scripts",
+                   "--save-exact", f"{name}@{version}"], root, 900)
     if update["returncode"] != 0:
         raise RuntimeError("npm candidate update failed: " + update["output"][-3000:])
     return update
@@ -566,6 +562,16 @@ def execute(job: dict) -> dict:
         evidence["checked_out_commit"] = actual
 
         _log(f"Source checkout verified at {actual}. Detected ecosystem: {ecosystem}.")
+        _log("GATE 1 — validating exact package/advisory identity and candidate applicability.")
+        from scripts.remediation.eligibility import evaluate_remediation_eligibility
+        eligibility = evaluate_remediation_eligibility(package, candidate, job.get("advisory_evidence") or [])
+        checks["advisory_eligibility"] = _check("passed" if eligibility.get("eligible") else "inconclusive",
+            eligibility.get("reason") or "Advisory eligibility evaluated.", [json.dumps(eligibility)[:1800]])
+        evidence["gate_1_advisory"] = {"status": checks["advisory_eligibility"]["status"], **eligibility}
+        if not eligibility.get("eligible"):
+            raise RuntimeError("Remediation is " + str(eligibility.get("status") or "inconclusive")
+                + ": " + str(eligibility.get("reason") or "advisory evidence gate did not pass"))
+        _log("GATE 1 PASSED — advisory impact and candidate safety established.")
         if ecosystem in {"maven", "mvn"} or str(package.get("purl") or "").startswith("pkg:maven/"):
             dependency_context = job.get("dependency_context") or {}
             selected_modules = _selected_maven_modules(root, dependency_context)
@@ -580,26 +586,7 @@ def execute(job: dict) -> dict:
             original_graph, original_logs = _maven_module_snapshot(root, associated_modules)
             evidence["original_dependency_graph"] = original_graph
             evidence["original_dependency_resolution"] = original_logs
-            _log("Step 3/7: verifying advisory applicability and candidate safety before any source edit.")
-            from scripts.remediation.eligibility import evaluate_remediation_eligibility
-            eligibility = evaluate_remediation_eligibility(
-                package, candidate, job.get("advisory_evidence") or []
-            )
             evidence["remediation_eligibility"] = eligibility
-            checks["advisory_eligibility"] = _check("passed" if eligibility.get("eligible") else "inconclusive",
-                eligibility.get("reason") or "Advisory eligibility evaluated.", [json.dumps(eligibility)[:1800]])
-            evidence["gate_1_advisory"] = {"status": checks["advisory_eligibility"]["status"], **eligibility}
-            if not eligibility.get("eligible"):
-                raise RuntimeError("Remediation is " + str(eligibility.get("status") or "inconclusive")
-                    + ": " + str(eligibility.get("reason") or "advisory evidence gate did not pass"))
-            _log("GATE 1 PASSED — advisory impact and candidate safety established.")
-            _log("GATE 2 — resolving declaration/property owners and collateral consumers.")
-            update, declaration = _update_maven(root, package, candidate, dependency_context)
-            evidence["candidate_update"] = update["output"][-10000:]
-            evidence.update(declaration)
-            checks["ownership"] = _check("passed", "Selected module owners resolved and out-of-scope property consumers rejected.", [json.dumps(declaration)[:1800]])
-            evidence["gate_2_ownership"] = {"status": "passed", "owners": declaration.get("maven_declarations", [])}
-            _log("GATE 2 PASSED — owner and consumer-scope checks completed.")
             _log("Step 4/7: resolving candidate dependency graphs and comparing them with the original graphs.")
             candidate_graph, candidate_logs = _maven_module_snapshot(root, associated_modules)
             evidence["candidate_dependency_graph"] = candidate_graph
@@ -644,8 +631,11 @@ def execute(job: dict) -> dict:
             test_status = "failed" if test_failed else ("passed" if report_count and test_count else "not_configured")
             checks["unit_tests"] = _check(test_status, "Module-scoped Maven tests: reports=" + str(report_count) + "; tests=" + str(test_count) + ".", [json.dumps(test_results)[:18000]])
         elif ecosystem == "npm" or str(package.get("purl") or "").startswith("pkg:npm/"):
+            _log("GATE 2 — proving direct manifest ownership before npm lockfile update.")
             update = _update_npm(root, package, candidate)
             evidence["candidate_update"] = update["output"][-10000:]
+            checks["ownership"] = _check("passed", "Package is directly declared in the root manifest; speculative overrides are disabled.", ["package.json"])
+            evidence["gate_2_ownership"] = {"status": "passed", "manifest": "package.json", "ownership": "direct"}
             install = _run(["npm", "ci", "--ignore-scripts"], root, 1800)
             checks["dependency_resolution"] = _check("passed" if install["returncode"] == 0 else "failed",
                 "npm ci completed." if install["returncode"] == 0 else "npm dependency installation failed.",
