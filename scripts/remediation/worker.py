@@ -503,6 +503,16 @@ def _verify_maven_candidate_graph(package: dict, candidate: str, original: dict,
         versions = sorted({version for purl, version in components if _purl_identity(purl) == target_identity})
         if versions != [candidate]:
             raise RuntimeError("Candidate graph did not resolve exactly " + candidate + " for " + module + "; observed=" + repr(versions))
+    preserved = {}
+    for module in sorted(associated - selected):
+        before = sorted({version for purl, version in original.get(module, {}).get("components", [])
+                         if _purl_identity(purl) == target_identity})
+        after = sorted({version for purl, version in updated.get(module, {}).get("components", [])
+                        if _purl_identity(purl) == target_identity})
+        if before != after:
+            preserved[module] = {"before": before, "after": after}
+    if preserved:
+        raise RuntimeError("Omitted or non-target associated module occurrences changed unexpectedly: " + json.dumps(preserved)[:3000])
     unexpected = {}
     for module, diff in graph_diff.items():
         changes = []
@@ -520,6 +530,7 @@ def _verify_maven_candidate_graph(package: dict, candidate: str, original: dict,
         raise RuntimeError("Unexplained dependency graph changes: " + json.dumps(unexpected)[:3000])
     return {"status": "passed", "selected_modules": sorted(selected),
             "associated_modules": sorted(associated), "candidate_version": candidate,
+            "preserved_non_target_modules": sorted(associated - selected),
             "unexpected_graph_changes": unexpected,
             "summary": "Selected modules resolve the candidate and no unrelated graph changes were detected."}
 
