@@ -1804,6 +1804,43 @@ def _build_graph_explorer_dependency_context(
             metadata["complete"] = False
             continue
         module = _dependency_module(assessment_id, selector, conn)
+        # Capture the assessment's immutable resolved graph as the worker baseline.
+        # The worker must not rerun Maven against the original source merely to
+        # reconstruct evidence that already belongs to this assessment.
+        baseline_nodes = []
+        baseline_unmapped = 0
+        for baseline_node in module.get("nodes", []):
+            if not isinstance(baseline_node, dict):
+                continue
+            baseline_purl = str(baseline_node.get("purl") or "")
+            baseline_version = str(baseline_node.get("version") or "")
+            if baseline_purl and baseline_version:
+                if "@" not in baseline_purl:
+                    baseline_purl += "@" + baseline_version
+                baseline_nodes.append({"purl": baseline_purl, "version": baseline_version})
+            else:
+                coordinate = str(baseline_node.get("coordinate") or "")
+                parts = coordinate.split(":")
+                if len(parts) in (5, 6):
+                    group, artifact = parts[0], parts[1]
+                    version_value = parts[-2]
+                    if group and artifact and version_value:
+                        from urllib.parse import quote
+                        baseline_nodes.append({
+                            "purl": "pkg:maven/" + quote(group, safe="") + "/" + quote(artifact, safe="") + "@" + quote(version_value, safe=""),
+                            "version": version_value,
+                        })
+                    else:
+                        baseline_unmapped += 1
+                elif baseline_node.get("purl") or baseline_node.get("package_name"):
+                    baseline_unmapped += 1
+        context.setdefault("baseline_graphs", {})[selector] = {
+            "components": sorted({(item["purl"], item["version"]) for item in baseline_nodes}),
+            "node_count": len(module.get("nodes", [])),
+            "mapped_component_count": len(baseline_nodes),
+            "unmapped_dependency_count": baseline_unmapped,
+            "source_commit": graph_commit,
+        }
         nodes = {str(node.get("coordinate")): node for node in module.get("nodes", [])
                  if isinstance(node, dict) and node.get("coordinate")}
         targets = [
