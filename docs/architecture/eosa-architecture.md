@@ -327,3 +327,14 @@ PR #184's CI, API image publish, and worker image publish workflows passed. API 
 ### Legacy K3s compatibility components
 
 The dispatcher/Job topology described in earlier sections and in `k3s-compatibility-workers.md` is historical/rollback-only for the current deployment. Do not use it as the active architecture description. The worker Dockerfile and worker implementation remain reused by the GitHub-hosted runner workflow.
+
+
+## Advisory-driven compatibility remediation — decision update (2026-12-27)
+
+Compatibility validation follows D-025 and the normative [compatibility validation contract](compatibility-validation-v1.md). EOSA must not act as a general dependency-upgrade bot: a version change is eligible only to remediate an applicable advisory affecting the selected dependency occurrence, and only after the actual declaration/property owner and its impact scope are proven.
+
+The Remediation Intelligence page is already the evidence workbench. It exposes assessment/package context, advisory matches and version applicability, candidate versions with per-advisory assessments and publication metadata, and module/dependency occurrence evidence. Compatibility validation must consume and bind this existing evidence rather than reimplementing advisory matching, candidate ranking, inventory reconciliation, or graph exploration. The durable job must capture the selected advisory scope and candidate evidence (or immutable references/digests) in addition to its current candidate version, source commit and dependency context. The current create-job request's candidate-version-only contract is a known gap.
+
+The execution gate is the conjunction of advisory applicability, selected/effective occurrence status, and proven declaration ownership. Omitted/conflicting occurrences and selected-but-unaffected occurrences are not edit targets. All associated modules remain relevant to validation so collateral changes can be detected. A shared upstream owner may be changed only after its effect on every controlled path/module is established and recorded; otherwise the worker must make no edit and return inconclusive.
+
+Expected advisory-driven version changes are not dependency conflicts solely because the original and candidate graphs differ. Conflict analysis must identify unintended mediation, incompatible constraints, unresolved dependencies and collateral graph changes. The compatibility contract defines the six stages, reuse map, eligibility matrix and per-occurrence audit evidence.
