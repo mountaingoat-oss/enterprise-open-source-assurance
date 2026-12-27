@@ -219,22 +219,58 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
         for pom in chain:
             declarations.extend((pom, item) for item in _maven_dependency_declarations(pom, str(group), str(artifact)))
         if not declarations:
-            module_paths = [
-                [str(node.get("purl") or node.get("name") or "unknown") for node in (path.get("nodes") or [])]
-                for path in (dependency_context.get("selected_paths") or [])
-                if str(path.get("module_path") or "") == module["module_path"]
-                and any(str(node.get("purl") or "") == canonical_purl for node in (path.get("nodes") or []))
+            # A module-scoped dependencyManagement entry is permitted only when the
+            # assessment proves the complete occurrence set and every occurrence
+            # in this selected module is itself selected for remediation.
+            module_occurrences = [
+                item for item in (dependency_context.get("associated_occurrences") or [])
+                if str(item.get("module_path") or item.get("module_selector") or "") == module["module_path"]
             ]
-            rendered_paths = [" -> ".join(nodes) for nodes in module_paths[:10]]
-            path_detail = (" Graph-proven dependency path(s): " + " | ".join(rendered_paths)) if rendered_paths else " No complete dependency path was supplied."
-            raise RuntimeError(
-                "Maven ownership is unproven for transitive package "
-                + str(group) + ":" + str(artifact) + " in " + module["module_path"]
-                + "; no direct or inherited declaration/property owner was found."
-                + path_detail
-                + " The path identifies the transitive chain, not an editable version owner. "
-                + "Refusing to inject a dependencyManagement override."
-            )
+            if not module_occurrences or any(
+                str(item.get("resolution_status") or "").lower() != "selected"
+                for item in module_occurrences
+            ):
+                raise RuntimeError(
+                    "Maven ownership is unproven for transitive package "
+                    + str(group) + ":" + str(artifact) + " in " + module["module_path"]
+                    + "; module-scoped override is unsafe because the complete occurrence set "
+                    + "does not show every occurrence in this module as selected."
+                )
+            baseline_versions = {
+                str(node.get("version"))
+                for item in module_occurrences
+                for node in (item.get("nodes") or [])
+                if str(node.get("purl") or "") == canonical_purl and node.get("version")
+            }
+            installed = str(package.get("version") or package.get("installed_version") or "")
+            if not installed or baseline_versions != {installed}:
+                raise RuntimeError(
+                    "Maven selected occurrence baseline is ambiguous in " + module["module_path"]
+                    + "; expected installed version " + installed + " but captured " + repr(sorted(baseline_versions))
+                )
+            module_pom = Path(module["pom"]).resolve()
+            inheriting_modules = []
+            for candidate_pom in root.rglob("pom.xml"):
+                if "target" in candidate_pom.parts or candidate_pom.resolve() == module_pom:
+                    continue
+                try:
+                    if module_pom in _maven_parent_chain(root, candidate_pom):
+                        inheriting_modules.append(str(candidate_pom.parent.relative_to(root)))
+                except (RuntimeError, ET.ParseError, ValueError):
+                    continue
+            if inheriting_modules:
+                raise RuntimeError(
+                    "Cannot safely scope Maven override to " + module["module_path"]
+                    + "; its POM is inherited by other reactor modules: "
+                    + ", ".join(sorted(inheriting_modules)[:20])
+                )
+            target_key = (str(module_pom), "__scoped_override__:" + str(group) + ":" + str(artifact))
+            targets[target_key] = {
+                "pom": module_pom, "property": None, "current": installed,
+                "modules": {module["module_path"]}, "scoped_override": True,
+                "declaration_pom": module_pom,
+            }
+            continue
         # Prefer the nearest declaration in the module's inheritance chain.
         declaration_pom, declaration = declarations[0]
         raw_version = declaration.get('version') or ''
@@ -317,6 +353,9 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
     # All owners and collateral consumers are proven before the first file is modified.
     for update in updates:
         if update.get('change_type') == 'module_scoped_dependency_management_override':
+            _add_maven_dependency_management_override(
+                root / update['pom'], str(group), str(artifact), version
+            )
             continue
         _replace_maven_property(update['_owner_path'], update['_property_name'],
                                  update['previous_version'], version, root)
