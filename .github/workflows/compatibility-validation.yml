@@ -107,6 +107,8 @@ jobs:
               "",
               "> Actual values retrieved from the EOSA API for this validation job. Secrets and worker credentials are excluded.",
               "",
+              "**Worker scope:** selected remediation module(s) only. Omitted modules and their dependency paths are retained by EOSA but are not sent to the worker.",
+              "",
               "## Job and source",
               "",
           ]
