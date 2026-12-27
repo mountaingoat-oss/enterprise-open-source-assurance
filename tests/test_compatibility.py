@@ -7,6 +7,9 @@ class CompatibilityEvaluationTests(unittest.TestCase):
     def setUp(self):
         self.commit = "a" * 40
         self.checks = {
+            "advisory_eligibility": {"status": "passed"},
+            "ownership": {"status": "passed"},
+            "execution_integrity": {"status": "passed"},
             "dependency_resolution": {"status": "passed"},
             "dependency_conflicts": {"status": "passed"},
             "build": {"status": "passed"},
