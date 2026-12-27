@@ -232,7 +232,7 @@ async function watchCompatibilityJob(jobId,note,button,version){
    const result=job.result||{},checks=result.checks||{},runUrl=githubRunUrl(job);
    const checkRows=Object.entries(checks).map(([name,value])=>"<li>"+esc(name.replaceAll("_"," "))+": <b>"+esc(value.status||"unknown")+"</b> — "+esc(value.summary||"")+"</li>").join("");
    const runLink=runUrl?"<br><a class='ri-link' href='"+esc(runUrl)+"' target='_blank' rel='noopener noreferrer'>Open GitHub Actions run ↗</a>":"";
-   note.innerHTML="<b>Compatibility validation · "+esc(version)+"</b><br>Status: "+esc(job.status)+"<br>"+esc(workflowState(job))+"<br>Job: "+esc(jobId)+"<br>Source commit: "+esc(job.source_commit)+runLink+(checkRows?"<ul>"+checkRows+"</ul>":"")+(result.evidence?.fresh_sbom?"<small>Fresh SBOM: "+esc(result.evidence.fresh_sbom.component_count)+" components · SHA-256 "+esc(result.evidence.fresh_sbom.sha256)+"</small>":"");
+   note.innerHTML="<b>Compatibility validation · "+esc(version)+"</b><br>Status: "+esc(job.status)+"<br>"+esc(workflowState(job))+"<br>Job: "+esc(jobId)+"<br>Source commit: "+esc(job.source_commit)+runLink+renderGatePanel(checks,result.evidence||{})+(checkRows?"<details class='ri-evidence-section'><summary>All validation checks</summary><ul>"+checkRows+"</ul></details>":"")+(result.evidence?.fresh_sbom?"<small>Fresh SBOM: "+esc(result.evidence.fresh_sbom.component_count)+" components · SHA-256 "+esc(result.evidence.fresh_sbom.sha256)+"</small>":"");
    if(terminal.has(job.status)){
     button.textContent=job.status==="passed"?"Validation passed":job.status==="failed"?"Validation failed":job.status==="inconclusive"?"Needs review":"Passed with warnings";
     button.disabled=true;return;
@@ -268,7 +268,9 @@ function gateStatus(check,evidence){
  return ["passed","failed","inconclusive","not_run"].includes(raw)?raw:"unknown";
 }
 function renderGateCard(definition,checks,evidence){
- const check=checks[definition.id]||null,gateEvidence=evidence["gate_"+definition.id]||evidence[definition.id]||null;
+ const check=checks[definition.id]||null;
+ const evidenceKey={advisory_eligibility:"gate_1_advisory",ownership:"gate_2_ownership",execution_integrity:"gate_3_execution_integrity"}[definition.id];
+ const gateEvidence=evidence[evidenceKey]||evidence[definition.id]||null;
  const status=gateStatus(check,gateEvidence);
  const summary=check?.summary||gateEvidence?.reason||gateEvidence?.summary||
   (status==="not_run"?"This gate has no recorded result. It must not be treated as passed.":"No explanatory summary was supplied.");
