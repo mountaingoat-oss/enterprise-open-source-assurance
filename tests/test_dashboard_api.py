@@ -690,7 +690,7 @@ class DashboardApiTests(unittest.TestCase):
                       "resolution_status": "selected"} for i in range(120))
         edges.extend([
             {"edge_id": "e-target-selected", "from": parent, "to": target,
-             "resolution_status": "selected", "scope": "compile", "occurrence_index": 120},
+             "resolution_status": "selected", "occurrence_index": 120},
             {"edge_id": "e-target-omitted", "from": parent, "to": target,
              "resolution_status": "omitted", "omission_reason": "conflict: 3.1",
              "scope": "compile", "occurrence_index": 121},
@@ -724,6 +724,9 @@ class DashboardApiTests(unittest.TestCase):
         self.assertEqual(len(paths.json()["occurrences"]), 2)
         self.assertEqual({item["resolution_status"] for item in paths.json()["occurrences"]},
                          {"selected", "omitted"})
+        selected_occurrence = next(item for item in paths.json()["occurrences"]
+                                   if item["resolution_status"] == "selected")
+        self.assertEqual(selected_occurrence["scope"], "compile")
         omitted = next(item for item in paths.json()["occurrences"]
                        if item["resolution_status"] == "omitted")
         self.assertEqual(omitted["omission_reason"], "conflict: 3.1")
