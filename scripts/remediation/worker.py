@@ -561,9 +561,30 @@ def _osv_reassess(components: list[dict]) -> tuple[dict, dict]:
         check = _check("passed", f"No OSV matches returned for {queried} queried components; {skipped} components lacked a versioned PURL.")
     return report, check
 
+def _maven_assessment_baseline(dependency_context: dict, associated_modules: list[dict],
+                              source_commit: str) -> dict:
+    """Use the assessment's captured graph as the immutable pre-edit baseline."""
+    captured = dependency_context.get("baseline_graphs") or {}
+    baseline = {}
+    for module in associated_modules:
+        path = module["module_path"]
+        item = captured.get(path)
+        if not isinstance(item, dict):
+            raise RuntimeError("Assessment graph baseline is missing for associated module " + path)
+        if str(item.get("source_commit") or "").lower() != source_commit.lower():
+            raise RuntimeError("Assessment graph baseline commit mismatch for " + path)
+        if int(item.get("unmapped_dependency_count") or 0):
+            raise RuntimeError("Assessment graph baseline contains unmapped dependency nodes for " + path)
+        components = item.get("components") or []
+        if not components:
+            raise RuntimeError("Assessment graph baseline contains no resolved components for " + path)
+        baseline[path] = {"components": sorted({(str(row[0]), str(row[1])) for row in components})}
+    return baseline
+
+
 def _verify_maven_occurrence_targets(package: dict, candidate: str, dependency_context: dict,
-                                    candidate_graph: dict, selected_modules: list[dict],
-                                    associated_modules: list[dict]) -> dict:
+                                    original_graph: dict, candidate_graph: dict, graph_diff: dict,
+                                    selected_modules: list[dict], associated_modules: list[dict]) -> dict:
     """Verify selected occurrences move to candidate and omitted occurrences stay unchanged."""
     from scripts.vulnerability_applicability import _purl_identity
     target_identity = _purl_identity(str(package.get("purl") or ""))
@@ -608,10 +629,26 @@ def _verify_maven_occurrence_targets(package: dict, candidate: str, dependency_c
                 raise RuntimeError("Omitted occurrence changed in " + module + "; expected=" + repr(expected) + "; observed=" + repr(resolved))
         results[module] = {"selected": module in selected, "baseline_occurrences": baseline_by_module[module],
                            "candidate_resolved_versions": resolved, "expected": expected}
+    unexpected = {}
+    for module, diff in graph_diff.items():
+        changes = []
+        for item in diff.get("added", []):
+            if _purl_identity(item.get("purl", "")) != target_identity or item.get("version") != candidate:
+                changes.append({"kind": "added", **item})
+        for item in diff.get("removed", []):
+            if _purl_identity(item.get("purl", "")) != target_identity:
+                changes.append({"kind": "removed", **item})
+        for item in diff.get("version_changes", []):
+            if _purl_identity(item.get("purl", "")) != target_identity or item.get("to") != candidate:
+                changes.append({"kind": "version_changed", **item})
+        if changes:
+            unexpected[module] = changes
+    if unexpected:
+        raise RuntimeError("Candidate graph contains unrelated dependency changes: " + json.dumps(unexpected)[:4000])
     return {"status": "passed", "selected_modules": sorted(selected),
             "associated_modules": sorted(associated), "candidate_version": candidate,
-            "occurrence_results": results,
-            "summary": "Selected occurrence(s) resolve the candidate; omitted associated occurrence(s) retain their assessment versions."}
+            "occurrence_results": results, "unexpected_graph_changes": unexpected,
+            "summary": "Selected occurrence(s) resolve the candidate; omitted occurrences remain unchanged and no unrelated graph changes were detected."}
 
 
 
@@ -677,15 +714,16 @@ def execute(job: dict, state: dict | None = None) -> dict:
                 "associated_occurrences": dependency_context.get("associated_occurrences") or [],
                 "path_enumeration": dependency_context.get("path_enumeration") or {},
             }
-            _log(f"Step 2/7: resolving original Maven dependency graphs for {len(associated_modules)} associated module(s).")
-            original_graph, original_logs = _maven_module_snapshot(root, associated_modules)
+            _log("Step 2/7: loading the immutable original dependency graph already captured by this assessment.")
+            original_graph = _maven_assessment_baseline(dependency_context, associated_modules, source_commit)
             evidence["original_dependency_graph"] = original_graph
-            evidence["original_dependency_resolution"] = original_logs
+            evidence["original_dependency_graph_source"] = "assessment_normalized_graph_snapshot"
             evidence["remediation_eligibility"] = eligibility
             _log("GATE 2 — proving Maven declaration/property ownership and checking all collateral consumers before candidate edits.")
             try:
                 update, update_evidence = _update_maven(root, package, candidate, dependency_context)
             except Exception as exc:
+                _log("GATE 2 INCONCLUSIVE — " + str(exc))
                 raise GateExecutionError("ownership", "inconclusive", str(exc)) from exc
             checks["ownership"] = _check("passed",
                 "All selected Maven occurrences have proven editable owners; out-of-scope shared consumers were checked.",
@@ -705,9 +743,12 @@ def execute(job: dict, state: dict | None = None) -> dict:
                     resolved_components.append({"type": "library", "name": purl.rsplit("/", 1)[-1].split("@", 1)[0], "version": resolved_version, "purl": purl, "bom-ref": purl, "scope": "required"})
             checks["dependency_resolution"] = _check("passed", "Maven dependency trees resolved for all canonical selected modules.", [json.dumps(candidate_logs)[:12000]])
             try:
-                integrity = _verify_maven_candidate_graph(package, candidate, original_graph, candidate_graph,
-                    graph_diff, selected_modules, associated_modules)
+                integrity = _verify_maven_occurrence_targets(
+                    package, candidate, dependency_context, original_graph, candidate_graph,
+                    graph_diff, selected_modules, associated_modules
+                )
             except Exception as exc:
+                _log("GATE 3 EXECUTION INTEGRITY FAILED — " + str(exc))
                 raise GateExecutionError("execution_integrity", "failed", str(exc)) from exc
             evidence["gate_3_execution_integrity"] = integrity
             checks["execution_integrity"] = _check("passed", integrity["summary"], [json.dumps(integrity)[:1800]])
@@ -825,6 +866,7 @@ def main() -> int:
         if isinstance(exc, GateExecutionError):
             checks[exc.gate] = _check(exc.status, str(exc))
             evidence["stopped_at_gate"] = exc.gate
+            _log("TERMINAL " + exc.gate.upper() + " " + exc.status.upper() + " — " + str(exc))
         else:
             checks.setdefault("dependency_resolution", _check("inconclusive", str(exc)))
             evidence["execution_error"] = str(exc)[:2000]
