@@ -430,21 +430,21 @@ jobs:
         env:
           EOSA_RESULT_FILE: ${{ runner.temp }}/eosa-result/result.json
           EOSA_CHECK: advisory_eligibility
-        run: python -c "import json,os,pathlib; p=pathlib.Path(os.environ['EOSA_RESULT_FILE']); d=json.loads(p.read_text()) if p.is_file() else {}; v=(d.get('checks') or {}).get(os.environ['EOSA_CHECK']) or {}; s=v.get('status','not_run'); print('::'+('notice' if s=='passed' else 'error' if s=='failed' else 'warning')+' title=Gate 1 — Advisory eligibility::'+str(s).upper()+' — '+str(v.get('summary','No result supplied')))"
+        run: python -c "import json,os,pathlib,sys; p=pathlib.Path(os.environ['EOSA_RESULT_FILE']); d=json.loads(p.read_text()) if p.is_file() else {}; v=(d.get('checks') or {}).get(os.environ['EOSA_CHECK']) or {}; s=str(v.get('status','not_run')).lower(); print('::'+('notice' if s=='passed' else 'error' if s=='failed' else 'warning')+' title=Gate 1 — Advisory eligibility::'+s.upper()+' — '+str(v.get('summary','No result supplied'))); sys.exit(0 if s=='passed' else 1)"
 
       - name: Gate 2 — Dependency ownership
         if: always()
         env:
           EOSA_RESULT_FILE: ${{ runner.temp }}/eosa-result/result.json
           EOSA_CHECK: ownership
-        run: python -c "import json,os,pathlib; p=pathlib.Path(os.environ['EOSA_RESULT_FILE']); d=json.loads(p.read_text()) if p.is_file() else {}; v=(d.get('checks') or {}).get(os.environ['EOSA_CHECK']) or {}; s=v.get('status','not_run'); print('::'+('notice' if s=='passed' else 'error' if s=='failed' else 'warning')+' title=Gate 2 — Dependency ownership::'+str(s).upper()+' — '+str(v.get('summary','No result supplied')))"
+        run: python -c "import json,os,pathlib,sys; p=pathlib.Path(os.environ['EOSA_RESULT_FILE']); d=json.loads(p.read_text()) if p.is_file() else {}; v=(d.get('checks') or {}).get(os.environ['EOSA_CHECK']) or {}; s=str(v.get('status','not_run')).lower(); print('::'+('notice' if s=='passed' else 'error' if s=='failed' else 'warning')+' title=Gate 2 — Dependency ownership::'+s.upper()+' — '+str(v.get('summary','No result supplied'))); sys.exit(0 if s=='passed' else 1)"
 
       - name: Gate 3 — Execution integrity
         if: always()
         env:
           EOSA_RESULT_FILE: ${{ runner.temp }}/eosa-result/result.json
           EOSA_CHECK: execution_integrity
-        run: python -c "import json,os,pathlib; p=pathlib.Path(os.environ['EOSA_RESULT_FILE']); d=json.loads(p.read_text()) if p.is_file() else {}; v=(d.get('checks') or {}).get(os.environ['EOSA_CHECK']) or {}; s=v.get('status','not_run'); print('::'+('notice' if s=='passed' else 'error' if s=='failed' else 'warning')+' title=Gate 3 — Execution integrity::'+str(s).upper()+' — '+str(v.get('summary','No result supplied')))"
+        run: python -c "import json,os,pathlib,sys; p=pathlib.Path(os.environ['EOSA_RESULT_FILE']); d=json.loads(p.read_text()) if p.is_file() else {}; v=(d.get('checks') or {}).get(os.environ['EOSA_CHECK']) or {}; s=str(v.get('status','not_run')).lower(); print('::'+('notice' if s=='passed' else 'error' if s=='failed' else 'warning')+' title=Gate 3 — Execution integrity::'+s.upper()+' — '+str(v.get('summary','No result supplied'))); sys.exit(0 if s=='passed' else 1)"
       - name: Upload structured remediation gate evidence
         if: always()
         uses: actions/upload-artifact@v4
