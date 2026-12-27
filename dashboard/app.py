@@ -2300,6 +2300,7 @@ def claim_compatibility_job(request: Request):
         return {"job":{"job_id":job_id,"assessment_id":assessment_id,"package_id":package_id,
             "candidate_version":candidate,"source_commit":commit,"source_repository":source_repo,
             "package":package,"dependency_context":result.get("dependency_context"),
+            "advisory_evidence":result.get("advisory_evidence") or [],
             "worker_token":job_token}}
     return {"job":None}
 
@@ -2337,6 +2338,7 @@ def register_compatibility_workflow_start(job_id: str, payload: CompatibilityWor
                "source_repository": document.get("source_repository"),
                "package": document.get("package"),
                "dependency_context": document.get("dependency_context"),
+               "advisory_evidence": document.get("advisory_evidence") or [],
                "worker_token": worker_token}
     return {"job_id": job_id, "status": "running", "workflow_run_id": payload.run_id, "job": job}
 
