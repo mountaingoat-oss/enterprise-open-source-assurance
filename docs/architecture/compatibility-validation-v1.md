@@ -143,9 +143,9 @@ Compatibility job creation reconstructs dependency paths from each canonical inv
 
 Path reconstruction walks selected edges from the module roots to the associated edge's source node, then appends that exact associated edge. This preserves an omitted edge as evidence without treating it as an effective dependency. Multiple simple routes are retained up to the configured per-occurrence and total bounds. The context records completeness and truncation metadata; the worker refuses Maven remediation when enumeration is incomplete.
 
-The worker resolves all associated Maven module POMs for original/candidate dependency-tree snapshots, builds, and tests. It edits only modules represented by selected paths. An omitted occurrence therefore expands validation scope, not edit scope. Maven mediation in that module is checked through its actual resolved dependency tree. The worker continues to fail closed when no editable declaration/property owner can be proven.
+The worker resolves all associated Maven module POMs for original/candidate dependency-tree snapshots, builds, and tests. Selected paths alone do not establish edit eligibility: the occurrence must also be affected by the selected advisory, and the actual upstream declaration/property owner must be proven. Omitted and advisory-unaffected occurrences expand validation scope, not edit scope. The worker must fail closed when ownership or shared-owner impact cannot be proven; it must not use an unscoped transitive override.
 
-For the NiFi `amqp-client` example, `nifi-code-coverage` remains in validation scope with its omitted 5.35.0 occurrence and conflict reason; `nifi-graph-processors` remains in selected edit scope. The selected effective version in the first module must be established from its dependency tree before deciding which upstream declaration can safely change.
+For the NiFi `amqp-client` example, `nifi-code-coverage` remains in validation scope with its omitted 5.35.0 occurrence and conflict reason; `nifi-graph-processors` remains in selected edit scope. The selected and omitted effective versions in each module must be established from their original dependency trees. Only an advisory-affected selected occurrence may drive a change, and only after the actual upstream owner and its complete impact scope are proven.
 
 
 ## Current orchestration (PR #184, 2026-12-26)
@@ -162,3 +162,61 @@ The lifecycle above describes the compatibility evidence contract and worker beh
 **Acceptance status:** PR #184 CI and image publication passed, and the API rollout/health check succeeded. A controlled end-to-end job (dispatch → workflow start → worker → result submission → dashboard evidence) has not yet been confirmed. Do not claim the migration is end-to-end validated until that test passes.
 
 **Security limitations:** callback authentication currently uses a shared bearer secret rather than GitHub OIDC token verification; private source checkout is not implemented; workflow reruns for an already-bound job are not yet supported cleanly.
+
+
+## Advisory-driven remediation and reuse of existing intelligence
+
+**Normative product rule:** compatibility validation is not a general-purpose dependency upgrade operation. EOSA must change a dependency only when the selected package occurrence is affected by an applicable advisory and the proposed version is supported by that advisory's fixed/affected-version evidence. A newer registry version, by itself, is not a remediation reason. A version with no known applicable advisory must not be upgraded merely to reduce a version difference or make the graph uniform. Absence of a known advisory is not proof of security; it means there is no advisory-driven reason to change that version based on the evidence currently available.
+
+### Reuse existing Remediation Intelligence evidence
+
+The six-stage execution model must consume existing assessment and Remediation Intelligence data rather than rebuild parallel inventories or advisory logic:
+
+| Existing source | Evidence already available | Compatibility use |
+|---|---|---|
+| Selected immutable assessment and canonical inventory | Canonical package identity/PURL, installed version, assessment/source commit | Bind the job to the exact package and source revision |
+| Existing advisory/finding evidence | Advisory IDs, affected-version/range or event evidence, package-to-advisory matches and assessment status | Determine whether the installed occurrence is actually affected |
+| Remediation Intelligence version analysis | Candidate versions, per-advisory version assessments, fixed-version evidence, registry publication confirmation, release metadata and candidate rationale | Select and explain an advisory-supported candidate; do not independently rediscover candidates |
+| Dependency Graph Explorer / canonical module associations | Module selectors, exact occurrence identity, dependency paths, scopes, selected/omitted resolution status and omission reasons | Determine occurrence and module scope; do not reconstruct a second competing graph model |
+| Compatibility job context | Pinned source commit, package identity, candidate and captured dependency context | Freeze the evidence used by the worker so later dashboard changes cannot mutate an in-flight job |
+
+The dashboard already presents much of this information. Compatibility job creation should bind references/snapshots of the existing evidence to the job. It should not create a second advisory matcher, candidate ranker, canonical inventory, or dependency-path explorer. The worker may independently verify relevant facts against the pinned source and resolved dependency tree, but should not silently replace the assessment's advisory scope or candidate rationale.
+
+**Current implementation gap:** the compatibility creation request currently accepts candidate_version and captures canonical package/dependency context. The job contract must additionally bind the selected advisory scope and the candidate's per-advisory evidence (or immutable references/digests to those records). Do not infer the advisory scope later from a mutable dashboard view. If the selected candidate cannot be tied to the relevant advisory evidence, fail closed as inconclusive.
+
+### Six-stage advisory-driven execution model
+
+1. **Advisory analysis — reuse.** Read the existing package/advisory matches and version applicability evidence from the selected assessment. Establish which advisory IDs affect the installed package version. Do not run a broad upgrade policy or treat every outdated version as vulnerable.
+2. **Occurrence classification — reuse.** Use canonical module associations and Dependency Graph Explorer occurrence evidence. Classify each occurrence by advisory applicability and resolution status (selected, omitted/conflicting, or unknown), preserving exact module, edge, path, scope and omission reason. A package-level advisory match must not automatically make every module occurrence editable.
+3. **Ownership resolution — new worker capability.** For affected, selected occurrences only, trace the dependency path to the real Maven declaration/property owner. Inspect the selected module's POM and local parent chain first, then prove upstream ownership from the dependency chain and relevant POM metadata. Establish whether an owner is shared with other paths/modules. Do not invent an owner or use a blind module-level dependencyManagement override as a fallback.
+4. **Scoped remediation — gated.** Change only a proven owner when the change is demonstrably safe for all paths it controls. If the owner also controls an omitted or otherwise unaffected occurrence, assess the impact on that occurrence before editing. If a safe scope cannot be proven, make no edit and return inconclusive with owner/path evidence. Never upgrade an unaffected occurrence merely because a shared version is older.
+5. **Independent compatibility validation — reuse scope, expand evidence.** Resolve original and candidate dependency trees for all associated modules. Build and test the relevant modules, including omitted/unaffected modules where needed to detect collateral effects. Verify the selected affected occurrence resolves to the advisory-supported candidate, and verify omitted/unaffected occurrences have not been unintentionally changed. A deliberate shared-owner change may affect multiple occurrences only when its impact is explicitly proven and recorded.
+6. **Security reassessment — reuse the established pipeline, verify the result.** Generate a fresh SBOM from the candidate source state and reassess it against OSV/advisory data. Confirm the targeted advisory is no longer applicable to the affected occurrence. Record remaining matches, query failures, skipped components and coverage limitations. A zero-match result is not sufficient when query errors or incomplete evidence exist.
+
+### Remediation eligibility gate
+
+All three conditions are required before a POM edit:
+
+- **Advisory eligibility:** the installed version for the occurrence is affected by the selected applicable advisory, based on supported range/event semantics.
+- **Resolution eligibility:** the occurrence is selected/effective in the dependency graph. Omitted/conflicting occurrences remain validation evidence, not automatic edit targets.
+- **Ownership eligibility:** the actual declaration/property owner is proven and the scope of its effect is understood.
+
+| Advisory-affected | Resolution status | Owner proven | Required behavior |
+|---|---|---|---|
+| Yes | Selected | Yes | Eligible for a narrowly scoped candidate edit, subject to shared-owner impact analysis |
+| Yes | Omitted/conflicting | Any | Do not edit from this occurrence; preserve and validate its resolution |
+| No | Selected | Any | Do not edit; no advisory-driven remediation is required |
+| Yes | Selected | No | Do not edit; return inconclusive and report the unresolved path/owner |
+| No | Omitted/conflicting | Any | Preserve as evidence; no remediation |
+
+Candidate selection must use the advisory's affected/fixed semantics and existing candidate evidence. It must not simply choose the numerically/latest published version. A registry publication check is useful candidate evidence but is not proof that a version fixes the selected advisory.
+
+### Dependency conflict semantics
+
+A dependency graph difference is not, by itself, a dependency conflict. Expected version changes required to remediate a selected advisory are expected candidate effects. Conflict analysis must instead identify unintended mediation changes, incompatible competing constraints, unexpected additions/removals, unresolved dependencies, or collateral changes to omitted/unaffected occurrences. The check must distinguish expected, explained changes from actual conflicts and preserve both graph snapshots as evidence.
+
+For the NiFi com.rabbitmq:amqp-client example, nifi-graph-processors is the selected occurrence and nifi-code-coverage is omitted with a conflict reason. The latter remains in validation scope but is not an edit target. If the installed version in either occurrence is not affected by the advisory being remediated, it must not be upgraded solely because the selected occurrence is being changed. If a proven shared upstream owner would change both paths, EOSA must establish and report that collateral effect before any edit; otherwise it must stop inconclusively.
+
+### Required per-occurrence audit evidence
+
+Record, at minimum: package PURL and installed version; advisory ID and affected/fixed range or event evidence; candidate version and per-advisory candidate assessment; module and exact occurrence/edge identity; selected/omitted status and reason; original resolved version; declaration/property owner and proof; all paths controlled by that owner; POM files changed; candidate resolved version per occurrence; build/test outcome per module; and fresh security reassessment outcome. Keep the assessment evidence immutable and attach the compatibility execution's derived evidence to the durable job.
