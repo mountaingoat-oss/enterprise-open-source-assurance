@@ -231,3 +231,9 @@ The API's Graph Explorer occurrence resolver preserves the raw dependency scope 
 4. Canonical association scope metadata when graph-edge scope is unavailable.
 
 The resolver returns the raw Maven scope (compile, runtime, test, provided, system, or import); it does not infer scope from the root module, path position, or package name. Missing/unsupported scope remains unknown rather than being guessed. The same rule applies to target occurrences and related-version context-only occurrences. Regression coverage verifies recovery of compile from a coordinate when the edge omits an explicit scope field.
+
+## Advisory-bound remediation eligibility
+
+Before any source edit, the worker now requires advisory evidence bound to the exact canonical package ID and PURL. It evaluates the installed version against every bound OSV affected-version list/range and evaluates the proposed candidate against the same evidence. Remediation proceeds only when every bound advisory confirms the installed version is affected and the candidate is outside the affected range. Missing, malformed, ambiguous, or non-comparable evidence is inconclusive and produces no edit. A confirmed not-affected result is not eligible for remediation.
+
+Maven ownership is a separate gate. A direct or inherited declaration/property must be resolved from the selected module's local parent chain. A transitive package with no proven declaration/property owner is rejected; EOSA no longer injects a module-level dependencyManagement override merely because a graph path contains the package. This deliberately favours an inconclusive result over an unproven edit. Shared-property impact still requires explicit collateral-consumer analysis before broadening an edit.
