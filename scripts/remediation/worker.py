@@ -77,12 +77,21 @@ def _api_submit(api_url: str, job_id: str, token: str, payload: dict) -> None:
 
 
 def _safe_repo(value: str) -> str:
-    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", value):
-        raise ValueError("source_repository must be owner/repository")
-    allowed = {x.strip() for x in os.environ.get("EOSA_ALLOWED_SOURCE_REPOSITORIES", "").split(",") if x.strip()}
-    if not allowed or value not in allowed:
-        raise ValueError("Source repository is not in EOSA_ALLOWED_SOURCE_REPOSITORIES")
-    return value
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", value):
+        raise ValueError("source_repository must be a plain owner/repository slug; URL or credential-bearing values are not accepted")
+    allowed = {
+        item.strip().rstrip("/").removesuffix(".git")
+        for item in os.environ.get("EOSA_ALLOWED_SOURCE_REPOSITORIES", "").split(",")
+        if item.strip()
+    }
+    requested = value.rstrip("/").removesuffix(".git")
+    if not allowed or requested not in allowed:
+        configured = ", ".join(sorted(allowed)) if allowed else "(empty)"
+        raise ValueError(
+            "Source repository '" + requested + "' is not in EOSA_ALLOWED_SOURCE_REPOSITORIES; "
+            "configured repository slugs: " + configured
+        )
+    return requested
 
 
 def _validated_version(version: str) -> str:
