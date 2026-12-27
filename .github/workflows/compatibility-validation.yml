@@ -337,9 +337,7 @@ jobs:
 
       - name: Execute compatibility validation
         env:
-          EOSA_API_URL: ${{ vars.EOSA_API_URL }}
           EOSA_ALLOWED_SOURCE_REPOSITORIES: ${{ secrets.EOSA_ALLOWED_SOURCE_REPOSITORIES }}
-          EOSA_JOB_TOKEN: ${{ steps.claim.outputs.worker_token }}
         run: |
           set -euo pipefail
           : "${EOSA_ALLOWED_SOURCE_REPOSITORIES:?Repository secret EOSA_ALLOWED_SOURCE_REPOSITORIES is required}"
@@ -349,15 +347,35 @@ jobs:
           chmod 0777 "${RUNNER_TEMP}/eosa-result"
           docker run --rm \
             --memory=7g --cpus=2 \
-            -e EOSA_API_URL \
-            -e EOSA_JOB_TOKEN \
             -e EOSA_ALLOWED_SOURCE_REPOSITORIES \
             -e EOSA_JOB_DOCUMENT_FILE=/run/eosa/job.json \
             -e EOSA_RESULT_FILE=/run/eosa-result/result.json \
-            -e EOSA_SUBMITTED_FILE=/run/eosa-result/submitted \
             -v "${RUNNER_TEMP}/eosa-job.json:/run/eosa/job.json:ro" \
             -v "${RUNNER_TEMP}/eosa-result:/run/eosa-result" \
             eosa-compatibility-worker:run
+
+      - name: Submit terminal compatibility result to EOSA
+        if: always()
+        env:
+          EOSA_API_URL: ${{ vars.EOSA_API_URL }}
+          EOSA_JOB_TOKEN: ${{ steps.claim.outputs.worker_token }}
+          EOSA_JOB_ID: ${{ inputs.job_id }}
+          EOSA_RESULT_FILE: ${{ runner.temp }}/eosa-result/result.json
+          EOSA_SUBMITTED_FILE: ${{ runner.temp }}/eosa-result/submitted
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! -s "${EOSA_RESULT_FILE}" ]]; then
+            echo "::error title=EOSA result missing::Worker did not produce a terminal result JSON; nothing can be submitted."
+            exit 1
+          fi
+          curl --fail-with-body --silent --show-error \
+            -X POST "${EOSA_API_URL%/}/api/internal/compatibility/jobs/${EOSA_JOB_ID}/results" \
+            -H "Authorization: Bearer ${EOSA_JOB_TOKEN}" \
+            -H "Content-Type: application/json" \
+            --data-binary "@${EOSA_RESULT_FILE}"
+          printf 'submitted\\n' > "${EOSA_SUBMITTED_FILE}"
+          echo "EOSA accepted the terminal compatibility result."
 
       - name: Publish remediation gate results
         if: always()
