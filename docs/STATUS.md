@@ -80,3 +80,8 @@ For transitive Maven dependencies, a module-scoped override is allowed only when
 The full assessment dependency context remains stored in EOSA. The API creates a versioned selected-module projection for GitHub Actions containing only selected module paths, selected occurrence paths and selected-module graph baselines. Omitted modules and their dependency paths are not sent to the worker or displayed as worker remediation context.
 
 Worker module discovery, candidate graph verification, builds and tests are limited to selected modules. Existing Maven parent/reactor inheritance and collateral-consumer checks remain mandatory to prove the selected-module edit cannot affect non-selected modules. If that boundary is not proven, Gate 2 stops inconclusively without editing.
+
+
+### GitHub Actions summary versus worker payload
+
+The GitHub Actions Remediation Context Summary must continue to render the complete immutable context returned by EOSA, including selected and omitted occurrences, competing package versions, dependency paths, module counts, advisory evidence and the execution plan. The worker container receives a separate `eosa.selected-module-remediation-context.v1` projection containing only explicitly selected remediation modules and their selected occurrence/path evidence. Do not use the worker projection as the source for the Actions Summary.
