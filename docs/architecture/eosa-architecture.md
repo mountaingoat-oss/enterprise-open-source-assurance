@@ -295,7 +295,8 @@ flowchart LR
   GH --> RUNNER["GitHub-hosted ubuntu-latest runner"]
   RUNNER --> IMG["Build dashboard/worker.Dockerfile"]
   IMG --> WORKER["Resource-limited worker container"]
-  WORKER --> RESULT["Terminal result.json"]\n  RESULT -->|"separate authenticated Actions submission"| API
+  WORKER --> RESULT["Terminal result.json"]
+  RESULT -->|"separate authenticated Actions submission"| API
   API --> DB
   API --> UI
 ```
