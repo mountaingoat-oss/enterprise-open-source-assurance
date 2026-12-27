@@ -220,3 +220,14 @@ For the NiFi com.rabbitmq:amqp-client example, nifi-graph-processors is the sele
 ### Required per-occurrence audit evidence
 
 Record, at minimum: package PURL and installed version; advisory ID and affected/fixed range or event evidence; candidate version and per-advisory candidate assessment; module and exact occurrence/edge identity; selected/omitted status and reason; original resolved version; declaration/property owner and proof; all paths controlled by that owner; POM files changed; candidate resolved version per occurrence; build/test outcome per module; and fresh security reassessment outcome. Keep the assessment evidence immutable and attach the compatibility execution's derived evidence to the durable job.
+
+## Dependency occurrence scope evidence
+
+The API's Graph Explorer occurrence resolver preserves the raw dependency scope for each incoming dependency edge. It resolves scope in this order:
+
+1. Explicit edge.scope from the graph record.
+2. Explicit scope metadata in edge attributes (scope, dependency_scope, or maven_scope).
+3. The trailing scope in the raw Maven target coordinate (group:artifact:type:version:scope or group:artifact:type:classifier:version:scope).
+4. Canonical association scope metadata when graph-edge scope is unavailable.
+
+The resolver returns the raw Maven scope (compile, runtime, test, provided, system, or import); it does not infer scope from the root module, path position, or package name. Missing/unsupported scope remains unknown rather than being guessed. The same rule applies to target occurrences and related-version context-only occurrences. Regression coverage verifies recovery of compile from a coordinate when the edge omits an explicit scope field.
