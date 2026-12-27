@@ -1786,6 +1786,7 @@ def _build_graph_explorer_dependency_context(
         "assessment_id": assessment_id, "package_id": package_id, "purl": package_purl,
         "module_associations": module_associations,
         "selected_paths": [], "associated_occurrences": [],
+        "related_version_occurrences": [],
         "graph_sources": [{"source": "dependency_graph_explorer", "source_commit": graph_commit}],
         "path_enumeration": {
             "complete": True, "truncated": False, "missing_occurrences": 0,
@@ -1896,6 +1897,85 @@ def _build_graph_explorer_dependency_context(
                     metadata["truncated"] = True
                     metadata["complete"] = False
                     return context
+    # Include other versions of the same package identity as resolution context.
+    # These paths are deliberately kept separate from associated_occurrences so
+    # the worker cannot mistake them for remediation targets.
+    target_purl_identity = package_purl.rsplit("@", 1)[0] if "@" in package_purl else package_purl
+    related_seen = set()
+    target_modules = sorted({
+        str(item.get("module_selector") or (item.get("record") or {}).get("module_selector") or "").strip()
+        for item in module_associations
+        if str(item.get("module_selector") or (item.get("record") or {}).get("module_selector") or "").strip()
+    })
+    for selector in target_modules:
+        module = _dependency_module(assessment_id, selector, conn)
+        nodes = {
+            str(node.get("coordinate")): node
+            for node in module.get("nodes", [])
+            if isinstance(node, dict) and node.get("coordinate")
+        }
+        related_coordinates = []
+        for coordinate, node in nodes.items():
+            node_purl = str(node.get("purl") or "")
+            node_identity = node_purl.rsplit("@", 1)[0] if "@" in node_purl else node_purl
+            if not node_purl or node_identity != target_purl_identity:
+                continue
+            if str(node.get("canonical_package_id") or "") == package_id or node_purl == package_purl:
+                continue
+            related_coordinates.append(coordinate)
+
+        for coordinate in sorted(set(related_coordinates)):
+            result = _dependency_occurrence_paths(module, coordinate, 100)
+            if result.get("truncated"):
+                metadata["truncated"] = True
+                metadata["complete"] = False
+            for occurrence in result.get("occurrences", []):
+                paths = occurrence.get("paths") or []
+                if not paths:
+                    continue
+                status = str(occurrence.get("resolution_status") or "unknown")
+                for path_coordinates in paths:
+                    path_nodes = []
+                    for path_coordinate in path_coordinates:
+                        node = nodes.get(str(path_coordinate))
+                        if node is None:
+                            path_nodes = []
+                            break
+                        path_nodes.append({
+                            "node_id": node.get("node_id"),
+                            "purl": node.get("purl"),
+                            "canonical_package_id": node.get("canonical_package_id"),
+                            "package_name": node.get("package_name") or node.get("artifact_id") or node.get("coordinate"),
+                            "version": node.get("version"),
+                            "attributes": node.get("attributes") or {},
+                            "coordinate": node.get("coordinate"),
+                        })
+                    if not path_nodes:
+                        continue
+                    occurrence_key = (
+                        selector, str(occurrence.get("occurrence_index")),
+                        str(occurrence.get("edge_id")), tuple(path_coordinates),
+                    )
+                    if occurrence_key in related_seen:
+                        continue
+                    related_seen.add(occurrence_key)
+                    context["related_version_occurrences"].append({
+                        "ecosystem": "maven",
+                        "module_selector": selector,
+                        "module_name": module.get("module") or selector,
+                        "module_path": selector,
+                        "occurrence_index": occurrence.get("occurrence_index"),
+                        "resolution_status": status,
+                        "omission_reason": occurrence.get("omission_reason"),
+                        "edge_id": occurrence.get("edge_id"),
+                        "edge_from": occurrence.get("from"),
+                        "edge_to": occurrence.get("to"),
+                        "scope": occurrence.get("scope"),
+                        "nodes": path_nodes,
+                        "remediation_target": False,
+                        "context_reason": "Different version of the same package identity; included only to explain dependency mediation.",
+                    })
+    metadata["related_version_occurrences"] = len(context["related_version_occurrences"])
     if metadata["missing_occurrences"]:
         metadata["complete"] = False
     return context
