@@ -1925,6 +1925,13 @@ def _build_graph_explorer_dependency_context(
             if str(node.get("canonical_package_id") or "") == related_package_id
             or str(node.get("purl") or "") == related_purl
         ]
+        # Canonical association records may retain the exact graph edge even when
+        # graph node identity fields are absent or were not backfilled. Match that
+        # canonical edge reference just as the target-occurrence resolver does.
+        if not related_coordinates and related_record.get("edge_to"):
+            edge_target = str(related_record.get("edge_to"))
+            if edge_target in nodes:
+                related_coordinates = [edge_target]
         matched = []
         for coordinate in related_coordinates:
             result = _dependency_occurrence_paths(module, coordinate, 100)
