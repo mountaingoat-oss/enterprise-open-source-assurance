@@ -300,10 +300,16 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
                 + ", ".join(external_consumers[:20])
                 + ". Refusing a shared-owner edit until collateral occurrences are explicitly validated."
             )
-        _replace_maven_property(owner, property_name, target['current'], version, root)
         updates.append({'pom': str(owner.relative_to(root)), 'property': property_name,
                         'previous_version': target['current'], 'candidate_version': version,
-                        'selected_modules': sorted(target['modules']), 'property_definitions': consumers})
+                        'selected_modules': sorted(target['modules']), 'property_definitions': consumers,
+                        '_owner_path': owner, '_property_name': property_name})
+    # All owners and collateral consumers are proven before the first file is modified.
+    for update in updates:
+        _replace_maven_property(update['_owner_path'], update['_property_name'],
+                                 update['previous_version'], version, root)
+        update.pop('_owner_path', None)
+        update.pop('_property_name', None)
     changed = _run(['git', 'status', '--porcelain'], root, 30)
     if not changed['output'].strip(): raise RuntimeError('Maven declaration update produced no source changes')
     evidence = {'maven_declarations': updates,
