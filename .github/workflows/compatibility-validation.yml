@@ -49,7 +49,11 @@ jobs:
             --data "${metadata}" > "${RUNNER_TEMP}/eosa-job-response.json"
           jq -e '.job.job_id == env.EOSA_JOB_ID and (.job.worker_token | length > 20)' "${RUNNER_TEMP}/eosa-job-response.json" >/dev/null
           jq -c '.job | del(.worker_token)' "${RUNNER_TEMP}/eosa-job-response.json" > "${RUNNER_TEMP}/eosa-job.json"
-          echo "worker_token=$(jq -r '.job.worker_token' "${RUNNER_TEMP}/eosa-job-response.json")" >> "$GITHUB_OUTPUT"
+          worker_token="$(jq -r '.job.worker_token' "${RUNNER_TEMP}/eosa-job-response.json")"
+          # Mask this short-lived credential before GitHub Actions prints it
+          # in later step environment metadata.
+          echo "::add-mask::${worker_token}"
+          echo "worker_token=${worker_token}" >> "$GITHUB_OUTPUT"
 
       - name: Display remediation context and execution plan
         env:
