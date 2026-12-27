@@ -262,27 +262,24 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
             raise RuntimeError('Selected Maven dependency uses a literal version in ' + str(target.get('declaration_pom', owner).relative_to(root)) + '; literal declaration editing is not yet supported safely')
         property_name = target['property']
         consumers = []
-        selected_paths = {str(item["module_path"]) for item in selected_modules}
-        property_ref = re.compile(r"\\$\\{" + re.escape(property_name) + r"\\}")
-        for pom in root.rglob('pom.xml'):
-            if 'target' in pom.parts: continue
-            try:
-                source_text = pom.read_text()
-                ET.fromstring(source_text)
-            except (ET.ParseError, OSError):
+        selected_poms = {str(Path(item["pom"]).resolve()) for item in selected_modules}
+        owner_resolved = owner.resolve()
+        for pom in root.rglob("pom.xml"):
+            if "target" in pom.parts:
                 continue
-            if property_ref.search(source_text):
+            try:
+                chain = _maven_parent_chain(root, pom)
+            except (RuntimeError, ET.ParseError):
+                continue
+            if owner_resolved in chain and pom.resolve() != owner_resolved:
                 consumers.append(str(pom.relative_to(root)))
-        owner_rel = str(owner.relative_to(root))
         external_consumers = sorted(
             path for path in consumers
-            if path != owner_rel
-            and not any(path == module or path.startswith(module.rstrip("/") + "/")
-                        for module in selected_paths)
+            if str((root / path).resolve()) not in selected_poms
         )
         if external_consumers:
             raise RuntimeError(
-                "Maven property " + property_name + " has consumers outside the selected remediation scope: "
+                "Maven property " + property_name + " is inherited by modules outside the selected remediation scope: "
                 + ", ".join(external_consumers[:20])
                 + ". Refusing a shared-owner edit until collateral occurrences are explicitly validated."
             )
