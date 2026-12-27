@@ -219,22 +219,71 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
         for pom in chain:
             declarations.extend((pom, item) for item in _maven_dependency_declarations(pom, str(group), str(artifact)))
         if not declarations:
-            module_paths = [
-                [str(node.get("purl") or node.get("name") or "unknown") for node in (path.get("nodes") or [])]
-                for path in (dependency_context.get("selected_paths") or [])
-                if str(path.get("module_path") or "") == module["module_path"]
-                and any(str(node.get("purl") or "") == canonical_purl for node in (path.get("nodes") or []))
+            module_occurrences = [
+                item for item in (dependency_context.get("associated_occurrences") or [])
+                if str(item.get("module_path") or item.get("module_selector") or "") == module["module_path"]
             ]
-            rendered_paths = [" -> ".join(nodes) for nodes in module_paths[:10]]
-            path_detail = (" Graph-proven dependency path(s): " + " | ".join(rendered_paths)) if rendered_paths else " No complete dependency path was supplied."
-            raise RuntimeError(
-                "Maven ownership is unproven for transitive package "
-                + str(group) + ":" + str(artifact) + " in " + module["module_path"]
-                + "; no direct or inherited declaration/property owner was found."
-                + path_detail
-                + " The path identifies the transitive chain, not an editable version owner. "
-                + "Refusing to inject a dependencyManagement override."
-            )
+            if not module_occurrences or any(
+                str(item.get("resolution_status") or "").lower() != "selected"
+                for item in module_occurrences
+            ):
+                raise RuntimeError(
+                    "Maven ownership is unproven for transitive package "
+                    + str(group) + ":" + str(artifact) + " in " + module["module_path"]
+                    + "; module-scoped override is unsafe because this module contains omitted or unresolved occurrences."
+                )
+            # A module-scoped dependencyManagement entry is permitted only when the
+            # assessment proves the complete occurrence set and every occurrence
+            # in this selected module is itself selected for remediation.
+            module_occurrences = [
+                item for item in (dependency_context.get("associated_occurrences") or [])
+                if str(item.get("module_path") or item.get("module_selector") or "") == module["module_path"]
+            ]
+            if not module_occurrences or any(
+                str(item.get("resolution_status") or "").lower() != "selected"
+                for item in module_occurrences
+            ):
+                raise RuntimeError(
+                    "Maven ownership is unproven for transitive package "
+                    + str(group) + ":" + str(artifact) + " in " + module["module_path"]
+                    + "; module-scoped override is unsafe because the complete occurrence set "
+                    + "does not show every occurrence in this module as selected."
+                )
+            baseline_versions = {
+                str(node.get("version"))
+                for item in module_occurrences
+                for node in (item.get("nodes") or [])
+                if str(node.get("purl") or "") == canonical_purl and node.get("version")
+            }
+            installed = str(package.get("version") or package.get("installed_version") or "")
+            if not installed or baseline_versions != {installed}:
+                raise RuntimeError(
+                    "Maven selected occurrence baseline is ambiguous in " + module["module_path"]
+                    + "; expected installed version " + installed + " but captured " + repr(sorted(baseline_versions))
+                )
+            module_pom = Path(module["pom"]).resolve()
+            inheriting_modules = []
+            for candidate_pom in root.rglob("pom.xml"):
+                if "target" in candidate_pom.parts or candidate_pom.resolve() == module_pom:
+                    continue
+                try:
+                    if module_pom in _maven_parent_chain(root, candidate_pom):
+                        inheriting_modules.append(str(candidate_pom.parent.relative_to(root)))
+                except (RuntimeError, ET.ParseError, ValueError):
+                    continue
+            if inheriting_modules:
+                raise RuntimeError(
+                    "Cannot safely scope Maven override to " + module["module_path"]
+                    + "; its POM is inherited by other reactor modules: "
+                    + ", ".join(sorted(inheriting_modules)[:20])
+                )
+            target_key = (str(module_pom), "__scoped_override__:" + str(group) + ":" + str(artifact))
+            targets[target_key] = {
+                "pom": module_pom, "property": None, "current": installed,
+                "modules": {module["module_path"]}, "scoped_override": True,
+                "declaration_pom": module_pom,
+            }
+            continue
         # Prefer the nearest declaration in the module's inheritance chain.
         declaration_pom, declaration = declarations[0]
         raw_version = declaration.get('version') or ''
@@ -317,6 +366,9 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
     # All owners and collateral consumers are proven before the first file is modified.
     for update in updates:
         if update.get('change_type') == 'module_scoped_dependency_management_override':
+            _add_maven_dependency_management_override(
+                root / update['pom'], str(group), str(artifact), version
+            )
             continue
         _replace_maven_property(update['_owner_path'], update['_property_name'],
                                  update['previous_version'], version, root)
@@ -522,32 +574,74 @@ def _osv_reassess(components: list[dict]) -> tuple[dict, dict]:
         check = _check("passed", f"No OSV matches returned for {queried} queried components; {skipped} components lacked a versioned PURL.")
     return report, check
 
-def _verify_maven_candidate_graph(package: dict, candidate: str, original: dict,
-                                 updated: dict, graph_diff: dict,
-                                 selected_modules: list[dict],
-                                 associated_modules: list[dict]) -> dict:
-    """Allow only the intended package-version change and prove selected resolution."""
+def _maven_assessment_baseline(dependency_context: dict, associated_modules: list[dict],
+                              source_commit: str) -> dict:
+    """Use the assessment's captured graph as the immutable pre-edit baseline."""
+    captured = dependency_context.get("baseline_graphs") or {}
+    baseline = {}
+    for module in associated_modules:
+        path = module["module_path"]
+        item = captured.get(path)
+        if not isinstance(item, dict):
+            raise RuntimeError("Assessment graph baseline is missing for associated module " + path)
+        if str(item.get("source_commit") or "").lower() != source_commit.lower():
+            raise RuntimeError("Assessment graph baseline commit mismatch for " + path)
+        if int(item.get("unmapped_dependency_count") or 0):
+            raise RuntimeError("Assessment graph baseline contains unmapped dependency nodes for " + path)
+        components = item.get("components") or []
+        if not components:
+            raise RuntimeError("Assessment graph baseline contains no resolved components for " + path)
+        baseline[path] = {"components": sorted({(str(row[0]), str(row[1])) for row in components})}
+    return baseline
+
+
+def _verify_maven_occurrence_targets(package: dict, candidate: str, dependency_context: dict,
+                                    original_graph: dict, candidate_graph: dict, graph_diff: dict,
+                                    selected_modules: list[dict], associated_modules: list[dict]) -> dict:
+    """Verify selected occurrences move to candidate and omitted occurrences stay unchanged."""
     from scripts.vulnerability_applicability import _purl_identity
     target_identity = _purl_identity(str(package.get("purl") or ""))
     selected = {item["module_path"] for item in selected_modules}
     associated = {item["module_path"] for item in associated_modules}
     if not selected or not selected.issubset(associated):
-        raise RuntimeError("Selected remediation modules are not a subset of the complete associated validation scope")
-    for module in sorted(selected):
-        components = updated.get(module, {}).get("components", [])
-        versions = sorted({version for purl, version in components if _purl_identity(purl) == target_identity})
-        if versions != [candidate]:
-            raise RuntimeError("Candidate graph did not resolve exactly " + candidate + " for " + module + "; observed=" + repr(versions))
-    preserved = {}
-    for module in sorted(associated - selected):
-        before = sorted({version for purl, version in original.get(module, {}).get("components", [])
-                         if _purl_identity(purl) == target_identity})
-        after = sorted({version for purl, version in updated.get(module, {}).get("components", [])
-                        if _purl_identity(purl) == target_identity})
-        if before != after:
-            preserved[module] = {"before": before, "after": after}
-    if preserved:
-        raise RuntimeError("Omitted or non-target associated module occurrences changed unexpectedly: " + json.dumps(preserved)[:3000])
+        raise RuntimeError("Selected modules are not a subset of the complete associated-module scope")
+    occurrences = dependency_context.get("associated_occurrences") or []
+    if not occurrences:
+        raise RuntimeError("Assessment contains no occurrence-level baseline evidence")
+    baseline_by_module = {}
+    for occurrence in occurrences:
+        module = str(occurrence.get("module_path") or occurrence.get("module_selector") or "")
+        status = str(occurrence.get("resolution_status") or "unknown").lower()
+        versions = {
+            str(node.get("version"))
+            for node in (occurrence.get("nodes") or [])
+            if _purl_identity(str(node.get("purl") or "")) == target_identity and node.get("version")
+        }
+        if module not in associated or not versions:
+            raise RuntimeError("Assessment baseline lacks package-version evidence for occurrence in " + (module or "unknown module"))
+        baseline_by_module.setdefault(module, []).append({"status": status, "versions": sorted(versions),
+                                                          "occurrence_index": occurrence.get("occurrence_index")})
+    missing = associated - set(baseline_by_module)
+    if missing:
+        raise RuntimeError("Assessment baseline is missing associated modules: " + ", ".join(sorted(missing)))
+    results = {}
+    for module in sorted(associated):
+        components = candidate_graph.get(module, {}).get("components", [])
+        resolved = sorted({version for purl, version in components if _purl_identity(purl) == target_identity})
+        expected = candidate if module in selected else sorted({
+            version for item in baseline_by_module[module] if item["status"] == "omitted"
+            for version in item["versions"]
+        })
+        if module in selected:
+            if resolved != [candidate]:
+                raise RuntimeError("Selected module " + module + " did not resolve exactly candidate " + candidate + "; observed=" + repr(resolved))
+        else:
+            if not expected:
+                raise RuntimeError("Non-target module " + module + " has no omitted-version baseline to preserve")
+            if resolved != expected:
+                raise RuntimeError("Omitted occurrence changed in " + module + "; expected=" + repr(expected) + "; observed=" + repr(resolved))
+        results[module] = {"selected": module in selected, "baseline_occurrences": baseline_by_module[module],
+                           "candidate_resolved_versions": resolved, "expected": expected}
     unexpected = {}
     for module, diff in graph_diff.items():
         changes = []
@@ -560,14 +654,15 @@ def _verify_maven_candidate_graph(package: dict, candidate: str, original: dict,
         for item in diff.get("version_changes", []):
             if _purl_identity(item.get("purl", "")) != target_identity or item.get("to") != candidate:
                 changes.append({"kind": "version_changed", **item})
-        if changes: unexpected[module] = changes
+        if changes:
+            unexpected[module] = changes
     if unexpected:
-        raise RuntimeError("Unexplained dependency graph changes: " + json.dumps(unexpected)[:3000])
+        raise RuntimeError("Candidate graph contains unrelated dependency changes: " + json.dumps(unexpected)[:4000])
     return {"status": "passed", "selected_modules": sorted(selected),
             "associated_modules": sorted(associated), "candidate_version": candidate,
-            "preserved_non_target_modules": sorted(associated - selected),
-            "unexpected_graph_changes": unexpected,
-            "summary": "Selected modules resolve the candidate and no unrelated graph changes were detected."}
+            "occurrence_results": results, "unexpected_graph_changes": unexpected,
+            "summary": "Selected occurrence(s) resolve the candidate; omitted occurrences remain unchanged and no unrelated graph changes were detected."}
+
 
 
 def _log(message: str) -> None:
@@ -632,15 +727,16 @@ def execute(job: dict, state: dict | None = None) -> dict:
                 "associated_occurrences": dependency_context.get("associated_occurrences") or [],
                 "path_enumeration": dependency_context.get("path_enumeration") or {},
             }
-            _log(f"Step 2/7: resolving original Maven dependency graphs for {len(associated_modules)} associated module(s).")
-            original_graph, original_logs = _maven_module_snapshot(root, associated_modules)
+            _log("Step 2/7: loading the immutable original dependency graph already captured by this assessment.")
+            original_graph = _maven_assessment_baseline(dependency_context, associated_modules, source_commit)
             evidence["original_dependency_graph"] = original_graph
-            evidence["original_dependency_resolution"] = original_logs
+            evidence["original_dependency_graph_source"] = "assessment_normalized_graph_snapshot"
             evidence["remediation_eligibility"] = eligibility
             _log("GATE 2 — proving Maven declaration/property ownership and checking all collateral consumers before candidate edits.")
             try:
                 update, update_evidence = _update_maven(root, package, candidate, dependency_context)
             except Exception as exc:
+                _log("GATE 2 INCONCLUSIVE — " + str(exc))
                 raise GateExecutionError("ownership", "inconclusive", str(exc)) from exc
             checks["ownership"] = _check("passed",
                 "All selected Maven occurrences have proven editable owners; out-of-scope shared consumers were checked.",
@@ -660,9 +756,12 @@ def execute(job: dict, state: dict | None = None) -> dict:
                     resolved_components.append({"type": "library", "name": purl.rsplit("/", 1)[-1].split("@", 1)[0], "version": resolved_version, "purl": purl, "bom-ref": purl, "scope": "required"})
             checks["dependency_resolution"] = _check("passed", "Maven dependency trees resolved for all canonical selected modules.", [json.dumps(candidate_logs)[:12000]])
             try:
-                integrity = _verify_maven_candidate_graph(package, candidate, original_graph, candidate_graph,
-                    graph_diff, selected_modules, associated_modules)
+                integrity = _verify_maven_occurrence_targets(
+                    package, candidate, dependency_context, original_graph, candidate_graph,
+                    graph_diff, selected_modules, associated_modules
+                )
             except Exception as exc:
+                _log("GATE 3 EXECUTION INTEGRITY FAILED — " + str(exc))
                 raise GateExecutionError("execution_integrity", "failed", str(exc)) from exc
             evidence["gate_3_execution_integrity"] = integrity
             checks["execution_integrity"] = _check("passed", integrity["summary"], [json.dumps(integrity)[:1800]])
@@ -780,6 +879,7 @@ def main() -> int:
         if isinstance(exc, GateExecutionError):
             checks[exc.gate] = _check(exc.status, str(exc))
             evidence["stopped_at_gate"] = exc.gate
+            _log("TERMINAL " + exc.gate.upper() + " " + exc.status.upper() + " — " + str(exc))
         else:
             checks.setdefault("dependency_resolution", _check("inconclusive", str(exc)))
             evidence["execution_error"] = str(exc)[:2000]

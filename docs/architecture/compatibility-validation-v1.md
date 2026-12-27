@@ -145,3 +145,12 @@ Evidence integrity (hashes/signatures) does not by itself prove evidence correct
 - Harden callback authentication (GitHub OIDC verification), private-repository access, egress restrictions, interrupted-run recovery and artifact retention.
 - Add meaningful module-level tests and fresh SBOM/security reassessment; do not treat a successful workflow, build or dependency update as proof of compatibility.
 - Preserve human approval; EOSA must never auto-merge, accept risk or close findings solely from automated checks.
+
+
+## Assessment graph reuse and selected-occurrence-only Maven edits
+
+The immutable job context includes the normalized graph baseline for every associated module, bound to the assessment source commit. The worker must use that captured graph as its pre-edit baseline and must not rerun `mvn dependency:tree` against the original source merely to reconstruct it. After a permitted edit, the worker resolves candidate dependency trees for all associated modules and compares them with the captured baseline. Missing, commit-mismatched or incomplete baseline graph evidence is inconclusive; it is not silently replaced by a fresh original-source resolution.
+
+For a transitive Maven package with no direct or inherited declaration in the selected module's local parent chain, a module-scoped `dependencyManagement` override is permitted only when all of the following hold: occurrence enumeration is complete; every occurrence of the package in that selected module is selected; the captured occurrence version agrees with the installed version; the selected module POM is not inherited by another reactor module; and all selected modules pass ownership preflight before any edit. The override is written only to that selected module POM. If any condition is not met, no source edit is made and ownership remains inconclusive.
+
+Candidate verification checks every selected module resolves exactly the candidate, every omitted/non-target associated module retains its assessment version, and the full candidate dependency graph contains no unrelated component additions, removals or version changes. Build and test coverage continues to include all associated modules so collateral compatibility is assessed without widening the edit scope.
