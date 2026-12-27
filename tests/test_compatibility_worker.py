@@ -275,6 +275,39 @@ class CompatibilityWorkerUnitTests(unittest.TestCase):
             self.assertEqual(result["evidence"]["stopped_at_gate"], "ownership")
 
 
+
+    def test_selected_occurrence_baseline_matches_versionless_purl(self):
+        occurrences = [{
+            "module_path": "nifi-extension-bundles/nifi-graph-bundle/nifi-graph-processors",
+            "resolution_status": "selected",
+            "nodes": [{
+                "purl": "pkg:maven/com.rabbitmq/amqp-client",
+                "version": "5.35.0",
+            }],
+        }]
+        versions = worker._assessment_occurrence_versions(
+            occurrences,
+            "nifi-extension-bundles/nifi-graph-bundle/nifi-graph-processors",
+            "pkg:maven/com.rabbitmq/amqp-client@5.35.0",
+        )
+        self.assertEqual(versions, {"5.35.0"})
+
+    def test_selected_occurrence_baseline_matches_versioned_purl(self):
+        occurrences = [{
+            "module_path": "selected",
+            "resolution_status": "selected",
+            "nodes": [{
+                "purl": "pkg:maven/com.rabbitmq/amqp-client@5.35.0",
+                "version": "5.35.0",
+            }],
+        }]
+        self.assertEqual(
+            worker._assessment_occurrence_versions(
+                occurrences, "selected", "pkg:maven/com.rabbitmq/amqp-client@5.35.0"
+            ),
+            {"5.35.0"},
+        )
+
     def test_assessment_graph_baseline_replaces_original_maven_resolution(self):
         context = {
             "baseline_graphs": {
