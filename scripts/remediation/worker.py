@@ -203,7 +203,7 @@ def _add_maven_dependency_management_override(pom: Path, group: str, artifact: s
 
 def _update_maven(root: Path, package: dict, version: str, dependency_context: dict) -> tuple[dict, dict]:
     """Resolve Maven declaration/property ownership from canonical selected module paths."""
-    from scripts.vulnerability_applicability import maven_compare
+    from scripts.vulnerability_applicability import maven_compare, _purl_identity
     group, artifact = package.get('namespace'), package.get('name')
     version = _validated_version(version)
     selected_modules = _selected_maven_modules(root, dependency_context)
@@ -249,12 +249,9 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
                     + "; module-scoped override is unsafe because the complete occurrence set "
                     + "does not show every occurrence in this module as selected."
                 )
-            baseline_versions = {
-                str(node.get("version"))
-                for item in module_occurrences
-                for node in (item.get("nodes") or [])
-                if str(node.get("purl") or "") == canonical_purl and node.get("version")
-            }
+            baseline_versions = _assessment_occurrence_versions(
+                module_occurrences, module["module_path"], canonical_purl
+            )
             installed = str(package.get("version") or package.get("installed_version") or "")
             if not installed or baseline_versions != {installed}:
                 raise RuntimeError(
@@ -573,6 +570,21 @@ def _osv_reassess(components: list[dict]) -> tuple[dict, dict]:
     else:
         check = _check("passed", f"No OSV matches returned for {queried} queried components; {skipped} components lacked a versioned PURL.")
     return report, check
+
+def _assessment_occurrence_versions(occurrences: list[dict], module_path: str, package_purl: str) -> set[str]:
+    """Return versions for the package identity, independent of PURL version decoration."""
+    from scripts.vulnerability_applicability import _purl_identity
+    identity = _purl_identity(package_purl)
+    return {
+        str(node.get("version"))
+        for occurrence in occurrences
+        if str(occurrence.get("module_path") or occurrence.get("module_selector") or "") == module_path
+        for node in (occurrence.get("nodes") or [])
+        if node.get("purl")
+        and _purl_identity(str(node.get("purl"))) == identity
+        and node.get("version")
+    }
+
 
 def _maven_assessment_baseline(dependency_context: dict, associated_modules: list[dict],
                               source_commit: str) -> dict:
