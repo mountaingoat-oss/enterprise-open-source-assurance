@@ -642,7 +642,25 @@ class DashboardApiTests(unittest.TestCase):
         # This API test verifies job capture and the legacy claim contract. The
         # central GitHub Actions dispatch is an external side effect and is
         # covered independently by test_compatibility_github_actions.py.
-        with patch.object(dashboard_module, "dispatch_compatibility_workflow",
+        # This test covers immutable job capture and the legacy claim contract,
+        # not dependency-graph projection. Supply a minimal valid selected-module
+        # projection so production validation remains strict.
+        selected_context = {
+            "schema": "eosa.selected-module-remediation-context.v1",
+            "assessment_id": assessment_id, "package_id": "pkg-1",
+            "purl": package["purl"], "module_associations": [],
+            "selected_paths": [{"module_path": "demo", "nodes": [{"purl": package["purl"]}]}],
+            "associated_occurrences": [{"module_path": "demo", "resolution_status": "selected"}],
+            "baseline_graphs": {"demo": {"components": [], "source_commit": commit}},
+            "path_enumeration": {"complete": True, "truncated": False,
+                                 "missing_occurrences": 0, "occurrences_seen": 1},
+            "scope": {"mode": "selected_modules_only", "selected_module_paths": ["demo"],
+                      "worker_may_edit_only_selected_modules": True},
+            "graph_sources": [],
+        }
+        with patch.object(dashboard_module, "_selected_module_worker_context",
+                          return_value=selected_context), \
+             patch.object(dashboard_module, "dispatch_compatibility_workflow",
                           return_value={"provider": "github_actions",
                                         "dispatch_accepted": True}):
             created = self.client.post(
