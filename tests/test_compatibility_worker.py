@@ -275,5 +275,75 @@ class CompatibilityWorkerUnitTests(unittest.TestCase):
             self.assertEqual(result["evidence"]["stopped_at_gate"], "ownership")
 
 
+    def test_assessment_graph_baseline_replaces_original_maven_resolution(self):
+        context = {
+            "baseline_graphs": {
+                "selected": {"components": [["pkg:maven/com.rabbitmq/amqp-client@5.35.0", "5.35.0"],
+                                             ["pkg:maven/org.example/core@1.0.0", "1.0.0"]],
+                             "unmapped_dependency_count": 0, "source_commit": "a" * 40},
+                "omitted": {"components": [["pkg:maven/com.rabbitmq/amqp-client@5.35.0", "5.35.0"]],
+                            "unmapped_dependency_count": 0, "source_commit": "a" * 40},
+            }
+        }
+        modules = [{"module_path": "selected"}, {"module_path": "omitted"}]
+        baseline = worker._maven_assessment_baseline(context, modules, "a" * 40)
+        self.assertEqual(baseline["selected"]["components"][0][1], "5.35.0")
+        self.assertEqual(baseline["omitted"]["components"][0][1], "5.35.0")
+
+    def test_assessment_graph_baseline_rejects_missing_or_unmapped_snapshot(self):
+        modules = [{"module_path": "selected"}]
+        with self.assertRaisesRegex(RuntimeError, "missing"):
+            worker._maven_assessment_baseline({}, modules, "a" * 40)
+        with self.assertRaisesRegex(RuntimeError, "unmapped"):
+            worker._maven_assessment_baseline({
+                "baseline_graphs": {"selected": {"components": [["pkg:maven/a/b@1", "1"]],
+                                                   "unmapped_dependency_count": 2,
+                                                   "source_commit": "a" * 40}}
+            }, modules, "a" * 40)
+
+    def test_candidate_graph_changes_only_selected_occurrence_and_preserves_omitted(self):
+        purl = "pkg:maven/com.rabbitmq/amqp-client"
+        context = {
+            "associated_occurrences": [
+                {"module_path": "selected", "resolution_status": "selected",
+                 "occurrence_index": 1, "nodes": [{"purl": purl + "@5.35.0", "version": "5.35.0"}]},
+                {"module_path": "omitted", "resolution_status": "omitted",
+                 "occurrence_index": 2, "nodes": [{"purl": purl + "@5.35.0", "version": "5.35.0"}]},
+            ]
+        }
+        original = {
+            "selected": {"components": [(purl + "@5.35.0", "5.35.0")]},
+            "omitted": {"components": [(purl + "@5.35.0", "5.35.0")]},
+        }
+        updated = {
+            "selected": {"components": [(purl + "@5.39.0", "5.39.0")]},
+            "omitted": {"components": [(purl + "@5.35.0", "5.35.0")]},
+        }
+        diff = worker._diff_maven_snapshots(original, updated)
+        result = worker._verify_maven_occurrence_targets(
+            {"purl": purl + "@5.35.0"}, "5.39.0", context, original, updated, diff,
+            [{"module_path": "selected"}],
+            [{"module_path": "selected"}, {"module_path": "omitted"}],
+        )
+        self.assertEqual(result["status"], "passed")
+        self.assertEqual(result["occurrence_results"]["omitted"]["candidate_resolved_versions"], ["5.35.0"])
+
+    def test_candidate_graph_rejects_unrelated_dependency_change(self):
+        purl = "pkg:maven/com.rabbitmq/amqp-client"
+        context = {"associated_occurrences": [
+            {"module_path": "selected", "resolution_status": "selected",
+             "nodes": [{"purl": purl + "@5.35.0", "version": "5.35.0"}]}
+        ]}
+        original = {"selected": {"components": [(purl + "@5.35.0", "5.35.0")]}}
+        updated = {"selected": {"components": [(purl + "@5.39.0", "5.39.0"),
+                                                ("pkg:maven/org.example/unexpected@2.0.0", "2.0.0")]}}
+        diff = worker._diff_maven_snapshots(original, updated)
+        with self.assertRaisesRegex(RuntimeError, "unrelated dependency changes"):
+            worker._verify_maven_occurrence_targets(
+                {"purl": purl + "@5.35.0"}, "5.39.0", context, original, updated, diff,
+                [{"module_path": "selected"}], [{"module_path": "selected"}],
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
