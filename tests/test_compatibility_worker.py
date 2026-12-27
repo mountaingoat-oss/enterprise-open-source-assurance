@@ -217,21 +217,22 @@ class CompatibilityWorkerUnitTests(unittest.TestCase):
         self.assertEqual(check["status"], "inconclusive")
         self.assertEqual(len(report["errors"]), 1)
 
-    def test_npm_transitive_candidate_uses_override(self):
+    def test_npm_transitive_candidate_without_direct_owner_fails_closed(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             (root / "package.json").write_text('{"name":"sample","version":"1.0.0"}')
-            with patch.object(worker, "_run", return_value={"returncode": 0, "output": "ok"}):
+            with self.assertRaisesRegex(RuntimeError, "ownership is unproven"):
                 worker._update_npm(root, {"name": "left-pad"}, "1.3.0")
             import json
             manifest = json.loads((root / "package.json").read_text())
-            self.assertEqual(manifest["overrides"]["left-pad"], "1.3.0")
+            self.assertNotIn("overrides", manifest)
 
 
     def test_worker_bounds_each_evidence_entry_to_api_contract(self):
         checks = {
             name: worker._check("passed", "ok", ["x" * 12000])
-            for name in ("dependency_resolution", "dependency_conflicts", "build",
+            for name in ("advisory_eligibility", "ownership", "execution_integrity",
+                         "dependency_resolution", "dependency_conflicts", "build",
                          "unit_tests", "security_reassessment")
         }
         self.assertTrue(all(len(item["evidence"][0]) == 2000 for item in checks.values()))

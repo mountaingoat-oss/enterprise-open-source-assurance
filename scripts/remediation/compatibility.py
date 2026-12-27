@@ -9,6 +9,9 @@ from datetime import datetime, timezone
 from typing import Any
 
 REQUIRED_CHECKS = (
+    "advisory_eligibility",
+    "ownership",
+    "execution_integrity",
     "dependency_resolution",
     "dependency_conflicts",
     "build",

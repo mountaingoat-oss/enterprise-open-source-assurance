@@ -262,17 +262,27 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
             raise RuntimeError('Selected Maven dependency uses a literal version in ' + str(target.get('declaration_pom', owner).relative_to(root)) + '; literal declaration editing is not yet supported safely')
         property_name = target['property']
         consumers = []
-        for pom in root.rglob('pom.xml'):
-            if 'target' in pom.parts: continue
-            try: project = ET.parse(pom).getroot()
-            except ET.ParseError: continue
-            props = next((item for item in project if _xml_local(item) == 'properties'), None)
-            if props is None: continue
-            if any(_xml_local(item) == property_name for item in list(props)):
+        selected_poms = {str(Path(item["pom"]).resolve()) for item in selected_modules}
+        owner_resolved = owner.resolve()
+        for pom in root.rglob("pom.xml"):
+            if "target" in pom.parts:
+                continue
+            try:
+                chain = _maven_parent_chain(root, pom)
+            except (RuntimeError, ET.ParseError):
+                continue
+            if owner_resolved in chain and pom.resolve() != owner_resolved:
                 consumers.append(str(pom.relative_to(root)))
-        # Same-named properties in different POMs are separate Maven model properties.
-        # The selected module's parent chain above identifies the effective owner; do not
-        # reject unrelated definitions elsewhere in the reactor.
+        external_consumers = sorted(
+            path for path in consumers
+            if str((root / path).resolve()) not in selected_poms
+        )
+        if external_consumers:
+            raise RuntimeError(
+                "Maven property " + property_name + " is inherited by modules outside the selected remediation scope: "
+                + ", ".join(external_consumers[:20])
+                + ". Refusing a shared-owner edit until collateral occurrences are explicitly validated."
+            )
         _replace_maven_property(owner, property_name, target['current'], version, root)
         updates.append({'pom': str(owner.relative_to(root)), 'property': property_name,
                         'previous_version': target['current'], 'candidate_version': version,
@@ -378,14 +388,10 @@ def _update_npm(root: Path, package: dict, version: str) -> dict:
     document = json.loads(manifest.read_text())
     dependency_sections = ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
     found = any(name in (document.get(section) or {}) for section in dependency_sections)
-    if found:
-        update = _run(["npm", "install", "--package-lock-only", "--ignore-scripts",
-                       "--save-exact", f"{name}@{version}"], root, 900)
-    else:
-        overrides = document.setdefault("overrides", {})
-        overrides[name] = version
-        manifest.write_text(json.dumps(document, indent=2) + "\n")
-        update = _run(["npm", "install", "--package-lock-only", "--ignore-scripts"], root, 900)
+    if not found:
+        raise RuntimeError("npm ownership is unproven: package is not declared directly in the root manifest; refusing to add a speculative override")
+    update = _run(["npm", "install", "--package-lock-only", "--ignore-scripts",
+                   "--save-exact", f"{name}@{version}"], root, 900)
     if update["returncode"] != 0:
         raise RuntimeError("npm candidate update failed: " + update["output"][-3000:])
     return update
@@ -481,6 +487,54 @@ def _osv_reassess(components: list[dict]) -> tuple[dict, dict]:
         check = _check("passed", f"No OSV matches returned for {queried} queried components; {skipped} components lacked a versioned PURL.")
     return report, check
 
+def _verify_maven_candidate_graph(package: dict, candidate: str, original: dict,
+                                 updated: dict, graph_diff: dict,
+                                 selected_modules: list[dict],
+                                 associated_modules: list[dict]) -> dict:
+    """Allow only the intended package-version change and prove selected resolution."""
+    from scripts.vulnerability_applicability import _purl_identity
+    target_identity = _purl_identity(str(package.get("purl") or ""))
+    selected = {item["module_path"] for item in selected_modules}
+    associated = {item["module_path"] for item in associated_modules}
+    if not selected or not selected.issubset(associated):
+        raise RuntimeError("Selected remediation modules are not a subset of the complete associated validation scope")
+    for module in sorted(selected):
+        components = updated.get(module, {}).get("components", [])
+        versions = sorted({version for purl, version in components if _purl_identity(purl) == target_identity})
+        if versions != [candidate]:
+            raise RuntimeError("Candidate graph did not resolve exactly " + candidate + " for " + module + "; observed=" + repr(versions))
+    preserved = {}
+    for module in sorted(associated - selected):
+        before = sorted({version for purl, version in original.get(module, {}).get("components", [])
+                         if _purl_identity(purl) == target_identity})
+        after = sorted({version for purl, version in updated.get(module, {}).get("components", [])
+                        if _purl_identity(purl) == target_identity})
+        if before != after:
+            preserved[module] = {"before": before, "after": after}
+    if preserved:
+        raise RuntimeError("Omitted or non-target associated module occurrences changed unexpectedly: " + json.dumps(preserved)[:3000])
+    unexpected = {}
+    for module, diff in graph_diff.items():
+        changes = []
+        for item in diff.get("added", []):
+            if _purl_identity(item.get("purl", "")) != target_identity or item.get("version") != candidate:
+                changes.append({"kind": "added", **item})
+        for item in diff.get("removed", []):
+            if _purl_identity(item.get("purl", "")) != target_identity:
+                changes.append({"kind": "removed", **item})
+        for item in diff.get("version_changes", []):
+            if _purl_identity(item.get("purl", "")) != target_identity or item.get("to") != candidate:
+                changes.append({"kind": "version_changed", **item})
+        if changes: unexpected[module] = changes
+    if unexpected:
+        raise RuntimeError("Unexplained dependency graph changes: " + json.dumps(unexpected)[:3000])
+    return {"status": "passed", "selected_modules": sorted(selected),
+            "associated_modules": sorted(associated), "candidate_version": candidate,
+            "preserved_non_target_modules": sorted(associated - selected),
+            "unexpected_graph_changes": unexpected,
+            "summary": "Selected modules resolve the candidate and no unrelated graph changes were detected."}
+
+
 def _log(message: str) -> None:
     """Emit a concise, human-readable execution milestone to GitHub Actions logs."""
     print("[EOSA] " + message, flush=True)
@@ -516,6 +570,16 @@ def execute(job: dict) -> dict:
         evidence["checked_out_commit"] = actual
 
         _log(f"Source checkout verified at {actual}. Detected ecosystem: {ecosystem}.")
+        _log("GATE 1 — validating exact package/advisory identity and candidate applicability.")
+        from scripts.remediation.eligibility import evaluate_remediation_eligibility
+        eligibility = evaluate_remediation_eligibility(package, candidate, job.get("advisory_evidence") or [])
+        checks["advisory_eligibility"] = _check("passed" if eligibility.get("eligible") else "inconclusive",
+            eligibility.get("reason") or "Advisory eligibility evaluated.", [json.dumps(eligibility)[:1800]])
+        evidence["gate_1_advisory"] = {"status": checks["advisory_eligibility"]["status"], **eligibility}
+        if not eligibility.get("eligible"):
+            raise RuntimeError("Remediation is " + str(eligibility.get("status") or "inconclusive")
+                + ": " + str(eligibility.get("reason") or "advisory evidence gate did not pass"))
+        _log("GATE 1 PASSED — advisory impact and candidate safety established.")
         if ecosystem in {"maven", "mvn"} or str(package.get("purl") or "").startswith("pkg:maven/"):
             dependency_context = job.get("dependency_context") or {}
             selected_modules = _selected_maven_modules(root, dependency_context)
@@ -530,22 +594,7 @@ def execute(job: dict) -> dict:
             original_graph, original_logs = _maven_module_snapshot(root, associated_modules)
             evidence["original_dependency_graph"] = original_graph
             evidence["original_dependency_resolution"] = original_logs
-            _log("Step 3/7: verifying advisory applicability and candidate safety before any source edit.")
-            from scripts.remediation.eligibility import evaluate_remediation_eligibility
-            eligibility = evaluate_remediation_eligibility(
-                package, candidate, job.get("advisory_evidence") or []
-            )
             evidence["remediation_eligibility"] = eligibility
-            if not eligibility.get("eligible"):
-                raise RuntimeError(
-                    "Remediation is " + str(eligibility.get("status") or "inconclusive")
-                    + ": " + str(eligibility.get("reason") or "advisory evidence gate did not pass")
-                )
-            _log("Advisory evidence confirms the installed version is affected and candidate is outside all bound affected ranges.")
-            _log("Step 4/7: resolving the Maven declaration owner and applying the advisory-scoped candidate update.")
-            update, declaration = _update_maven(root, package, candidate, dependency_context)
-            evidence["candidate_update"] = update["output"][-10000:]
-            evidence.update(declaration)
             _log("Step 4/7: resolving candidate dependency graphs and comparing them with the original graphs.")
             candidate_graph, candidate_logs = _maven_module_snapshot(root, associated_modules)
             evidence["candidate_dependency_graph"] = candidate_graph
@@ -556,8 +605,13 @@ def execute(job: dict) -> dict:
                 for purl, resolved_version in snapshot["components"]:
                     resolved_components.append({"type": "library", "name": purl.rsplit("/", 1)[-1].split("@", 1)[0], "version": resolved_version, "purl": purl, "bom-ref": purl, "scope": "required"})
             checks["dependency_resolution"] = _check("passed", "Maven dependency trees resolved for all canonical selected modules.", [json.dumps(candidate_logs)[:12000]])
+            integrity = _verify_maven_candidate_graph(package, candidate, original_graph, candidate_graph,
+                graph_diff, selected_modules, associated_modules)
+            evidence["gate_3_execution_integrity"] = integrity
+            checks["execution_integrity"] = _check("passed", integrity["summary"], [json.dumps(integrity)[:1800]])
             changed = any(bool(item["added"] or item["removed"] or item["version_changes"]) for item in graph_diff.values())
-            checks["dependency_conflicts"] = _check("inconclusive" if changed else "passed", "Original and candidate dependency graphs differ; review the recorded graph diff and mediation evidence." if changed else "Original and candidate dependency component versions are identical.", [json.dumps(graph_diff)[:12000]])
+            checks["dependency_conflicts"] = _check("passed", "Only the intended candidate package change was observed." if changed else "No dependency graph changes were required.", [json.dumps(graph_diff)[:12000]])
+            _log("GATE 3 GRAPH INTEGRITY PASSED — candidate resolution verified; unexplained graph changes rejected.")
             build_results = []
             test_results = []
             _log(f"Step 5/7: building and testing {len(associated_modules)} associated application module(s).")
@@ -585,8 +639,11 @@ def execute(job: dict) -> dict:
             test_status = "failed" if test_failed else ("passed" if report_count and test_count else "not_configured")
             checks["unit_tests"] = _check(test_status, "Module-scoped Maven tests: reports=" + str(report_count) + "; tests=" + str(test_count) + ".", [json.dumps(test_results)[:18000]])
         elif ecosystem == "npm" or str(package.get("purl") or "").startswith("pkg:npm/"):
+            _log("GATE 2 — proving direct manifest ownership before npm lockfile update.")
             update = _update_npm(root, package, candidate)
             evidence["candidate_update"] = update["output"][-10000:]
+            checks["ownership"] = _check("passed", "Package is directly declared in the root manifest; speculative overrides are disabled.", ["package.json"])
+            evidence["gate_2_ownership"] = {"status": "passed", "manifest": "package.json", "ownership": "direct"}
             install = _run(["npm", "ci", "--ignore-scripts"], root, 1800)
             checks["dependency_resolution"] = _check("passed" if install["returncode"] == 0 else "failed",
                 "npm ci completed." if install["returncode"] == 0 else "npm dependency installation failed.",
@@ -594,6 +651,19 @@ def execute(job: dict) -> dict:
             checks["dependency_conflicts"] = _check("passed" if install["returncode"] == 0 else "failed",
                 "npm lockfile installation completed; npm reported no fatal resolution error.",
                 [install["output"][-5000:]])
+            lock_path = root / "package-lock.json"
+            if not lock_path.is_file():
+                raise RuntimeError("npm execution integrity is inconclusive: package-lock.json is missing")
+            lock = json.loads(lock_path.read_text())
+            package_name = str(package.get("name") or "")
+            if str(package.get("namespace") or "").startswith("@") and not package_name.startswith("@"):
+                package_name = str(package["namespace"]).rstrip("/") + "/" + package_name
+            resolved = [value.get("version") for key, value in (lock.get("packages") or {}).items()
+                        if key == "node_modules/" + package_name and isinstance(value, dict)]
+            if resolved != [candidate]:
+                raise RuntimeError("npm candidate lockfile did not resolve exactly the requested version; observed=" + repr(resolved))
+            checks["execution_integrity"] = _check("passed", "package-lock.json resolves the direct package to the requested candidate.", [candidate])
+            evidence["gate_3_execution_integrity"] = {"status": "passed", "resolved_version": candidate}
             manifest = json.loads((root / "package.json").read_text())
             scripts = manifest.get("scripts") or {}
             build = _run(["npm", "run", "build", "--if-present"], root, 2400)
@@ -637,6 +707,9 @@ def main() -> int:
         result = {"candidate_version": job.get("candidate_version"),
                   "source_commit": job.get("source_commit"),
                   "checks": {
+                      "advisory_eligibility": _check("inconclusive", str(exc)),
+                      "ownership": _check("not_run", "Ownership gate did not complete."),
+                      "execution_integrity": _check("not_run", "Candidate graph integrity gate did not run."),
                       "dependency_resolution": _check("inconclusive", str(exc)),
                       "dependency_conflicts": _check("inconclusive", "Execution stopped before dependency conflict analysis."),
                       "build": _check("not_run", "Execution stopped before build."),
