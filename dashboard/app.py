@@ -1771,8 +1771,9 @@ class CompatibilityWorkflowStartRequest(BaseModel):
 def _build_graph_explorer_dependency_context(
     assessment_id: str, package_id: str, package_purl: str,
     module_associations: list[dict], source_commit: str, conn,
+    related_version_associations: list[dict] | None = None,
 ) -> dict:
-    """Build remediation evidence from the same module/occurrence resolver as Graph Explorer."""
+    """Build remediation evidence from canonical inventory, enriched by Graph Explorer paths."""
     graph_row = conn.execute(text(
         "SELECT source_commit FROM graph_snapshots WHERE assessment_id=:id"
     ), {"id": assessment_id}).first()
