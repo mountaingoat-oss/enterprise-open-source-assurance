@@ -203,7 +203,7 @@ def _add_maven_dependency_management_override(pom: Path, group: str, artifact: s
 
 def _update_maven(root: Path, package: dict, version: str, dependency_context: dict) -> tuple[dict, dict]:
     """Resolve Maven declaration/property ownership from canonical selected module paths."""
-    from scripts.vulnerability_applicability import maven_compare
+    from scripts.vulnerability_applicability import maven_compare, _purl_identity
     group, artifact = package.get('namespace'), package.get('name')
     version = _validated_version(version)
     selected_modules = _selected_maven_modules(root, dependency_context)
@@ -253,7 +253,9 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
                 str(node.get("version"))
                 for item in module_occurrences
                 for node in (item.get("nodes") or [])
-                if str(node.get("purl") or "") == canonical_purl and node.get("version")
+                if node.get("purl")
+                and _purl_identity(str(node.get("purl"))) == _purl_identity(canonical_purl)
+                and node.get("version")
             }
             installed = str(package.get("version") or package.get("installed_version") or "")
             if not installed or baseline_versions != {installed}:
