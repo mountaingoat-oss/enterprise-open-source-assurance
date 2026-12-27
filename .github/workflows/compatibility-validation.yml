@@ -122,10 +122,12 @@ jobs:
                   return ", ".join(str(item.get("id") or item.get("advisory_id") or item) if isinstance(item, dict) else str(item) for item in value)
               return str(value)
 
-          occurrences = dependency.get("associated_occurrences") or []
+          target_occurrences = dependency.get("associated_occurrences") or []
+          related_occurrences = dependency.get("related_version_occurrences") or []
+          occurrences = target_occurrences + related_occurrences
           unique_modules = sorted({
               str(item.get("module_path") or item.get("module_selector") or "unknown module")
-              for item in occurrences
+              for item in target_occurrences
           })
 
           package_name = first(package.get("name"), package.get("package_name"), package.get("artifact_id"))
@@ -181,6 +183,8 @@ jobs:
               parts = edge.split(":")
               if len(parts) >= 5:
                   return parts[-2]
+              if nodes and nodes[-1].get("version"):
+                  return str(nodes[-1]["version"])
               return str(package.get("version") or package.get("installed_version") or "not supplied")
 
           def omission_explanation(item, module, current):
@@ -229,7 +233,11 @@ jobs:
                   item.get("dependency_path"), item.get("path"), "Path details not supplied"
               )
               scope = first(item.get("scope"), (item.get("association") or {}).get("scope"))
-              if status == "selected":
+              is_context_only = item.get("remediation_target") is False
+              if is_context_only:
+                  proposed = "Unchanged"
+                  decision = "Context only — competing package version"
+              elif status == "selected":
                   proposed = str(job.get("candidate_version") or "not supplied")
                   decision = "Candidate in scope — ownership/eligibility pending"
               elif status == "omitted":
@@ -252,15 +260,15 @@ jobs:
 
           output += [
               "",
-              "**Interpretation:** “Candidate in scope” is a proposed action, not a completed edit. The worker must still prove advisory applicability and declaration ownership. Omitted and unknown occurrences are retained as evidence and are not automatically targeted.",
+              "**Interpretation:** “Candidate in scope” is a proposed action, not a completed edit. The worker must still prove advisory applicability and declaration ownership. Omitted and unknown target occurrences are retained as evidence and are not automatically targeted. Rows marked “Context only” show other versions of the same package identity for dependency-resolution explanation; they are not remediation targets.",
               "",
               "### Module-level occurrence summary",
               "",
-              "| Module | Selected | Omitted | Unknown/other | Omission reasons |",
+              "| Module | Selected targets | Omitted targets | Unknown/other targets | Omission reasons |",
               "|:--|--:|--:|--:|:--|",
           ]
           by_module = {}
-          for item in occurrences:
+          for item in target_occurrences:
               module = str(item.get("module_path") or item.get("module_selector") or "unknown module")
               by_module.setdefault(module, {"selected": 0, "omitted": 0, "other": 0, "reasons": set()})
               status = str(item.get("resolution_status") or "unknown").lower()
