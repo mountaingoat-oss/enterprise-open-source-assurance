@@ -379,6 +379,25 @@ class CompatibilityWorkerUnitTests(unittest.TestCase):
         self.assertEqual(result["worker_scope"], "selected_modules_only")
         self.assertEqual(result["occurrence_results"]["selected"]["candidate_resolved_versions"], ["5.39.0"])
 
+    def test_selected_only_verification_reads_coordinate_backed_occurrence(self):
+        purl = "pkg:maven/com.rabbitmq/amqp-client"
+        module = "nifi-extension-bundles/nifi-graph-bundle/nifi-graph-processors"
+        context = {"associated_occurrences": [{
+            "module_path": module, "resolution_status": "selected", "occurrence_index": 260,
+            "nodes": [{"purl": None, "version": None,
+                       "coordinate": "com.rabbitmq:amqp-client:jar:5.35.0:compile"}],
+        }]}
+        original = {module: {"components": [(purl + "@5.35.0", "5.35.0")]}}
+        candidate = {module: {"components": [(purl + "@5.39.0", "5.39.0")]}}
+        diff = worker._diff_maven_snapshots(original, candidate)
+        result = worker._verify_maven_occurrence_targets(
+            {"purl": purl + "@5.35.0", "namespace": "com.rabbitmq", "name": "amqp-client"},
+            "5.39.0", context, original, candidate, diff,
+            [{"module_path": module}], [{"module_path": module}],
+        )
+        self.assertEqual(result["status"], "passed")
+        self.assertEqual(result["worker_scope"], "selected_modules_only")
+
     def test_candidate_graph_rejects_unrelated_dependency_change(self):
         purl = "pkg:maven/com.rabbitmq/amqp-client"
         context = {"associated_occurrences": [
