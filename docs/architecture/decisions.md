@@ -177,3 +177,8 @@ EOSA is an advisory-driven remediation platform, not a general dependency-upgrad
 **Reference case:** com.rabbitmq:amqp-client in NiFi. nifi-graph-processors is the selected occurrence; nifi-code-coverage is omitted/conflicting. The selected occurrence is the only initial edit candidate, and only if affected by the selected advisory. The omitted occurrence remains in validation scope. A shared upstream owner cannot be changed without proving and recording its impact on both paths.
 
 See [Compatibility validation contract](compatibility-validation-v1.md) for the six-stage execution model, reuse map, eligibility matrix, conflict semantics and required evidence.
+
+## D-016 — Preserve dependency scope from occurrence evidence
+**Status:** Implemented in PR #200.
+
+Scope is an occurrence/edge property, not a property inferred from a package or module label. The API resolves it from explicit graph edge scope, edge attributes, or the raw Maven target coordinate; canonical association scope is a fallback. Preserve raw Maven scope values (for example, compile and test) in compatibility context. Apply the same extraction to target and related-version occurrences. If scope is not supported by evidence, leave it unknown; do not guess. Regression coverage exercises coordinate-derived scope when an edge omits its explicit scope field.
