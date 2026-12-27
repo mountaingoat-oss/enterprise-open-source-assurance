@@ -589,17 +589,29 @@ def _assessment_occurrence_versions(occurrences: list[dict], module_path: str,
         for node in occurrence.get("nodes") or []:
             node_purl = str(node.get("purl") or "")
             node_version = str(node.get("version") or "")
-            matches = bool(node_purl and _purl_identity(node_purl) == identity)
+            purl_matches = bool(node_purl and _purl_identity(node_purl) == identity)
             coordinate = str(node.get("coordinate") or "")
-            if not matches and namespace and artifact and coordinate:
+            coordinate_matches = False
+            coordinate_version = ""
+            if namespace and artifact and coordinate:
                 parts = coordinate.split(":")
-                # Maven coordinates in the graph use group:artifact:type:version:scope
-                # or group:artifact:type:classifier:version:scope.
+                # Maven coordinates use group:artifact:type:version:scope or
+                # group:artifact:type:classifier:version:scope.
                 if len(parts) in (5, 6):
-                    matches = parts[0] == namespace and parts[1] == artifact
-                    node_version = node_version or parts[-2]
-            if matches and node_version:
-                versions.add(node_version)
+                    coordinate_matches = parts[0] == namespace and parts[1] == artifact
+                    if coordinate_matches:
+                        coordinate_version = parts[-2]
+            # PURL identity and version are independent evidence. A matching,
+            # versionless PURL must not suppress the coordinate-version fallback.
+            if purl_matches and coordinate and coordinate_matches is False:
+                raise RuntimeError(
+                    "Selected occurrence has conflicting PURL and Maven coordinate identity "
+                    "in " + module_path + ": " + node_purl + " versus " + coordinate
+                )
+            matches = purl_matches or coordinate_matches
+            resolved_version = node_version or (coordinate_version if coordinate_matches else "")
+            if matches and resolved_version:
+                versions.add(resolved_version)
     return versions
 
 
