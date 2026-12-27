@@ -51,6 +51,50 @@ jobs:
           jq -c '.job | del(.worker_token)' "${RUNNER_TEMP}/eosa-job-response.json" > "${RUNNER_TEMP}/eosa-job.json"
           echo "worker_token=$(jq -r '.job.worker_token' "${RUNNER_TEMP}/eosa-job-response.json")" >> "$GITHUB_OUTPUT"
 
+      - name: Display remediation context and execution plan
+        env:
+          EOSA_JOB_FILE: ${{ runner.temp }}/eosa-job.json
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+
+          job = json.loads(Path(os.environ["EOSA_JOB_FILE"]).read_text())
+          package = job.get("package") or {}
+          context = job.get("dependency_context") or {}
+          selected = context.get("selected_paths") or []
+          associated = context.get("associated_occurrences") or []
+          print("::group::EOSA remediation context received from API")
+          print("Job ID:             " + str(job.get("job_id", "unknown")))
+          print("Source repository:  " + str(job.get("source_repository", "unknown")))
+          print("Source commit:      " + str(job.get("source_commit", "unknown")))
+          print("Package:            " + str(package.get("name") or package.get("artifact") or package.get("purl") or "unknown"))
+          print("Package PURL:       " + str(package.get("purl", "not supplied")))
+          print("Installed version:  " + str(package.get("version") or package.get("installed_version") or "not supplied"))
+          print("Candidate version:  " + str(job.get("candidate_version", "unknown")))
+          print("Selected paths:     " + str(len(selected)))
+          print("Associated occurrences (including omitted): " + str(len(associated)))
+          print("Dependency context keys: " + ", ".join(sorted(context.keys())))
+          print("Sanitized job document (worker token excluded):")
+          print(json.dumps(job, indent=2, sort_keys=True))
+          print("::endgroup::")
+          print("::group::What happens next")
+          for step in (
+              "1. Build the isolated EOSA compatibility worker image.",
+              "2. Check out the exact source commit captured by EOSA.",
+              "3. Resolve dependency ownership and apply the candidate only within the eligible remediation scope.",
+              "4. Compare original and candidate dependency graphs.",
+              "5. Build and test all associated application modules.",
+              "6. Generate a fresh SBOM and reassess vulnerabilities.",
+              "7. Submit structured results and evidence to the EOSA API.",
+              "8. Review the final compatibility decision in Remediation Intelligence."
+          ):
+              print(step)
+          print("::endgroup::")
+          PY
+
       - name: Build isolated compatibility worker image
         run: docker build --pull -f dashboard/worker.Dockerfile -t eosa-compatibility-worker:run .
 
