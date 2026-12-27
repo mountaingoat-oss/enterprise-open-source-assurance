@@ -716,6 +716,9 @@ def main() -> int:
                       "unit_tests": _check("not_run", "Execution stopped before tests."),
                       "security_reassessment": _check("not_run", "Execution stopped before fresh SBOM/OSV reassessment."),
                   }, "evidence": {"execution_error": str(exc)[:2000]}}
+    result_file = os.environ.get("EOSA_RESULT_FILE")
+    if result_file:
+        Path(result_file).write_text(json.dumps(result, indent=2, sort_keys=True))
     try:
         _log("Submitting structured check results and evidence to the EOSA API.")
         _api_submit(api_url, job["job_id"], token, result)
