@@ -338,3 +338,9 @@ The Remediation Intelligence page is already the evidence workbench. It exposes 
 The execution gate is the conjunction of advisory applicability, selected/effective occurrence status, and proven declaration ownership. Omitted/conflicting occurrences and selected-but-unaffected occurrences are not edit targets. All associated modules remain relevant to validation so collateral changes can be detected. A shared upstream owner may be changed only after its effect on every controlled path/module is established and recorded; otherwise the worker must make no edit and return inconclusive.
 
 Expected advisory-driven version changes are not dependency conflicts solely because the original and candidate graphs differ. Conflict analysis must identify unintended mediation, incompatible constraints, unresolved dependencies and collateral graph changes. The compatibility contract defines the six stages, reuse map, eligibility matrix and per-occurrence audit evidence.
+
+### Compatibility occurrence scope provenance (PR #200)
+
+Compatibility job context uses the Graph Explorer occurrence resolver for raw dependency scope. Explicit edge scope wins, followed by scope metadata in edge attributes, then the trailing Maven scope encoded in the target coordinate. Canonical association scope metadata is a final fallback. The API preserves raw Maven values such as compile and test; it does not infer scope from module type or dependency-path position. The same extraction applies to remediation-target occurrences and related-version context-only occurrences. If none of these sources provides a supported value, scope remains absent/unknown.
+
+The reference amqp-client validation confirms the canonical inventory + graph join now retains selected 5.38.0 context paths alongside the omitted 5.35.0 and selected 5.35.0 target occurrences. Related-version rows remain context-only and do not increase remediation-target counts.
