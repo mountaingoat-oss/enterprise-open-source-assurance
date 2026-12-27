@@ -1648,7 +1648,7 @@ def assessment_package_dependency_paths(assessment_id: str, package_id: str,
             "nodes": labels,
             "occurrence_type": occurrence.get("occurrence_type") or "unknown",
             "resolution_status": status,
-            "scope": occurrence.get("scope"),
+            "scope": occurrence.get("scope") or record.get("scope") or (record.get("attributes") or {}).get("scope"),
             "parent_dependency": occurrence.get("parent_dependency"),
             "omission_reason": occurrence.get("omission_reason"),
             "occurrence_index": occurrence.get("occurrence_index"),
@@ -1883,7 +1883,7 @@ def _build_graph_explorer_dependency_context(
                     "omission_reason": occurrence.get("omission_reason") or record.get("omission_reason"),
                     "edge_id": occurrence.get("edge_id"),
                     "edge_from": occurrence.get("from"), "edge_to": occurrence.get("to"),
-                    "scope": occurrence.get("scope"),
+                    "scope": occurrence.get("scope") or related_record.get("scope") or (related_record.get("attributes") or {}).get("scope"),
                     "nodes": path_nodes,
                 }
                 context["associated_occurrences"].append(item)
@@ -3263,6 +3263,28 @@ def _dependency_module(assessment_id: str, selector: str, conn):
     return module
 
 
+def _dependency_edge_scope(edge: dict) -> str | None:
+    """Return the raw dependency scope from explicit edge data or Maven coordinate."""
+    explicit = edge.get("scope")
+    if isinstance(explicit, str) and explicit.strip():
+        return explicit.strip().lower()
+    attributes = edge.get("attributes") or {}
+    for key in ("scope", "dependency_scope", "maven_scope"):
+        value = attributes.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip().lower()
+
+    # Graph Explorer's Maven coordinates retain the resolver's trailing scope:
+    # group:artifact:type:version:scope or group:artifact:type:classifier:version:scope.
+    target = str(edge.get("to") or "")
+    parts = target.split(":")
+    if len(parts) in (5, 6):
+        candidate = parts[-1].strip().lower()
+        if candidate in {"compile", "runtime", "test", "provided", "system", "import"}:
+            return candidate
+    return None
+
+
 def _dependency_occurrence_paths(module: dict, coordinate: str, limit: int = 25):
     """Return selected root-to-parent paths plus every exact incoming occurrence."""
     nodes = {n.get("coordinate") for n in module.get("nodes", []) if n.get("coordinate")}
@@ -3318,7 +3340,7 @@ def _dependency_occurrence_paths(module: dict, coordinate: str, limit: int = 25)
             "from": edge.get("from"), "to": edge.get("to"),
             "resolution_status": edge.get("resolution_status", "selected"),
             "omission_reason": edge.get("omission_reason"),
-            "scope": edge.get("scope"),
+            "scope": _dependency_edge_scope(edge),
             "occurrence_index": edge.get("occurrence_index"),
             "attributes": edge.get("attributes") or {},
             "paths": occurrence_paths,
