@@ -66,3 +66,10 @@ The worker owns the actual ordered decisions: (1) exact advisory eligibility, (2
 Maven owner/collateral scope must be fully preflighted before the first POM edit. A transitive dependency path is diagnostic evidence, not proof of an editable owner. No speculative module-level `dependencyManagement` override is allowed. The NiFi `com.rabbitmq:amqp-client` transitive owner remains unresolved; the next real-job test must verify Gate 1 evidence survives a Gate 2 stop and that no source edit occurs when ownership is inconclusive.
 
 See [Compatibility validation contract](architecture/compatibility-validation-v1.md), [Consolidated architecture](architecture/eosa-architecture.md), and [Decision register D-028](architecture/decisions.md).
+
+
+## 2026-12-27 — Reuse assessment graph and restrict Maven edit scope
+
+The worker now consumes the normalized dependency graph baseline captured in the immutable assessment context instead of resolving the original Maven dependency tree again. It resolves candidate trees only after a permitted edit and compares them with the captured baseline. A missing, incomplete or commit-mismatched baseline is inconclusive.
+
+For transitive Maven dependencies, a module-scoped override is allowed only when occurrence enumeration is complete, all occurrences in the selected module are selected, the installed version matches the captured occurrence, and no other reactor module inherits that POM. All selected owners are preflighted before edits. Candidate verification checks selected modules resolve the candidate, omitted modules preserve their assessed versions, and unrelated graph changes are rejected. The NiFi case remains subject to the actual Actions run and its ownership evidence; this implementation does not presume the override preconditions are satisfied.
