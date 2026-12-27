@@ -202,24 +202,12 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
         for pom in chain:
             declarations.extend((pom, item) for item in _maven_dependency_declarations(pom, str(group), str(artifact)))
         if not declarations:
-            # The canonical selected graph path proves this transitive component is
-            # present in this module. A module-local dependencyManagement override
-            # is the scoped Maven mechanism for changing its resolved version when
-            # no direct declaration exists in the module/parent chain.
-            installed_match = re.search(r"@([^@]+)$", canonical_purl)
-            installed_version = installed_match.group(1) if installed_match else ""
-            if not installed_version:
-                raise RuntimeError("Cannot determine installed Maven version from canonical package PURL for " + module["module_path"])
-            comparison = maven_compare(version, installed_version)
-            if comparison is None or comparison <= 0:
-                raise RuntimeError("Candidate " + version + " is not newer than graph-resolved installed version " + installed_version + " for " + module["module_path"])
-            module_pom = Path(module["pom"])
-            _add_maven_dependency_management_override(module_pom, str(group), str(artifact), version)
-            target_key = (str(module_pom), "__dependency_management__:" + str(group) + ":" + str(artifact))
-            targets[target_key] = {"pom": module_pom, "property": None, "current": installed_version,
-                                   "modules": {module["module_path"]}, "declaration_pom": module_pom,
-                                   "scoped_override": True}
-            continue
+            raise RuntimeError(
+                "Maven ownership is unproven for transitive package "
+                + str(group) + ":" + str(artifact) + " in " + module["module_path"]
+                + "; no direct or inherited declaration/property owner was found. "
+                + "Refusing to inject a dependencyManagement override."
+            )
         # Prefer the nearest declaration in the module's inheritance chain.
         declaration_pom, declaration = declarations[0]
         raw_version = declaration.get('version') or ''
@@ -542,7 +530,19 @@ def execute(job: dict) -> dict:
             original_graph, original_logs = _maven_module_snapshot(root, associated_modules)
             evidence["original_dependency_graph"] = original_graph
             evidence["original_dependency_resolution"] = original_logs
-            _log("Step 3/7: resolving the Maven declaration owner and applying the advisory-scoped candidate update.")
+            _log("Step 3/7: verifying advisory applicability and candidate safety before any source edit.")
+            from scripts.remediation.eligibility import evaluate_remediation_eligibility
+            eligibility = evaluate_remediation_eligibility(
+                package, candidate, job.get("advisory_evidence") or []
+            )
+            evidence["remediation_eligibility"] = eligibility
+            if not eligibility.get("eligible"):
+                raise RuntimeError(
+                    "Remediation is " + str(eligibility.get("status") or "inconclusive")
+                    + ": " + str(eligibility.get("reason") or "advisory evidence gate did not pass")
+                )
+            _log("Advisory evidence confirms the installed version is affected and candidate is outside all bound affected ranges.")
+            _log("Step 4/7: resolving the Maven declaration owner and applying the advisory-scoped candidate update.")
             update, declaration = _update_maven(root, package, candidate, dependency_context)
             evidence["candidate_update"] = update["output"][-10000:]
             evidence.update(declaration)
