@@ -126,7 +126,74 @@ jobs:
                       render(job[k], 1, k)
           else:
               output.append("- No top-level advisory-specific fields were supplied in the job document.")
-          output += ["", "## Dependency context", ""]
+          output += ["", "## Change plan — what will and will not be updated", ""]
+          output += [
+              "| Module | Occurrence | Current version | Candidate version | Graph selection | Planned treatment |",
+              "|---|---:|---|---|---|---|",
+          ]
+
+          occurrences = dependency.get("associated_occurrences") or []
+          seen_rows = set()
+          def version_from_occurrence(item):
+              nodes = item.get("nodes") or []
+              for node in reversed(nodes):
+                  if str(node.get("purl") or "") == str(package.get("purl") or ""):
+                      return node.get("version") or "not supplied"
+              edge = str(item.get("edge_to") or "")
+              parts = edge.split(":")
+              return parts[-2] if len(parts) >= 3 else "not supplied"
+
+          for item in occurrences:
+              module = item.get("module_path") or item.get("module_selector") or "unknown module"
+              index = item.get("occurrence_index")
+              status = str(item.get("resolution_status") or "unknown").lower()
+              current = version_from_occurrence(item)
+              omitted = item.get("omission_reason") or ""
+              if status == "selected":
+                  treatment = "Candidate update in scope; worker must resolve owner"
+                  candidate_display = str(job.get("candidate_version") or "not supplied")
+              elif status == "omitted":
+                  treatment = "No change — omitted occurrence"
+                  candidate_display = "Unchanged"
+              else:
+                  treatment = "No change — selection is " + status
+                  candidate_display = "Unchanged"
+              row_key = (module, str(index), current, status, str(omitted))
+              if row_key in seen_rows:
+                  continue
+              seen_rows.add(row_key)
+              safe = lambda value: str(value).replace("|", "\\\\|").replace("\\n", " ")
+              output.append(
+                  "| " + safe(module) + " | " + safe(index if index is not None else "—")
+                  + " | " + safe(current) + " | " + safe(candidate_display)
+                  + " | " + safe(status) + " | " + safe(treatment)
+                  + (("; omission: " + safe(omitted)) if omitted else "") + " |"
+              )
+          if not occurrences:
+              output.append("| No occurrence data supplied | — | — | — | unknown | No update decision can be shown |")
+          output += [
+              "",
+              "**Interpretation:** selected occurrences are the only ones currently in candidate-update scope. Omitted and unknown occurrences are shown as unchanged. Selection does not prove advisory eligibility or ownership; execution evidence must establish those.",
+              "",
+              "### Module-level summary",
+              "",
+          ]
+          by_module = {}
+          for item in occurrences:
+              module = item.get("module_path") or item.get("module_selector") or "unknown module"
+              by_module.setdefault(module, {"selected": 0, "omitted": 0, "other": 0, "reasons": set()})
+              status = str(item.get("resolution_status") or "unknown").lower()
+              by_module[module][status if status in {"selected", "omitted"} else "other"] += 1
+              if item.get("omission_reason"):
+                  by_module[module]["reasons"].add(str(item["omission_reason"]))
+          for module, counts in sorted(by_module.items()):
+              reasons = "; ".join(sorted(counts["reasons"])) or "none"
+              output.append(
+                  "- **" + module + ":** " + str(counts["selected"]) + " selected, "
+                  + str(counts["omitted"]) + " omitted, " + str(counts["other"])
+                  + " unknown/other; omission reasons: " + reasons
+              )
+          output += ["", "## Full dependency context", ""]
           render(dependency, 0)
           excluded = {"job_id", "assessment_id", "source_repository", "source_commit", "candidate_version", "package", "dependency_context"}
           other = {k:v for k,v in job.items() if k not in excluded and str(k).lower() not in sensitive}
