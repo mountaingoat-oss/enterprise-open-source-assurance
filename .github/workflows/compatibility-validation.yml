@@ -135,13 +135,25 @@ jobs:
           occurrences = dependency.get("associated_occurrences") or []
           seen_rows = set()
           def version_from_occurrence(item):
+              # Prefer the exact target node in the captured dependency path.
               nodes = item.get("nodes") or []
+              package_purl = str(package.get("purl") or "")
+              package_id = str(package.get("package_id") or package.get("id") or "")
               for node in reversed(nodes):
-                  if str(node.get("purl") or "") == str(package.get("purl") or ""):
-                      return node.get("version") or "not supplied"
-              edge = str(item.get("edge_to") or "")
+                  if (package_purl and str(node.get("purl") or "") == package_purl) or (
+                      package_id and str(node.get("canonical_package_id") or "") == package_id
+                  ):
+                      if node.get("version"):
+                          return str(node["version"])
+              # Some graph records carry the edge on the nested association record.
+              association = item.get("association") or {}
+              edge = str(item.get("edge_to") or association.get("edge_to") or "")
               parts = edge.split(":")
-              return parts[-2] if len(parts) >= 3 else "not supplied"
+              if len(parts) >= 5:
+                  return parts[-2]
+              # The canonical package itself is versioned by its PURL and is the
+              # authoritative fallback when an occurrence node omits its version.
+              return str(package.get("version") or package.get("installed_version") or "not supplied")
 
           for item in occurrences:
               module = item.get("module_path") or item.get("module_selector") or "unknown module"
