@@ -585,3 +585,32 @@ class MavenProvenanceTests(unittest.TestCase):
             self.assertTrue(evidence["complete"])
             self.assertEqual(evidence["declarations"][0]["version_expression"], "5.36.1")
 
+
+
+class MavenTreeParsingRegressionTests(unittest.TestCase):
+    def test_parses_candidate_from_verbose_maven_dependency_tree(self):
+        output = """[INFO] org.example:consumer:jar:1.0.0
+[INFO] \\+- io.dropwizard.metrics:metrics-graphite:jar:4.2.40:test
+[INFO] |  \\+- com.rabbitmq:amqp-client:jar:5.39.0:test
+"""
+        components = worker._maven_components_from_tree(output)
+        by_name = {item["name"]: item["version"] for item in components}
+        self.assertEqual(by_name["metrics-graphite"], "4.2.40")
+        self.assertEqual(by_name["amqp-client"], "5.39.0")
+
+    def test_candidate_verification_rejects_empty_observation(self):
+        purl = "pkg:maven/com.rabbitmq/amqp-client"
+        module = "selected"
+        context = {"associated_occurrences": [{
+            "module_path": module, "resolution_status": "selected",
+            "nodes": [{"purl": purl + "@5.35.0", "version": "5.35.0"}],
+        }]}
+        original = {module: {"components": [(purl + "@5.35.0", "5.35.0")]}}
+        candidate = {module: {"components": []}}
+        diff = worker._diff_maven_snapshots(original, candidate)
+        with self.assertRaisesRegex(RuntimeError, "observed=\\[\\]"):
+            worker._verify_maven_occurrence_targets(
+                {"purl": purl + "@5.35.0", "namespace": "com.rabbitmq", "name": "amqp-client"},
+                "5.39.0", context, original, candidate, diff,
+                [{"module_path": module}], [{"module_path": module}],
+            )
