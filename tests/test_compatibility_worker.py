@@ -528,7 +528,7 @@ class MavenProvenanceTests(unittest.TestCase):
                 "<dependencies><dependency><groupId>com.rabbitmq</groupId>"
                 "<artifactId>amqp-client</artifactId></dependency></dependencies></project>"
             )
-            evidence = inspect_dependency_provenance(repository, "com.rabbitmq", "amqp-client", "5.35.0")
+            evidence = inspect_dependency_provenance(repository, "org.example", "metrics-graphite", "2.0", "com.rabbitmq", "amqp-client")
             self.assertTrue(evidence["complete"])
             self.assertEqual(len(evidence["declarations"]), 1)
             self.assertEqual(evidence["declarations"][0]["owner_role"], "imported_bom")
