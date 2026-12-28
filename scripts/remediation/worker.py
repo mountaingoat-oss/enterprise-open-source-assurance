@@ -223,7 +223,16 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
             # immutable selected dependency path. These are diagnostic only:
             # dependencyManagement in a dependency module does not manage the
             # consumer module's transitive graph.
+            from scripts.remediation.maven_provenance import inspect_dependency_provenance
             path_traces = []
+            local_repository_result = _run(["mvn", "-B", "-ntp", "help:evaluate", "-Dexpression=settings.localRepository", "-q", "-DforceStdout"], root, 180)
+            if local_repository_result["returncode"] != 0: raise RuntimeError("Maven local repository could not be determined: " + local_repository_result["output"][-1500:])
+            repository_values = [line.strip() for line in local_repository_result["output"].splitlines() if line.strip() and not line.startswith("[")]
+            if not repository_values: raise RuntimeError("Maven did not report settings.localRepository")
+            repository_path = Path(repository_values[-1]).expanduser()
+            local_repository = (root / repository_path).resolve() if not repository_path.is_absolute() else repository_path.resolve()
+            resolve_result = _run(["mvn", "-B", "-ntp", "-f", module["pom"], "dependency:resolve"], root, 1200)
+            if resolve_result["returncode"] != 0: raise RuntimeError("Maven dependency:resolve failed while preparing POM provenance: " + resolve_result["output"][-2000:])
             path_rows = [row for row in (dependency_context.get("selected_paths") or [])
                          if str(row.get("module_path") or "") == module["module_path"]]
             for path_row in path_rows:
@@ -262,12 +271,14 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
                                 "classifier": declaration.get("classifier"),
                                 "controls_selected_consumer": False
                             })
+                    upstream_provenance = inspect_dependency_provenance(local_repository, str(group), str(artifact), node_version)
                     path_traces.append({
                         "coordinate": f"{node_group}:{node_artifact}:{node_version}",
                         "role": "intermediate_dependency_path_node",
                         "local_reactor_poms": sorted(local_matches),
                         "matching_package_declarations": local_declarations,
-                        "is_package_owner": False,
+                        "upstream_pom_provenance": upstream_provenance,
+                        "is_package_owner": False
                         "note": "Declarations in a dependency module's POM, including dependencyManagement, govern that dependency module's own graph; they do not manage this selected consumer module's transitive graph."
                     })
             # No editable owner exists in the selected module/parent chain. A
