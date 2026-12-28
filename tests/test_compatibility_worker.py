@@ -81,6 +81,38 @@ class CompatibilityWorkerUnitTests(unittest.TestCase):
         self.assertEqual(len(components), 2)
         self.assertEqual(components[0]["purl"], "pkg:maven/org.example/library@1.2.3")
 
+    def test_transitive_dependency_without_local_owner_fails_closed_instead_of_override(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            module = root / "modules" / "selected"
+            module.mkdir(parents=True)
+            (root / "pom.xml").write_text(
+                "<project><modelVersion>4.0.0</modelVersion><groupId>org.example</groupId>"
+                "<artifactId>root</artifactId><version>1</version></project>"
+            )
+            (module / "pom.xml").write_text(
+                "<project><modelVersion>4.0.0</modelVersion>"
+                "<parent><groupId>org.example</groupId><artifactId>root</artifactId>"
+                "<version>1</version><relativePath>../../pom.xml</relativePath></parent>"
+                "<artifactId>selected</artifactId>"
+                "<dependencyManagement><dependencies><dependency>"
+                "<groupId>org.example</groupId><artifactId>platform-bom</artifactId>"
+                "<version>1.0</version><type>pom</type><scope>import</scope>"
+                "</dependency></dependencies></dependencyManagement></project>"
+            )
+            context = {
+                "package_id": "canonical-package-id",
+                "purl": "pkg:maven/com.rabbitmq/amqp-client@5.35.0",
+                "selected_paths": [{"module_path": "modules/selected", "nodes": []}],
+                "associated_occurrences": [{"module_path": "modules/selected", "resolution_status": "selected"}],
+                "path_enumeration": {"complete": True, "truncated": False},
+            }
+            package = {"namespace": "com.rabbitmq", "name": "amqp-client",
+                       "purl": context["purl"], "version": "5.35.0"}
+            with self.assertRaisesRegex(RuntimeError, "No module-scoped dependencyManagement override will be created"):
+                worker._update_maven(root, package, "5.39.0", context)
+            self.assertNotIn("<artifactId>amqp-client</artifactId>", (module / "pom.xml").read_text())
+
     def test_maven_property_update_refuses_downgrade(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
