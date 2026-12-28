@@ -642,30 +642,96 @@ def _selected_maven_modules(root: Path, dependency_context: dict) -> list[dict]:
         pom = (root / relative / "pom.xml").resolve()
         if root.resolve() not in pom.parents or not pom.is_file():
             raise RuntimeError("Selected module POM is unavailable: " + module_path)
+        module_coordinate = None
+        for node in nodes:
+            parsed = _maven_path_node_coordinate(node)
+            if parsed:
+                module_coordinate = ":".join(parsed)
+                break
+        if not module_coordinate:
+            raise RuntimeError("Selected module coordinate is absent from the immutable dependency path: " + module_path)
         modules[module_path] = {"module_path": module_path, "module_id": path.get("module_id"),
-                                "module_name": path.get("module_name"), "pom": str(pom)}
+                                "module_name": path.get("module_name"), "pom": str(pom),
+                                "coordinate": module_coordinate}
     return list(modules.values())
+
+
+def _maven_project_tree_section(output: str, coordinate: str) -> tuple[str, str]:
+    """Select exactly one project's dependency-tree output from a Maven reactor run."""
+    parts = coordinate.split(":")
+    if len(parts) < 2:
+        raise RuntimeError("Selected Maven module coordinate is invalid: " + coordinate)
+    wanted = ":".join(parts[:2])
+    lines = output.splitlines()
+    headers = []
+    header_pattern = re.compile(r"-{3,}<\\s*([^>]+?)\\s*>-{3,}")
+    for index, line in enumerate(lines):
+        plain = line.split("[INFO]", 1)[-1].strip()
+        match = header_pattern.search(plain)
+        if match:
+            headers.append((index, match.group(1).strip()))
+    for position, (start, project_coordinate) in enumerate(headers):
+        header_parts = project_coordinate.split(":")
+        if len(header_parts) >= 2 and ":".join(header_parts[:2]) == wanted:
+            end = headers[position + 1][0] if position + 1 < len(headers) else len(lines)
+            return "\\n".join(lines[start:end]), project_coordinate
+    raise RuntimeError(
+        "Maven reactor dependency:tree output did not contain the selected project "
+        + wanted + "; reactor project headers=" + repr([value for _, value in headers])
+    )
+
 
 def _maven_module_snapshot(root: Path, modules: list[dict]) -> tuple[dict, dict]:
     snapshots, logs = {}, []
+    root_pom = root / "pom.xml"
+    if not root_pom.is_file():
+        raise RuntimeError("Maven reactor root pom.xml is missing; refusing standalone dependency-tree resolution")
     for module in modules:
-        result = _run(["mvn", "-B", "-ntp", "-f", module["pom"], "dependency:tree", "-Dverbose"], root, 1200)
-        target_tokens = ("com.rabbitmq:amqp-client", "com.rabbitmq/amqp-client",
-                         "metrics-graphite", "rabbitmq.version")
-        target_lines = [line.strip() for line in result["output"].splitlines()
+        command = [
+            "mvn", "-B", "-ntp", "-f", str(root_pom),
+            "-pl", module["module_path"], "-am",
+            "org.apache.maven.plugins:maven-dependency-plugin:3.8.1:tree",
+            "-Dverbose",
+        ]
+        result = _run(command, root, 1800)
+        selected_tree = ""
+        selected_header = ""
+        if result["returncode"] == 0:
+            selected_tree, selected_header = _maven_project_tree_section(
+                result["output"], module["coordinate"]
+            )
+        target_tokens = (
+            "com.rabbitmq:amqp-client", "metrics-graphite",
+            "janusgraph-core", "nifi-graph-test-clients",
+        )
+        target_lines = [line.strip() for line in selected_tree.splitlines()
                         if any(token in line.lower() for token in target_tokens)]
-        logs.append({"module_path": module["module_path"], "returncode": result["returncode"],
-                     "output": result["output"][-12000:],
-                     "target_evidence": target_lines[-100:]})
+        log_row = {
+            "module_path": module["module_path"],
+            "module_coordinate": module["coordinate"],
+            "command": command,
+            "reactor_mode": True,
+            "returncode": result["returncode"],
+            "selected_project_header": selected_header,
+            "selected_dependency_tree": selected_tree[-18000:],
+            "target_evidence": target_lines[-100:],
+            "reactor_output_tail": result["output"][-4000:],
+        }
+        logs.append(log_row)
         if result["returncode"] != 0:
-            raise RuntimeError("Maven dependency resolution failed for " + module["module_path"] + ": " + result["output"][-2000:])
-        components = _maven_components_from_tree(result["output"])
+            raise RuntimeError(
+                "Maven reactor dependency:tree failed for " + module["module_path"]
+                + ": " + result["output"][-5000:]
+            )
+        components = _maven_components_from_tree(selected_tree)
         if not components:
             raise RuntimeError(
-                "Maven dependency:tree returned success but no parseable dependency components for "
-                + module["module_path"] + "; output_tail=" + result["output"][-5000:]
+                "Maven reactor dependency:tree returned no parseable components for "
+                + module["module_path"] + "; selected_tree=" + selected_tree[-8000:]
             )
-        snapshots[module["module_path"]] = {"components": sorted({item["purl"]: item["version"] for item in components}.items())}
+        snapshots[module["module_path"]] = {
+            "components": sorted({item["purl"]: item["version"] for item in components}.items())
+        }
     return snapshots, {"modules": logs}
 
 def _diff_maven_snapshots(original: dict, candidate: dict) -> dict:
