@@ -501,3 +501,35 @@ class CompatibilityWorkerUnitTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MavenProvenanceTests(unittest.TestCase):
+    def test_inspects_external_artifact_pom_and_imported_bom(self):
+        from scripts.remediation.maven_provenance import inspect_dependency_provenance
+        with tempfile.TemporaryDirectory() as temporary:
+            repository = Path(temporary)
+            bom = repository / "org" / "example" / "platform-bom" / "1.0" / "platform-bom-1.0.pom"
+            bom.parent.mkdir(parents=True)
+            bom.write_text(
+                "<project><modelVersion>4.0.0</modelVersion><groupId>org.example</groupId>"
+                "<artifactId>platform-bom</artifactId><version>1.0</version>"
+                "<dependencyManagement><dependencies><dependency><groupId>com.rabbitmq</groupId>"
+                "<artifactId>amqp-client</artifactId><version>5.36.1</version></dependency>"
+                "</dependencies></dependencyManagement></project>"
+            )
+            upstream = repository / "org" / "example" / "metrics-graphite" / "2.0" / "metrics-graphite-2.0.pom"
+            upstream.parent.mkdir(parents=True)
+            upstream.write_text(
+                "<project><modelVersion>4.0.0</modelVersion><groupId>org.example</groupId>"
+                "<artifactId>metrics-graphite</artifactId><version>2.0</version>"
+                "<dependencyManagement><dependencies><dependency><groupId>org.example</groupId>"
+                "<artifactId>platform-bom</artifactId><version>1.0</version><type>pom</type>"
+                "<scope>import</scope></dependency></dependencies></dependencyManagement>"
+                "<dependencies><dependency><groupId>com.rabbitmq</groupId>"
+                "<artifactId>amqp-client</artifactId></dependency></dependencies></project>"
+            )
+            evidence = inspect_dependency_provenance(repository, "com.rabbitmq", "amqp-client", "5.35.0")
+            self.assertTrue(evidence["complete"])
+            self.assertEqual(len(evidence["declarations"]), 1)
+            self.assertEqual(evidence["declarations"][0]["owner_role"], "imported_bom")
+            self.assertEqual(evidence["declarations"][0]["version_expression"], "5.36.1")
