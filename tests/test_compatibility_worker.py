@@ -852,6 +852,27 @@ class SelectedConsumerMavenOwnerFilterTests(unittest.TestCase):
         self.assertEqual(unresolved[0]["declaration"]["property_reference"], "rabbitmq.version")
 
 
+class MavenFailureEvidenceTests(unittest.TestCase):
+    def test_failure_excerpt_keeps_actionable_maven_error_lines(self):
+        output = """[INFO] Scanning for projects...
+[INFO] Building selected 1.0
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-compiler-plugin:3.13.0:compile
+[ERROR] /workspace/src/Main.java:[42,9] cannot find symbol
+[INFO] BUILD FAILURE
+[INFO] Total time:  12.345 s
+"""
+        excerpt = worker._maven_failure_excerpt(output)
+        self.assertIn("Failed to execute goal", excerpt)
+        self.assertIn("cannot find symbol", excerpt)
+        self.assertIn("BUILD FAILURE", excerpt)
+        self.assertNotIn("Scanning for projects", excerpt)
+
+    def test_failure_excerpt_is_bounded_and_falls_back_when_no_error_marker_exists(self):
+        excerpt = worker._maven_failure_excerpt("x" * 5000, limit=120)
+        self.assertEqual(len(excerpt), 120)
+        self.assertEqual(excerpt, "x" * 120)
+
+
 class MavenBuildScopeTests(unittest.TestCase):
     def test_build_and_test_commands_use_root_reactor_selected_module_and_am(self):
         with tempfile.TemporaryDirectory() as temporary:
