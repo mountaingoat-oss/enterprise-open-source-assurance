@@ -214,3 +214,56 @@ The Remediation Intelligence gate cards use responsive, shrinkable grid tracks. 
 For Maven remediation, build and unit-test validation must use the pinned repository root POM with `-pl <selected-module> -am`. Invoking Maven against the nested module POM with `-am` does not select the repository reactor and can cause sibling SNAPSHOT dependencies to be looked up in the local/remote repository rather than built from source. The reactor build may compile required prerequisite modules, while the reported build/test result and Surefire reports are scoped to the selected application module.
 
 Fresh OSV reassessment batches versioned SBOM PURLs. If a batch is rejected with HTTP 400, EOSA recursively bisects that batch to isolate malformed or unsupported individual PURLs, while continuing queries for valid components. Individual rejected PURLs are recorded with version and response detail; any rejected component or remaining transport/protocol error keeps security reassessment inconclusive. A partial set of successful queries must never be reported as a clean security pass.
+
+
+## 2026-12-28 implementation update — Maven Gate 2/3 correctness and execution scope
+
+This section records the implementation merged through PRs #223–#228. It supersedes any earlier wording that implies the assessment graph itself is the effective Maven before/after comparison baseline, or that every associated application module is currently built and tested by the worker.
+
+### Gate 2 — distinguish upstream version provenance from the consumer edit point (PR #223)
+
+For a transitive Maven dependency, ownership evidence must distinguish:
+- **Upstream version provenance:** the dependency declaration/property/BOM in the upstream artifact POM that introduced the resolved version. This POM may be external to the checked-out source and not editable by EOSA.
+- **Consumer edit point:** a narrowly scoped `dependencyManagement` override in the selected consumer module, where permitted by proven ownership, occurrence consistency, and reactor-inheritance collateral checks.
+
+The consumer override must never be described as though it edits the upstream POM. Gate 2 records upstream coordinates, declared expression, resolved version, imported BOM provenance, selected-occurrence preflight, collateral path declarations, and the consumer-side edit location. Non-controlling collateral declarations are retained as evidence without being confused with the selected consumer's owner. Unresolved selected-owner properties remain fail-closed.
+
+### Gate 3 — use equivalent pre-edit and post-edit Maven reactor graphs (PRs #224–#226)
+
+The immutable assessment graph remains authoritative for source-commit identity, package identity, module associations, selected/omitted occurrence evidence, and remediation scope. It is not an apples-to-apples effective dependency-tree baseline: it may preserve conflict-loser versions and duplicate observations that Maven's mediated `dependency:tree` output omits.
+
+For the selected Maven module, the worker now:
+1. Validates the immutable assessment graph and its source-commit binding.
+2. Captures a fresh **pre-edit effective Maven dependency tree**.
+3. Uses the pinned Maven Dependency Plugin from the repository root with `-pl <selected-module> -am`, extracting the selected project's own reactor section.
+4. Applies the candidate edit only after the ownership preflight succeeds.
+5. Captures the post-edit candidate tree using the same command, parser, and normalization.
+6. Compares the two effective Maven snapshots, requiring the selected target to resolve exactly to the candidate and rejecting unrelated graph changes.
+
+The worker also compares the pre-edit Maven target version with the selected occurrence's assessment-installed version. A mismatch is inconclusive/fail-closed and prevents the candidate from being treated as validated. A pre-edit tree failure or missing selected-project section also stops execution before source edits. Complete Maven output is retained in memory for parsing because dependency-plugin execution markers can occur well before the final Reactor Summary; only bounded diagnostics are persisted.
+
+### Meaning of Gate 3 version fields
+
+For each selected module, the worker's occurrence result includes:
+- `expected_installed`: the version set taken from that module's selected occurrence evidence in the immutable assessment graph.
+- `pre_edit_maven_resolved_versions`: the target version set actually resolved by the fresh pre-edit Maven reactor tree. This must equal `expected_installed`.
+- `expected_candidate`: the candidate version requested for this remediation job.
+- `candidate_resolved_versions`: the version set actually resolved by the post-edit Maven tree. This must equal the single expected candidate.
+
+These fields are module/occurrence-scoped, not a package-wide statement across every module association. The candidate field is an expectation; it is not a success verdict. Only the corresponding Gate 3 result can establish that Maven resolved it.
+
+### Current execution boundary — selected module versus all associations
+
+The current worker contract requires its Maven execution scope to equal the selected remediation module set. The pre-edit and post-edit effective-tree comparison and the Maven build/test commands therefore operate on the selected application module, with `-am` building required reactor prerequisites. Build/test reporting and Surefire evidence are scoped to that selected application module.
+
+Other canonical module associations, including omitted/conflicting occurrences, remain important immutable assessment evidence and must not be discarded from the remediation workbench. However, the current worker does **not** yet claim that every associated application module is independently rebuilt and tested. Shared-owner collateral analysis and explicit validation of additional affected modules remain required before EOSA can claim complete multi-module remediation coverage. This is a known limitation, not a pass.
+
+### Build/test and fresh OSV reassessment hardening (PR #228)
+
+Maven build and unit-test commands use the repository root POM and `-pl <selected-module> -am`; invoking a nested module POM in isolation can cause sibling reactor SNAPSHOT dependencies to be resolved from a repository rather than built from source. Prerequisite reactor projects may be compiled, but the reported application build/test result is scoped to the selected module.
+
+Fresh OSV reassessment batches versioned SBOM PURLs. If an OSV batch is rejected with HTTP 400, EOSA recursively bisects it to isolate invalid/unsupported individual PURLs while continuing to query valid components. Rejected components and remaining transport/protocol failures are recorded and keep reassessment inconclusive. Partial successful queries must never be represented as a clean security pass.
+
+### Remediation evidence presentation (PRs #227 and #229)
+
+Gate evidence cards use responsive, shrinkable grid tracks. Long Maven coordinates, module paths, nested fields, and diagnostic lists must wrap within their cards without horizontal overflow. The three gate cards use two columns at intermediate widths, with the final card spanning the row, and stack on narrow screens. Presentation changes do not alter gate semantics or make missing evidence pass.
