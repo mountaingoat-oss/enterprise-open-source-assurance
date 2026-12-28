@@ -1433,7 +1433,7 @@ def _maven_build_and_test_selected_modules(root: Path, selected_modules: list[di
                 "module=" + item["module_path"] +
                 "; exit_code=" + str(item["returncode"]) +
                 "; command=" + " ".join(item["command"]) +
-                "\\n" + item["failure_excerpt"]
+                "\n" + item["failure_excerpt"]
             )[:2000]
             for item in failed_builds
         ]
