@@ -739,11 +739,21 @@ def _maven_project_tree_section(output: str, coordinate: str) -> tuple[str, str]
     )
 
 
+class MavenTreeResolutionError(RuntimeError):
+    """A reactor-aware candidate dependency tree could not be produced safely."""
+
+    def __init__(self, message: str, module_logs: list[dict]):
+        super().__init__(message)
+        self.module_logs = module_logs
+
+
 def _maven_module_snapshot(root: Path, modules: list[dict]) -> tuple[dict, dict]:
     snapshots, logs = {}, []
     root_pom = root / "pom.xml"
     if not root_pom.is_file():
-        raise RuntimeError("Maven reactor root pom.xml is missing; refusing standalone dependency-tree resolution")
+        raise MavenTreeResolutionError(
+            "Maven reactor root pom.xml is missing; refusing standalone dependency-tree resolution", []
+        )
     for module in modules:
         command = [
             "mvn", "-B", "-ntp", "-f", str(root_pom),
@@ -782,17 +792,19 @@ def _maven_module_snapshot(root: Path, modules: list[dict]) -> tuple[dict, dict]
         }
         logs.append(log_row)
         if result["returncode"] != 0:
-            raise RuntimeError(
+            raise MavenTreeResolutionError(
                 "Maven reactor dependency:tree failed for " + module["module_path"]
-                + ": " + result["output"][-5000:]
+                + ": " + result["output"][-5000:], logs
             )
         if section_error:
-            raise RuntimeError(section_error + "; reactor_output_tail=" + result["output"][-5000:])
+            raise MavenTreeResolutionError(
+                section_error + "; reactor_output_tail=" + result["output"][-5000:], logs
+            )
         components = _maven_components_from_tree(selected_tree)
         if not components:
-            raise RuntimeError(
+            raise MavenTreeResolutionError(
                 "Maven reactor dependency:tree returned no parseable components for "
-                + module["module_path"] + "; selected_tree=" + selected_tree[-8000:]
+                + module["module_path"] + "; selected_tree=" + selected_tree[-8000:], logs
             )
         snapshots[module["module_path"]] = {
             "components": sorted({item["purl"]: item["version"] for item in components}.items())
@@ -1204,7 +1216,34 @@ def execute(job: dict, state: dict | None = None) -> dict:
             evidence.update(update_evidence)
             _log("GATE 2 PASSED — candidate source edit applied only after ownership preflight.")
             _log("Step 4/7: resolving candidate dependency graphs and comparing them with the original graphs.")
-            candidate_graph, candidate_logs = _maven_module_snapshot(root, associated_modules)
+            try:
+                candidate_graph, candidate_logs = _maven_module_snapshot(root, associated_modules)
+            except MavenTreeResolutionError as exc:
+                module_diagnostics = {
+                    str(item.get("module_path") or "unknown"): {
+                        "command": item.get("command"),
+                        "reactor_mode": item.get("reactor_mode"),
+                        "selected_project_header": item.get("selected_project_header"),
+                        "section_error": item.get("section_error"),
+                        "returncode": item.get("returncode"),
+                        "candidate_component_count": 0,
+                        "target_dependency_tree_lines": item.get("target_evidence") or [],
+                        "selected_dependency_tree_excerpt": item.get("selected_dependency_tree") or "",
+                        "reactor_output_tail": item.get("reactor_output_tail") or "",
+                    }
+                    for item in exc.module_logs
+                }
+                evidence["candidate_dependency_resolution"] = {"modules": exc.module_logs}
+                evidence["gate_3_failure_diagnostics"] = {
+                    "error": str(exc),
+                    "modules": module_diagnostics,
+                    "target_dependency_tree_lines": {
+                        path: item.get("target_dependency_tree_lines") or []
+                        for path, item in module_diagnostics.items()
+                    },
+                }
+                _log("GATE 3 EXECUTION INTEGRITY FAILED — " + str(exc))
+                raise GateExecutionError("execution_integrity", "failed", str(exc)) from exc
             evidence["candidate_dependency_graph"] = candidate_graph
             evidence["candidate_dependency_resolution"] = candidate_logs
             graph_diff = _diff_maven_snapshots(original_graph, candidate_graph)
