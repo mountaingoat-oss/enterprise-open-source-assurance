@@ -1332,6 +1332,89 @@ def _maven_ownership_gate_evidence(rows: list[dict]) -> tuple[str, list[str]]:
     return summary, evidence
 
 
+def _maven_build_and_test_selected_modules(root: Path, selected_modules: list[dict]) -> tuple[list[dict], list[dict], dict, dict]:
+    """Build and test only explicitly selected remediation modules."""
+        build_results = []
+        test_results = []
+        _log(f"Step 5/7: building and testing {len(selected_modules)} selected remediation module(s).")
+        for module in selected_modules:
+            module_path = module["module_path"]
+            _log("Building selected remediation module: " + module_path)
+            build_command = _maven_reactor_command(root, module, ["-DskipTests", "package"])
+            build = _run(build_command, root, 3600)
+            build_results.append({
+                "module_path": module_path,
+                "command": build_command,
+                "reactor_mode": True,
+                "returncode": build["returncode"],
+                "output": build["output"][-10000:],
+            })
+            if build["returncode"] != 0:
+                test_results.append({
+                    "module_path": module_path,
+                    "status": "not_run",
+                    "reason": "Selected-module package build failed; unit tests were not started.",
+                    "reports": 0,
+                    "totals": {"tests": 0, "failures": 0, "errors": 0, "skipped": 0},
+                })
+                continue
+            _log("Running unit tests for selected remediation module: " + module_path)
+            test_command = _maven_reactor_command(root, module, ["test"])
+            tests = _run(test_command, root, 3600)
+            reports = list((root / module_path).glob("target/surefire-reports/TEST-*.xml"))
+            totals = {"tests": 0, "failures": 0, "errors": 0, "skipped": 0}
+            for report in reports:
+                try:
+                    suite = ET.parse(report).getroot()
+                    for key in totals:
+                        totals[key] += int(suite.attrib.get(key, "0"))
+                except (ET.ParseError, ValueError):
+                    totals["errors"] += 1
+            test_results.append({
+                "module_path": module_path,
+                "status": "completed" if tests["returncode"] == 0 else "command_failed",
+                "command": test_command,
+                "reactor_mode": True,
+                "returncode": tests["returncode"],
+                "reports": len(reports),
+                "totals": totals,
+                "output": tests["output"][-10000:],
+            })
+        build_failed = any(item["returncode"] != 0 for item in build_results)
+        checks["build"] = _check(
+            "failed" if build_failed else "passed",
+            "Selected-module Maven package builds: " + str(len(build_results)) +
+            " modules; failures=" + str(sum(1 for item in build_results if item["returncode"] != 0)) + ".",
+            [json.dumps(build_results)[:18000]],
+        )
+        test_failed = any(item.get("totals", {}).get("failures", 0) or item.get("totals", {}).get("errors", 0)
+                          for item in test_results)
+        tests_not_run = any(item.get("status") == "not_run" for item in test_results)
+        command_failed_without_test_failure = any(
+            item.get("status") == "command_failed"
+            and not item.get("totals", {}).get("failures")
+            and not item.get("totals", {}).get("errors")
+            for item in test_results
+        )
+        report_count = sum(item.get("reports", 0) for item in test_results)
+        test_count = sum(item.get("totals", {}).get("tests", 0) for item in test_results)
+        if test_failed:
+            test_status = "failed"
+        elif tests_not_run or command_failed_without_test_failure:
+            test_status = "not_run" if tests_not_run else "inconclusive"
+        elif report_count and test_count:
+            test_status = "passed"
+        else:
+            test_status = "not_configured"
+        checks["unit_tests"] = _check(
+            test_status,
+            "Selected-module Maven tests: reports=" + str(report_count) + "; tests=" + str(test_count) + ".",
+            [json.dumps(test_results)[:18000]],
+        )
+
+    return build_results, test_results, checks["build"], checks["unit_tests"]
+
+
 def _log(message: str) -> None:
     """Emit a concise, human-readable execution milestone to GitHub Actions logs."""
     print("[EOSA] " + message, flush=True)
@@ -1502,83 +1585,12 @@ def execute(job: dict, state: dict | None = None) -> dict:
             changed = any(bool(item["added"] or item["removed"] or item["version_changes"]) for item in graph_diff.values())
             checks["dependency_conflicts"] = _check("passed", "Only the intended candidate package change was observed." if changed else "No dependency graph changes were required.", [json.dumps(graph_diff)[:12000]])
             _log("GATE 3 GRAPH INTEGRITY PASSED — candidate resolution verified; unexplained graph changes rejected.")
-            build_results = []
-            test_results = []
-            _log(f"Step 5/7: building and testing {len(selected_modules)} selected remediation module(s).")
-            for module in selected_modules:
-                module_path = module["module_path"]
-                _log("Building selected remediation module: " + module_path)
-                build_command = _maven_reactor_command(root, module, ["-DskipTests", "package"])
-                build = _run(build_command, root, 3600)
-                build_results.append({
-                    "module_path": module_path,
-                    "command": build_command,
-                    "reactor_mode": True,
-                    "returncode": build["returncode"],
-                    "output": build["output"][-10000:],
-                })
-                if build["returncode"] != 0:
-                    test_results.append({
-                        "module_path": module_path,
-                        "status": "not_run",
-                        "reason": "Selected-module package build failed; unit tests were not started.",
-                        "reports": 0,
-                        "totals": {"tests": 0, "failures": 0, "errors": 0, "skipped": 0},
-                    })
-                    continue
-                _log("Running unit tests for selected remediation module: " + module_path)
-                test_command = _maven_reactor_command(root, module, ["test"])
-                tests = _run(test_command, root, 3600)
-                reports = list((root / module_path).glob("target/surefire-reports/TEST-*.xml"))
-                totals = {"tests": 0, "failures": 0, "errors": 0, "skipped": 0}
-                for report in reports:
-                    try:
-                        suite = ET.parse(report).getroot()
-                        for key in totals:
-                            totals[key] += int(suite.attrib.get(key, "0"))
-                    except (ET.ParseError, ValueError):
-                        totals["errors"] += 1
-                test_results.append({
-                    "module_path": module_path,
-                    "status": "completed" if tests["returncode"] == 0 else "command_failed",
-                    "command": test_command,
-                    "reactor_mode": True,
-                    "returncode": tests["returncode"],
-                    "reports": len(reports),
-                    "totals": totals,
-                    "output": tests["output"][-10000:],
-                })
-            build_failed = any(item["returncode"] != 0 for item in build_results)
-            checks["build"] = _check(
-                "failed" if build_failed else "passed",
-                "Selected-module Maven package builds: " + str(len(build_results)) +
-                " modules; failures=" + str(sum(1 for item in build_results if item["returncode"] != 0)) + ".",
-                [json.dumps(build_results)[:18000]],
+            _log("Step 5/7: building and testing selected remediation modules only.")
+            build_results, test_results, build_check, test_check = _maven_build_and_test_selected_modules(
+                root, selected_modules
             )
-            test_failed = any(item.get("totals", {}).get("failures", 0) or item.get("totals", {}).get("errors", 0)
-                              for item in test_results)
-            tests_not_run = any(item.get("status") == "not_run" for item in test_results)
-            command_failed_without_test_failure = any(
-                item.get("status") == "command_failed"
-                and not item.get("totals", {}).get("failures")
-                and not item.get("totals", {}).get("errors")
-                for item in test_results
-            )
-            report_count = sum(item.get("reports", 0) for item in test_results)
-            test_count = sum(item.get("totals", {}).get("tests", 0) for item in test_results)
-            if test_failed:
-                test_status = "failed"
-            elif tests_not_run or command_failed_without_test_failure:
-                test_status = "not_run" if tests_not_run else "inconclusive"
-            elif report_count and test_count:
-                test_status = "passed"
-            else:
-                test_status = "not_configured"
-            checks["unit_tests"] = _check(
-                test_status,
-                "Selected-module Maven tests: reports=" + str(report_count) + "; tests=" + str(test_count) + ".",
-                [json.dumps(test_results)[:18000]],
-            )
+            checks["build"] = build_check
+            checks["unit_tests"] = test_check
         elif ecosystem == "npm" or str(package.get("purl") or "").startswith("pkg:npm/"):
             _log("GATE 2 — proving direct manifest ownership before npm lockfile update.")
             try:
