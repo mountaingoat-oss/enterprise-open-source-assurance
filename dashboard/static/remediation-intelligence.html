@@ -65,7 +65,7 @@
 .ri-evidence-output{margin:0;padding:12px;max-height:360px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;background:#f5f8fc;color:#24364d;font:12px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace}
 .ri-history-details{margin-top:12px}
 .ri-gates{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:14px 0}.ri-gate{border:1px solid #cbd5e1;border-radius:9px;background:#fff;overflow:hidden}.ri-gate-head{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:12px 13px;background:#f7f9fc;border-bottom:1px solid #e2e8f0}.ri-gate-head b{font-size:13px;color:#1e293b}.ri-gate-state{font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.3px;border-radius:20px;padding:5px 8px;background:#eef2f7;color:#475569}.ri-gate-state.passed{background:#dcfce7;color:#166534}.ri-gate-state.failed{background:#fee2e2;color:#991b1b}.ri-gate-state.inconclusive,.ri-gate-state.not_run,.ri-gate-state.unknown{background:#fef3c7;color:#92400e}.ri-gate-body{padding:12px;font-size:12px;line-height:1.55;color:#475569}.ri-gate-body p{margin:0 0 8px}.ri-gate-body details{margin-top:8px}.ri-gates-title{font-size:14px;font-weight:850;color:#1e293b;margin:16px 0 8px}.ri-check-list{margin:8px 0;padding-left:20px}.ri-check-list li{padding:3px 0;font-size:12px}@media(max-width:850px){.ri-gates{grid-template-columns:1fr}}
-</style>
+\n.ri-evidence-readable{padding:10px 12px;color:var(--ri-text,#243247);font-size:13px;line-height:1.5;overflow-wrap:anywhere}.ri-evidence-fields{margin:0;display:grid;gap:8px}.ri-evidence-field{display:grid;grid-template-columns:minmax(130px,32%) 1fr;gap:10px;padding:7px 0;border-bottom:1px solid var(--ri-border,#d9e0e8)}.ri-evidence-field dt{font-weight:650;color:var(--ri-muted,#536273)}.ri-evidence-field dd{margin:0}.ri-evidence-list{margin:4px 0;padding-left:20px}.ri-evidence-list li+li{margin-top:6px}\n</style>
 </head>
 <body>
 <div class="shell">
@@ -258,16 +258,33 @@ function normalizeGateEvidence(value,depth=0){
  }
  return value;
 }
+function evidenceLabel(key){
+ return String(key).replace(/_/g," ").replace(/\\b[a-z]/g,char=>char.toUpperCase());
+}
+function renderEvidenceValue(value,depth=0){
+ if(value===null||value===undefined)return '<span class="muted">Not supplied</span>';
+ if(typeof value==="boolean")return value?"Yes":"No";
+ if(typeof value==="number")return esc(String(value));
+ if(typeof value==="string")return esc(value);
+ if(Array.isArray(value)){
+  if(!value.length)return '<span class="muted">None recorded</span>';
+  return '<ul class="ri-evidence-list">'+value.map(item=>'<li>'+renderEvidenceValue(item,depth+1)+'</li>').join("")+'</ul>';
+ }
+ if(typeof value==="object"){
+  const entries=Object.entries(value);
+  if(!entries.length)return '<span class="muted">No details recorded</span>';
+  return '<dl class="ri-evidence-fields">'+entries.map(([key,item])=>'<div class="ri-evidence-field"><dt>'+esc(evidenceLabel(key))+'</dt><dd>'+renderEvidenceValue(item,depth+1)+'</dd></div>').join("")+'</dl>';
+ }
+ return esc(String(value));
+}
 function renderEvidenceSection(title,value){
  if(value===undefined||value===null)return "";
- let rendered;
- try{
-  const normalized=normalizeGateEvidence(value);
-  rendered=typeof normalized==="string"?normalized:JSON.stringify(normalized,null,2);
- }catch(_){rendered=String(value)}
- if(!rendered.trim())return "";
- const limit=24000,wasTruncated=rendered.length>limit;
- return '<details class="ri-evidence-section"><summary>'+esc(title)+'</summary><pre class="ri-evidence-output">'+esc(rendered.slice(0,limit))+(wasTruncated?'\\n[Output truncated in dashboard; stored evidence is retained.]':'')+'</pre></details>';
+ const normalized=normalizeGateEvidence(value);
+ if(typeof normalized==="string"&&!normalized.trim())return "";
+ const limit=24000;
+ let content=renderEvidenceValue(normalized);
+ if(content.length>limit)content=content.slice(0,limit)+'<p class="muted">Evidence display truncated. The complete evidence remains stored.</p>';
+ return '<details class="ri-evidence-section"><summary>'+esc(title)+'</summary><div class="ri-evidence-readable">'+content+'</div></details>';
 }
 function renderCheckEvidence(name,check){
  const evidence=Array.isArray(check?.evidence)?check.evidence:[];
