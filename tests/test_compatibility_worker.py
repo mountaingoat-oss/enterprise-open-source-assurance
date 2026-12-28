@@ -710,6 +710,28 @@ class SelectedConsumerMavenOwnerFilterTests(unittest.TestCase):
 
 
 class MavenReactorTreeTests(unittest.TestCase):
+    def test_reactor_tree_section_supports_dependency_plugin_execution_markers(self):
+        output = """[INFO] --- maven-dependency-plugin:3.8.1:tree (default-cli) @ nifi-graph-test-clients ---
+[INFO] org.apache.nifi:nifi-graph-test-clients:jar:2.14.0-SNAPSHOT
+[INFO] \\+- org.janusgraph:janusgraph-core:jar:1.3.0:test
+[INFO] \\ - (com.rabbitmq:amqp-client:jar:5.38.0:test - omitted for conflict)
+[INFO] --- maven-dependency-plugin:3.8.1:tree (default-cli) @ nifi-graph-processors ---
+[INFO] org.apache.nifi:nifi-graph-processors:jar:2.14.0-SNAPSHOT
+[INFO] \\+- org.apache.nifi:nifi-graph-test-clients:jar:2.14.0-SNAPSHOT:test
+[INFO] |  \\+- org.janusgraph:janusgraph-core:jar:1.3.0:test
+[INFO] |  |  \\+- io.dropwizard.metrics:metrics-graphite:jar:4.2.40:test
+[INFO] |  |  |  \\+- com.rabbitmq:amqp-client:jar:5.39.0:test
+"""
+        section, header = worker._maven_project_tree_section(
+            output, "org.apache.nifi:nifi-graph-processors:2.14.0-SNAPSHOT"
+        )
+        self.assertEqual(header, "org.apache.nifi:nifi-graph-processors")
+        components = worker._maven_components_from_tree(section)
+        versions = {item["name"]: item["version"] for item in components}
+        self.assertEqual(versions["amqp-client"], "5.39.0")
+        self.assertNotIn("nifi-graph-test-clients", versions)
+
+
     def test_reactor_tree_section_selects_only_the_selected_project(self):
         output = """[INFO] ----------------< org.example:dependency-module >----------------
 [INFO] Building dependency-module 1.0
