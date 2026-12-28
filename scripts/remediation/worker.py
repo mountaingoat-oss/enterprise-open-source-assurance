@@ -731,7 +731,7 @@ def _maven_project_tree_section(output: str, coordinate: str) -> tuple[str, str]
     # Every @ artifactId marker starts a new dependency-tree invocation; use
     # the following project coordinate line to verify the group as well.
     execution_pattern = re.compile(
-        r"maven-dependency-plugin:[^\\s]+:tree\\s+\\([^)]*\\)\\s+@\\s+([^\\s]+)"
+        r"maven-dependency-plugin:[^:\\s]+:tree\\s+\\([^)]*\\)\\s+@\\s+([^\\s]+)"
     )
     executions = []
     for index, line in enumerate(lines):
@@ -744,7 +744,7 @@ def _maven_project_tree_section(output: str, coordinate: str) -> tuple[str, str]
         section = "\\n".join(lines[start:end])
         # Dependency tree root is printed immediately after the plugin marker.
         root_match = re.search(
-            r"(?m)^\\[INFO\\]\\s+([^\\s:]+):([^\\s:]+):(?:[^:]+):([^\\s]+)",
+            r"(?m)^\[INFO\]\s+([^\s:]+):([^\s:]+):(?:[^:]+):([^\s]+)",
             section,
         )
         if artifact_id != wanted_artifact:
@@ -757,7 +757,7 @@ def _maven_project_tree_section(output: str, coordinate: str) -> tuple[str, str]
             return section, wanted_group + ":" + wanted_artifact + " (plugin marker)"
 
     # Newer Maven output may delimit every reactor project with a banner.
-    banner_pattern = re.compile(r"-{3,}<\\s*([^>]+?)\\s*>-{3,}")
+    banner_pattern = re.compile(r"-{3,}<\s*([^>]+?)\s*>-{3,}")
     banners = []
     for index, line in enumerate(lines):
         plain = line.split("[INFO]", 1)[-1].strip()
