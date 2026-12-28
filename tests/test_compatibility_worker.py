@@ -123,7 +123,7 @@ class CompatibilityWorkerUnitTests(unittest.TestCase):
                        "purl": context["purl"], "version": "5.35.0"}
             original_pom = (module / "pom.xml").read_text()
             with patch.object(worker, "_run", return_value={"returncode": 0, "output": " M modules/selected/pom.xml"}):
-                with self.assertRaisesRegex(RuntimeError, "upstream version provenance is incomplete"):
+                with self.assertRaisesRegex(RuntimeError, "no upstream artifact POM or imported BOM declaration"):
                     worker._update_maven(root, package, "5.39.0", context)
             self.assertEqual((module / "pom.xml").read_text(), original_pom)
             # The path-module declaration is not an editable owner of the selected
