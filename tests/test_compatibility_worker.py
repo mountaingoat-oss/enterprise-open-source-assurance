@@ -252,6 +252,49 @@ class CompatibilityWorkerUnitTests(unittest.TestCase):
         self.assertEqual(report["queried_components"], 1)
         self.assertEqual(report["vulnerability_matches"], [])
 
+    def test_osv_reassessment_splits_rejected_batches_and_queries_valid_components(self):
+        from io import BytesIO
+        from urllib.error import HTTPError
+
+        def fake_query(url, payload):
+            batch = payload["queries"]
+            if len(batch) > 1:
+                raise HTTPError(url, 400, "Bad Request", {}, BytesIO(b'{"error":"batch rejected"}'))
+            return {"results": [{"vulns": []}]}
+
+        components = [
+            {"purl": "pkg:maven/org.example/one@1.0.0", "version": "1.0.0"},
+            {"purl": "pkg:maven/org.example/two@2.0.0", "version": "2.0.0"},
+        ]
+        with patch.object(worker, "_http_json", side_effect=fake_query):
+            report, check = worker._osv_reassess(components)
+        self.assertEqual(report["queried_components"], 2)
+        self.assertEqual(report["rejected_component_count"], 0)
+        self.assertEqual(report["errors"], [])
+        self.assertEqual(check["status"], "passed")
+
+    def test_osv_reassessment_is_inconclusive_for_only_the_invalid_component(self):
+        from io import BytesIO
+        from urllib.error import HTTPError
+
+        def fake_query(url, payload):
+            query = payload["queries"][0]
+            purl = query["package"]["purl"]
+            if "invalid" in purl:
+                raise HTTPError(url, 400, "Bad Request", {}, BytesIO(b'{"error":"invalid purl"}'))
+            return {"results": [{"vulns": []}]}
+
+        components = [
+            {"purl": "pkg:maven/org.example/valid@1.0.0", "version": "1.0.0"},
+            {"purl": "not-a-purl", "version": "1.0.0"},
+        ]
+        with patch.object(worker, "_http_json", side_effect=fake_query):
+            report, check = worker._osv_reassess(components)
+        self.assertEqual(report["queried_components"], 1)
+        self.assertEqual(report["rejected_component_count"], 1)
+        self.assertEqual(report["rejected_components"][0]["purl"], "not-a-purl")
+        self.assertEqual(check["status"], "inconclusive")
+
     def test_osv_reassessment_fails_when_a_match_is_found(self):
         with patch.object(worker, "_http_json", return_value={"results": [{"vulns": [{"id": "GHSA-example"}]}]}):
             report, check = worker._osv_reassess([
@@ -773,6 +816,32 @@ class SelectedConsumerMavenOwnerFilterTests(unittest.TestCase):
         unresolved = worker._unresolved_selected_owner_properties(traces)
         self.assertEqual(len(unresolved), 1)
         self.assertEqual(unresolved[0]["declaration"]["property_reference"], "rabbitmq.version")
+
+
+class MavenBuildScopeTests(unittest.TestCase):
+    def test_build_and_test_commands_use_root_reactor_selected_module_and_am(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "pom.xml").write_text("<project/>")
+            module = {
+                "module_path": "nifi-extension-bundles/nifi-graph-bundle/nifi-graph-processors",
+                "pom": str(root / "nifi-extension-bundles/nifi-graph-bundle/nifi-graph-processors/pom.xml"),
+            }
+            build = worker._maven_reactor_command(root, module, ["-DskipTests", "package"])
+            tests = worker._maven_reactor_command(root, module, ["test"])
+        expected_prefix = [
+            "mvn", "-B", "-ntp", "-f", str(root / "pom.xml"),
+            "-pl", module["module_path"], "-am",
+        ]
+        self.assertEqual(build[:len(expected_prefix)], expected_prefix)
+        self.assertEqual(build[len(expected_prefix):], ["-DskipTests", "package"])
+        self.assertEqual(tests[:len(expected_prefix)], expected_prefix)
+        self.assertEqual(tests[len(expected_prefix):], ["test"])
+
+    def test_reactor_build_refuses_missing_root_pom(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            with self.assertRaisesRegex(RuntimeError, "root pom.xml is missing"):
+                worker._maven_reactor_command(Path(temporary), {"module_path": "selected"}, ["package"])
 
 
 class MavenReactorOutputRetentionTests(unittest.TestCase):
