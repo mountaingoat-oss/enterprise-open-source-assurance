@@ -452,7 +452,7 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
             'purl': canonical_purl, 'selected_modules': [item['module_path'] for item in selected_modules]}}
     if len(updates) == 1:
         # Preserve the established single-declaration evidence contract for existing consumers.
-        evidence['maven_declaration'] = {key: updates[0][key] for key in ('pom', 'property', 'previous_version', 'candidate_version')}
+        evidence['maven_declaration'] = {key: updates[0][key] for key in ('pom', 'property', 'previous_version', 'candidate_version', 'change_type', 'maven_declaration_trace') if key in updates[0]}
     return {'returncode': 0, 'output': json.dumps(updates)}, evidence
 
 
