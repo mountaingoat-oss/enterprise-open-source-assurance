@@ -358,10 +358,6 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
     # do not silently widen the change beyond the canonical selected scope.
     for target in targets.values():
         owner = target['pom']
-        if target.get('scoped_override'):
-            raise RuntimeError("Synthetic module-scoped dependencyManagement overrides are prohibited; actual Maven version ownership was not proven.")
-        if target['property'] is None:
-            raise RuntimeError('Selected Maven dependency uses a literal version in ' + str(target.get('declaration_pom', owner).relative_to(root)) + '; literal declaration ownership is identified but safe literal editing is not yet implemented. Gate 2 remains inconclusive.')
         if target.get("scoped_override"):
             owner = target["pom"]
             consumers = []
@@ -395,6 +391,8 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
                 "_owner_path": owner
             })
             continue
+        if target['property'] is None:
+            raise RuntimeError('Selected Maven dependency uses a literal version in ' + str(target.get('declaration_pom', owner).relative_to(root)) + '; literal declaration ownership is identified but safe literal editing is not yet implemented. Gate 2 remains inconclusive.')
         property_name = target['property']
         consumers = []
         selected_poms = {str(Path(item["pom"]).resolve()) for item in selected_modules}
