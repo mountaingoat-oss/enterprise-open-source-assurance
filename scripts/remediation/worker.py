@@ -201,6 +201,28 @@ def _add_maven_dependency_management_override(pom: Path, group: str, artifact: s
     pom.write_text(updated)
 
 
+def _maven_path_node_coordinate(node: dict) -> tuple[str, str, str] | None:
+    """Return groupId, artifactId and version from a graph node.
+
+    Canonical graph nodes often carry Maven coordinates but no PURL. Accept
+    both G:A:type:version[:scope] and G:A:version forms; PURL is a fallback,
+    not a prerequisite for provenance inspection.
+    """
+    coordinate = str(node.get("coordinate") or node.get("package_name") or "").strip()
+    if coordinate:
+        parts = coordinate.split(":")
+        if len(parts) >= 4 and all(parts[:2]) and parts[2] and parts[3]:
+            # Maven graph coordinates: group:artifact:packaging:version[:scope]
+            return parts[0], parts[1], parts[3]
+        if len(parts) == 3 and all(parts):
+            return parts[0], parts[1], parts[2]
+    node_purl = str(node.get("purl") or "")
+    match = re.match(r"^pkg:maven/([^/]+)/([^@?#]+)@([^?#]+)", node_purl)
+    if match:
+        return match.group(1), match.group(2), match.group(3)
+    return None
+
+
 def _update_maven(root: Path, package: dict, version: str, dependency_context: dict) -> tuple[dict, dict]:
     """Resolve Maven declaration/property ownership from canonical selected module paths."""
     from scripts.vulnerability_applicability import maven_compare, _purl_identity
@@ -238,11 +260,18 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
                          if str(row.get("module_path") or "") == module["module_path"]]
             for path_row in path_rows:
                 for node in (path_row.get("nodes") or []):
-                    node_purl = str(node.get("purl") or "")
-                    match = re.match(r"^pkg:maven/([^/]+)/([^@?#]+)@([^?#]+)", node_purl)
-                    if not match:
+                    parsed_coordinate = _maven_path_node_coordinate(node)
+                    if not parsed_coordinate:
                         continue
-                    node_group, node_artifact, node_version = match.groups()
+                    node_group, node_artifact, node_version = parsed_coordinate
+                    # The selected consumer root and the target package are not
+                    # intermediate provenance owners. Inspect only nodes between them.
+                    if node_artifact == str(artifact) and node_group == str(group):
+                        continue
+                    module_coordinate = str(module.get("coordinate") or "")
+                    module_parts = module_coordinate.split(":")
+                    if len(module_parts) >= 2 and node_group == module_parts[0] and node_artifact == module_parts[1]:
+                        continue
                     local_matches = []
                     for candidate_pom in root.rglob("pom.xml"):
                         if "target" in candidate_pom.parts:
