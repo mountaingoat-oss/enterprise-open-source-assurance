@@ -351,6 +351,21 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
                                      for declaration in (trace.get("upstream_pom_provenance") or {}).get("declarations", [])]
             if not upstream_declarations:
                 raise RuntimeError("Maven ownership is inconclusive: no upstream artifact POM or imported BOM declaration for the target dependency was found on the selected dependency path.")
+            # A consumer-side dependencyManagement override is an edit location,
+            # not proof of the upstream version owner. Do not report ownership as
+            # passed while any path POM/BOM/property provenance remains unresolved.
+            incomplete_provenance = [
+                {"coordinate": trace.get("coordinate"),
+                 "unresolved": (trace.get("upstream_pom_provenance") or {}).get("unresolved") or []}
+                for trace in path_traces
+                if not (trace.get("upstream_pom_provenance") or {}).get("complete", False)
+                or (trace.get("upstream_pom_provenance") or {}).get("unresolved")
+            ]
+            if incomplete_provenance:
+                raise RuntimeError(
+                    "Maven ownership is inconclusive: upstream version provenance is incomplete; "
+                    + json.dumps(incomplete_provenance, sort_keys=True)[:3000]
+                )
             enumeration = dependency_context.get("path_enumeration") or {}
             if not enumeration.get("complete") or enumeration.get("truncated"):
                 raise RuntimeError("Maven ownership is inconclusive: occurrence enumeration is incomplete; scoped override is unsafe.")
@@ -525,6 +540,7 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
             '_owner_path': owner, '_property_name': property_name
         })
     # All owners and collateral consumers are proven before the first file is modified.
+    _log("Step 3/7: applying the approved candidate source edit after ownership preflight.")
     for update in updates:
         if update.get('change_type') == 'module_scoped_dependency_management_override':
             _add_maven_dependency_management_override(
@@ -604,10 +620,21 @@ def _maven_module_snapshot(root: Path, modules: list[dict]) -> tuple[dict, dict]
     snapshots, logs = {}, []
     for module in modules:
         result = _run(["mvn", "-B", "-ntp", "-f", module["pom"], "dependency:tree", "-Dverbose"], root, 1200)
-        logs.append({"module_path": module["module_path"], "returncode": result["returncode"], "output": result["output"][-12000:]})
+        target_tokens = ("com.rabbitmq:amqp-client", "com.rabbitmq/amqp-client",
+                         "metrics-graphite", "rabbitmq.version")
+        target_lines = [line.strip() for line in result["output"].splitlines()
+                        if any(token in line.lower() for token in target_tokens)]
+        logs.append({"module_path": module["module_path"], "returncode": result["returncode"],
+                     "output": result["output"][-12000:],
+                     "target_evidence": target_lines[-100:]})
         if result["returncode"] != 0:
             raise RuntimeError("Maven dependency resolution failed for " + module["module_path"] + ": " + result["output"][-2000:])
         components = _maven_components_from_tree(result["output"])
+        if not components:
+            raise RuntimeError(
+                "Maven dependency:tree returned success but no parseable dependency components for "
+                + module["module_path"] + "; output_tail=" + result["output"][-5000:]
+            )
         snapshots[module["module_path"]] = {"components": sorted({item["purl"]: item["version"] for item in components}.items())}
     return snapshots, {"modules": logs}
 
@@ -937,9 +964,25 @@ def execute(job: dict, state: dict | None = None) -> dict:
             except Exception as exc:
                 _log("GATE 2 INCONCLUSIVE — " + str(exc))
                 raise GateExecutionError("ownership", "inconclusive", str(exc)) from exc
+            ownership_rows = update_evidence.get("maven_declarations") or []
+            ownership_evidence = []
+            for row in ownership_rows:
+                trace = row.get("maven_declaration_trace") or {}
+                actual_owner = trace.get("actual_version_owner") or {}
+                ownership_evidence.extend([
+                    "Selected edit location: " + str(row.get("pom") or "unknown"),
+                    "Edit strategy: " + str(row.get("change_type") or "unknown"),
+                    "Upstream owner: " + str(actual_owner.get("upstream_declaration") or "not established"),
+                    "Upstream property: " + ", ".join(
+                        str(item.get("property_reference")) for item in trace.get("dependency_path_trace") or []
+                        for item in (item.get("upstream_pom_provenance") or {}).get("declarations") or []
+                        if item.get("property_reference")
+                    ) or "none recorded",
+                    "Collateral assessment: " + str(trace.get("consumer_assessment") or "not recorded"),
+                ])
             checks["ownership"] = _check("passed",
-                "All selected Maven occurrences have proven editable owners; out-of-scope shared consumers were checked.",
-                [json.dumps(update_evidence.get("maven_declarations") or [])[:1800]])
+                "Ownership provenance and consumer-side edit scope were proven for every selected occurrence.",
+                ownership_evidence)
             evidence["gate_2_ownership"] = {"status": "passed", **update_evidence}
             evidence["candidate_update"] = update["output"][-10000:]
             evidence.update(update_evidence)
@@ -960,8 +1003,24 @@ def execute(job: dict, state: dict | None = None) -> dict:
                     graph_diff, selected_modules, associated_modules
                 )
             except Exception as exc:
-                _log("GATE 3 EXECUTION INTEGRITY FAILED — " + str(exc))
-                raise GateExecutionError("execution_integrity", "failed", str(exc)) from exc
+                target_diagnostics = {
+                    module_path: item.get("target_evidence", [])
+                    for module_path, item in (
+                        (entry.get("module_path"), entry)
+                        for entry in candidate_logs.get("modules", [])
+                    )
+                }
+                evidence["gate_3_failure_diagnostics"] = {
+                    "error": str(exc),
+                    "target_dependency_tree_lines": target_diagnostics,
+                    "candidate_component_count": {
+                        module_path: len(snapshot.get("components") or [])
+                        for module_path, snapshot in candidate_graph.items()
+                    },
+                }
+                detail = str(exc) + "; target dependency-tree evidence=" + json.dumps(target_diagnostics, sort_keys=True)[:3000]
+                _log("GATE 3 EXECUTION INTEGRITY FAILED — " + detail)
+                raise GateExecutionError("execution_integrity", "failed", detail) from exc
             evidence["gate_3_execution_integrity"] = integrity
             checks["execution_integrity"] = _check("passed", integrity["summary"], [json.dumps(integrity)[:1800]])
             changed = any(bool(item["added"] or item["removed"] or item["version_changes"]) for item in graph_diff.values())
