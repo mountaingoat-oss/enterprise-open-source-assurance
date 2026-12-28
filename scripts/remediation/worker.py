@@ -630,6 +630,11 @@ def _maven_module_snapshot(root: Path, modules: list[dict]) -> tuple[dict, dict]
         if result["returncode"] != 0:
             raise RuntimeError("Maven dependency resolution failed for " + module["module_path"] + ": " + result["output"][-2000:])
         components = _maven_components_from_tree(result["output"])
+        if not components:
+            raise RuntimeError(
+                "Maven dependency:tree returned success but no parseable dependency components for "
+                + module["module_path"] + "; output_tail=" + result["output"][-5000:]
+            )
         snapshots[module["module_path"]] = {"components": sorted({item["purl"]: item["version"] for item in components}.items())}
     return snapshots, {"modules": logs}
 
@@ -998,8 +1003,24 @@ def execute(job: dict, state: dict | None = None) -> dict:
                     graph_diff, selected_modules, associated_modules
                 )
             except Exception as exc:
-                _log("GATE 3 EXECUTION INTEGRITY FAILED — " + str(exc))
-                raise GateExecutionError("execution_integrity", "failed", str(exc)) from exc
+                target_diagnostics = {
+                    module_path: item.get("target_evidence", [])
+                    for module_path, item in (
+                        (entry.get("module_path"), entry)
+                        for entry in candidate_logs.get("modules", [])
+                    )
+                }
+                evidence["gate_3_failure_diagnostics"] = {
+                    "error": str(exc),
+                    "target_dependency_tree_lines": target_diagnostics,
+                    "candidate_component_count": {
+                        module_path: len(snapshot.get("components") or [])
+                        for module_path, snapshot in candidate_graph.items()
+                    },
+                }
+                detail = str(exc) + "; target dependency-tree evidence=" + json.dumps(target_diagnostics, sort_keys=True)[:3000]
+                _log("GATE 3 EXECUTION INTEGRITY FAILED — " + detail)
+                raise GateExecutionError("execution_integrity", "failed", detail) from exc
             evidence["gate_3_execution_integrity"] = integrity
             checks["execution_integrity"] = _check("passed", integrity["summary"], [json.dumps(integrity)[:1800]])
             changed = any(bool(item["added"] or item["removed"] or item["version_changes"]) for item in graph_diff.values())
