@@ -253,7 +253,7 @@ class CompatibilityWorkerUnitTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             (root / "package.json").write_text('{"name":"sample","version":"1.0.0"}')
-            with self.assertRaisesRegex(RuntimeError, "ownership is inconclusive"):
+            with self.assertRaisesRegex(RuntimeError, "ownership is unproven"):
                 worker._update_npm(root, {"name": "left-pad"}, "1.3.0")
             import json
             manifest = json.loads((root / "package.json").read_text())
