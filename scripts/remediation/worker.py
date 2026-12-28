@@ -1107,19 +1107,68 @@ def execute(job: dict, state: dict | None = None) -> dict:
             for row in ownership_rows:
                 trace = row.get("maven_declaration_trace") or {}
                 actual_owner = trace.get("actual_version_owner") or {}
+                upstream = actual_owner.get("upstream_declaration") or {}
+                scope = trace.get("consumer_scope") or {}
+                if upstream:
+                    upstream_coordinate = str(upstream.get("coordinate") or "unknown upstream artifact")
+                    expression = str(upstream.get("version_expression") or "version not recorded")
+                    resolved = str(upstream.get("resolved_version") or "not resolved")
+                    property_name = str(upstream.get("property_reference") or "literal version")
+                    ownership_evidence.extend([
+                        "Upstream declaration source: " + upstream_coordinate + " POM",
+                        "Dependency declared: " + str(upstream.get("dependency") or "target Maven dependency"),
+                        "Upstream version expression: " + expression + " (" + property_name + ")",
+                        "Resolved upstream version: " + resolved,
+                        "Upstream POM role: " + str(upstream.get("owner_role") or "dependency-path artifact") + "; " +
+                            ("external to the selected source repository and not directly editable here."
+                             if upstream.get("editable_in_selected_source") is False else "source provenance recorded."),
+                    ])
+                else:
+                    ownership_evidence.append("Upstream dependency declaration: not established.")
+                boms = trace.get("imported_boms") or []
+                if boms:
+                    ownership_evidence.append(
+                        "Imported BOMs inspected: " + "; ".join(
+                            str(item.get("group_id")) + ":" + str(item.get("artifact_id")) + ":" +
+                            str(item.get("resolved_version"))
+                            for item in boms
+                        )
+                    )
+                else:
+                    ownership_evidence.append("Imported BOMs: none recorded on the target declaration path.")
                 ownership_evidence.extend([
-                    "Selected edit location: " + str(row.get("pom") or "unknown"),
-                    "Edit strategy: " + str(row.get("change_type") or "unknown"),
-                    "Upstream owner: " + str(actual_owner.get("upstream_declaration") or "not established"),
-                    "Upstream property: " + ", ".join(
-                        str(item.get("property_reference")) for item in trace.get("dependency_path_trace") or []
-                        for item in (item.get("upstream_pom_provenance") or {}).get("declarations") or []
-                        if item.get("property_reference")
-                    ) or "none recorded",
-                    "Collateral assessment: " + str(trace.get("consumer_assessment") or "not recorded"),
+                    "Consumer-side edit location: " + str(row.get("pom") or "unknown"),
+                    "Consumer-side edit strategy: module-scoped dependencyManagement override for " +
+                        str(upstream.get("dependency") or "the target dependency") + " at " +
+                        str(row.get("candidate_version") or "the candidate version") + ".",
+                    "Selected occurrence preflight: " + str(
+                        (trace.get("occurrence_preflight") or {}).get("selected_occurrences", "unknown")
+                    ) + " selected occurrence(s); all at installed version=" + str(
+                        (trace.get("occurrence_preflight") or {}).get("all_selected_at_installed_version", False)
+                    ) + "; enumeration complete=" + str(
+                        (trace.get("occurrence_preflight") or {}).get("enumeration_complete", False)
+                    ) + ".",
+                    "Consumer scope: " + str(scope.get("override_scope") or "not established") +
+                        "; selected POM reactor inheritors=" + str(len(scope.get("reactor_inheritors") or [])) + ".",
                 ])
+                collateral = trace.get("collateral_path_declarations") or []
+                if collateral:
+                    ownership_evidence.append(
+                        "Collateral path declarations (not selected-module owners): " + "; ".join(
+                            str(item.get("pom") or "unknown POM") + " declares " +
+                            str(upstream.get("dependency") or "target dependency") + " via " +
+                            str(item.get("version_expression") or "unversioned expression") +
+                            " [controls selected consumer=" + str(item.get("controls_selected_consumer")) + "]"
+                            for item in collateral
+                        )
+                    )
+                else:
+                    ownership_evidence.append("Collateral path declarations: none found.")
+                ownership_evidence.append(
+                    "Collateral assessment: " + str(trace.get("consumer_assessment") or "not recorded")
+                )
             checks["ownership"] = _check("passed",
-                "Ownership provenance and consumer-side edit scope were proven for every selected occurrence.",
+                "Upstream transitive declaration provenance was traced separately from the selected-module consumer override; the override scope was preflighted.",
                 ownership_evidence)
             evidence["gate_2_ownership"] = {"status": "passed", **update_evidence}
             evidence["candidate_update"] = update["output"][-10000:]
