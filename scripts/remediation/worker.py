@@ -741,7 +741,7 @@ def _maven_project_tree_section(output: str, coordinate: str) -> tuple[str, str]
 
     for position, (start, artifact_id) in enumerate(executions):
         end = executions[position + 1][0] if position + 1 < len(executions) else len(lines)
-        section = "\\n".join(lines[start:end])
+        section = "\n".join(lines[start:end])
         # Dependency tree root is printed immediately after the plugin marker.
         root_match = re.search(
             r"(?m)^\[INFO\]\s+([^\s:]+):([^\s:]+):(?:[^:]+):([^\s]+)",
@@ -754,7 +754,7 @@ def _maven_project_tree_section(output: str, coordinate: str) -> tuple[str, str]
         # Some plugin output omits the root line in quiet/custom logging. The
         # artifactId marker remains authoritative within the -pl selected build.
         if not root_match:
-            return section, wanted_group + ":" + wanted_artifact + " (plugin marker)"
+            return section, wanted_group + ":" + wanted_artifact
 
     # Newer Maven output may delimit every reactor project with a banner.
     banner_pattern = re.compile(r"-{3,}<\s*([^>]+?)\s*>-{3,}")
@@ -768,7 +768,7 @@ def _maven_project_tree_section(output: str, coordinate: str) -> tuple[str, str]
         end = banners[position + 1][0] if position + 1 < len(banners) else len(lines)
         project_parts = project_coordinate.split(":")
         if len(project_parts) >= 2 and project_parts[0] == wanted_group and project_parts[1] == wanted_artifact:
-            return "\\n".join(lines[start:end]), project_coordinate
+            return "\n".join(lines[start:end]), project_coordinate
 
     raise RuntimeError(
         "Maven reactor dependency:tree output did not contain the selected project "
