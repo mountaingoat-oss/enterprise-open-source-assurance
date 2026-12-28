@@ -799,6 +799,21 @@ class MavenTreeResolutionError(RuntimeError):
         self.module_logs = module_logs
 
 
+def _maven_reactor_command(root: Path, module: dict, goals: list[str]) -> list[str]:
+    """Build a selected Maven module and required reactor prerequisites from the pinned root."""
+    module_path = str(module.get("module_path") or "").strip()
+    relative = Path(module_path)
+    if not module_path or relative.is_absolute() or ".." in relative.parts:
+        raise RuntimeError("Selected Maven module path is missing or unsafe")
+    root_pom = root / "pom.xml"
+    if not root_pom.is_file():
+        raise RuntimeError("Pinned Maven reactor root pom.xml is missing; refusing standalone module execution")
+    return [
+        "mvn", "-B", "-ntp", "-f", str(root_pom),
+        "-pl", module_path, "-am", *goals,
+    ]
+
+
 def _maven_module_snapshot(root: Path, modules: list[dict]) -> tuple[dict, dict]:
     snapshots, logs = {}, []
     root_pom = root / "pom.xml"
@@ -1440,11 +1455,9 @@ def execute(job: dict, state: dict | None = None) -> dict:
             _log(f"Step 5/7: building and testing {len(associated_modules)} associated application module(s).")
             for module in associated_modules:
                 _log("Building module: " + module["module_path"])
-                reactor_pom = root / "pom.xml"
-                if not reactor_pom.is_file():
-                    raise RuntimeError("Pinned Maven reactor root pom.xml is missing; refusing standalone module build")
-                reactor_args = ["-f", str(reactor_pom), "-pl", module["module_path"], "-am"]
-                build_command = ["mvn", "-B", "-ntp"] + reactor_args + ["-DskipTests", "package"]
+                build_command = _maven_reactor_command(
+                    root, module, ["-DskipTests", "package"]
+                )
                 build = _run(build_command, root, 3600)
                 build_results.append({
                     "module_path": module["module_path"],
@@ -1454,7 +1467,7 @@ def execute(job: dict, state: dict | None = None) -> dict:
                     "output": build["output"][-10000:],
                 })
                 _log("Running unit tests for selected module: " + module["module_path"])
-                test_command = ["mvn", "-B", "-ntp"] + reactor_args + ["test"]
+                test_command = _maven_reactor_command(root, module, ["test"])
                 tests = _run(test_command, root, 3600)
                 reports = list((root / module["module_path"]).glob("target/surefire-reports/TEST-*.xml"))
                 totals = {"tests": 0, "failures": 0, "errors": 0, "skipped": 0}
