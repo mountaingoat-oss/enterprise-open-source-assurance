@@ -369,7 +369,12 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
                 {"coordinate": trace.get("coordinate"), "declaration": declaration}
                 for trace in owner_traces
                 for declaration in (trace.get("upstream_pom_provenance") or {}).get("declarations", [])
-                if declaration.get("property_reference") and not declaration.get("resolved_version_expression")
+                # A declaration explicitly marked as not controlling the selected
+                # consumer is collateral evidence. Record it, but do not let its
+                # unresolved property block the selected occurrence's owner proof.
+                if declaration.get("controls_selected_consumer") is not False
+                and declaration.get("property_reference")
+                and not declaration.get("resolved_version_expression")
             ]
             if unresolved_properties:
                 incomplete_provenance.extend(unresolved_properties)
