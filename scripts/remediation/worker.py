@@ -799,8 +799,9 @@ class MavenTreeResolutionError(RuntimeError):
         self.module_logs = module_logs
 
 
-def _maven_reactor_command(root: Path, module: dict, goals: list[str]) -> list[str]:
-    """Build a selected Maven module and required reactor prerequisites from the pinned root."""
+def _maven_reactor_command(root: Path, module: dict, goals: list[str],
+                          also_make: bool = True) -> list[str]:
+    """Build a selected Maven module, optionally including required reactor prerequisites."""
     module_path = str(module.get("module_path") or "").strip()
     relative = Path(module_path)
     if not module_path or relative.is_absolute() or ".." in relative.parts:
@@ -808,10 +809,10 @@ def _maven_reactor_command(root: Path, module: dict, goals: list[str]) -> list[s
     root_pom = root / "pom.xml"
     if not root_pom.is_file():
         raise RuntimeError("Pinned Maven reactor root pom.xml is missing; refusing standalone module execution")
-    return [
-        "mvn", "-B", "-ntp", "-f", str(root_pom),
-        "-pl", module_path, "-am", *goals,
-    ]
+    command = ["mvn", "-B", "-ntp", "-f", str(root_pom), "-pl", module_path]
+    if also_make:
+        command.append("-am")
+    return [*command, *goals]
 
 
 def _maven_module_snapshot(root: Path, modules: list[dict]) -> tuple[dict, dict]:
@@ -1354,7 +1355,7 @@ def _maven_build_and_test_selected_modules(root: Path, selected_modules: list[di
     for module in selected_modules:
         module_path = module["module_path"]
         _log("Building selected remediation module: " + module_path)
-        build_command = _maven_reactor_command(root, module, ["-DskipTests", "package"])
+        build_command = _maven_reactor_command(root, module, ["-DskipTests", "install"])
         build = _run(build_command, root, 3600)
         build_results.append({
             "module_path": module_path,
@@ -1373,7 +1374,7 @@ def _maven_build_and_test_selected_modules(root: Path, selected_modules: list[di
             })
             continue
         _log("Running unit tests for selected remediation module: " + module_path)
-        test_command = _maven_reactor_command(root, module, ["test"])
+        test_command = _maven_reactor_command(root, module, ["test"], also_make=False)
         tests = _run(test_command, root, 3600)
         reports = list((root / module_path).glob("target/surefire-reports/TEST-*.xml"))
         totals = {"tests": 0, "failures": 0, "errors": 0, "skipped": 0}
@@ -1397,7 +1398,7 @@ def _maven_build_and_test_selected_modules(root: Path, selected_modules: list[di
     build_failed = any(item["returncode"] != 0 for item in build_results)
     checks["build"] = _check(
         "failed" if build_failed else "passed",
-        "Selected-module Maven package builds: " + str(len(build_results)) +
+        "Selected-module Maven install builds (with required reactor prerequisites): " + str(len(build_results)) +
         " modules; failures=" + str(sum(1 for item in build_results if item["returncode"] != 0)) + ".",
         [json.dumps(build_results)[:18000]],
     )
