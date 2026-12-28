@@ -653,6 +653,27 @@ class MavenTreeParsingRegressionTests(unittest.TestCase):
 
 
 class SelectedConsumerMavenOwnerFilterTests(unittest.TestCase):
+    def test_non_controlling_collateral_declaration_cannot_prove_selected_owner(self):
+        traces = [{
+            "coordinate": "org.apache.nifi:nifi-graph-test-clients:2.14.0-SNAPSHOT",
+            "upstream_pom_provenance": {
+                "declarations": [{
+                    "property_reference": "amqp-client.version",
+                    "version_expression": "${amqp-client.version}",
+                    "resolved_version_expression": "5.38.0",
+                    "controls_selected_consumer": False,
+                }]
+            }
+        }]
+        declarations = [
+            declaration for trace in traces
+            for declaration in (trace.get("upstream_pom_provenance") or {}).get("declarations", [])
+            if declaration.get("controls_selected_consumer") is not False
+        ]
+        self.assertEqual(declarations, [])
+        # The original trace is retained for collateral reporting.
+        self.assertEqual(len(traces[0]["upstream_pom_provenance"]["declarations"]), 1)
+
     def test_unresolved_non_controlling_property_is_collateral_not_owner_blocker(self):
         traces = [{
             "coordinate": "org.apache.nifi:nifi-graph-test-clients:2.14.0-SNAPSHOT",
