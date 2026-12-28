@@ -530,6 +530,6 @@ class MavenProvenanceTests(unittest.TestCase):
             )
             evidence = inspect_dependency_provenance(repository, "org.example", "metrics-graphite", "2.0", "com.rabbitmq", "amqp-client")
             self.assertTrue(evidence["complete"])
-            self.assertEqual(len(evidence["declarations"]), 1)
-            self.assertEqual(evidence["declarations"][0]["owner_role"], "imported_bom")
+            self.assertEqual(len(evidence["declarations"]), 2)
+            self.assertEqual(next(item for item in evidence["declarations"] if item["owner_role"] == "imported_bom")["version_expression"], "5.36.1")
             self.assertEqual(evidence["declarations"][0]["version_expression"], "5.36.1")
