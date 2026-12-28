@@ -1346,6 +1346,29 @@ def _maven_ownership_gate_evidence(rows: list[dict]) -> tuple[str, list[str]]:
     return summary, evidence
 
 
+def _maven_failure_excerpt(output: str, limit: int = 1500) -> str:
+    """Extract actionable Maven failure diagnostics within the API evidence limit."""
+    lines = [line.rstrip() for line in str(output or "").splitlines()]
+    markers = (
+        "[ERROR]", "BUILD FAILURE", "Failed to execute goal",
+        "Compilation failure", "Could not resolve", "Non-resolvable",
+        "Failure to find", "The following artifacts could not be resolved",
+        "Reactor Summary",
+    )
+    selected = []
+    seen = set()
+    for line in lines:
+        if any(marker.lower() in line.lower() for marker in markers):
+            normalized = line.strip()
+            if normalized and normalized not in seen:
+                selected.append(normalized)
+                seen.add(normalized)
+    excerpt = "\n".join(selected[-30:]) if selected else "\n".join(lines[-20:])
+    if len(excerpt) > limit:
+        excerpt = excerpt[-limit:]
+    return excerpt or "Maven returned a non-zero exit code without diagnostic output."
+
+
 def _maven_build_and_test_selected_modules(root: Path, selected_modules: list[dict]) -> tuple[list[dict], list[dict], dict, dict]:
     """Build and test only explicitly selected remediation modules."""
     checks = {}
@@ -1363,6 +1386,7 @@ def _maven_build_and_test_selected_modules(root: Path, selected_modules: list[di
             "reactor_mode": True,
             "returncode": build["returncode"],
             "output": build["output"][-10000:],
+            "failure_excerpt": _maven_failure_excerpt(build["output"]) if build["returncode"] != 0 else "",
         })
         if build["returncode"] != 0:
             test_results.append({
@@ -1396,11 +1420,37 @@ def _maven_build_and_test_selected_modules(root: Path, selected_modules: list[di
             "output": tests["output"][-10000:],
         })
     build_failed = any(item["returncode"] != 0 for item in build_results)
+    failed_builds = [item for item in build_results if item["returncode"] != 0]
+    if failed_builds:
+        first_failure = failed_builds[0]
+        build_summary = (
+            "Maven install failed for selected module " + first_failure["module_path"] +
+            " (exit " + str(first_failure["returncode"]) + "). " +
+            first_failure["failure_excerpt"]
+        )[:2000]
+        build_evidence = [
+            (
+                "module=" + item["module_path"] +
+                "; exit_code=" + str(item["returncode"]) +
+                "; command=" + " ".join(item["command"]) +
+                "\\n" + item["failure_excerpt"]
+            )[:2000]
+            for item in failed_builds
+        ]
+    else:
+        build_summary = (
+            "Selected-module Maven install builds (with required reactor prerequisites): " +
+            str(len(build_results)) + " modules; failures=0."
+        )
+        build_evidence = [
+            ("module=" + item["module_path"] + "; command=" + " ".join(item["command"]) +
+             "; exit_code=0; BUILD SUCCESS")[:2000]
+            for item in build_results
+        ]
     checks["build"] = _check(
         "failed" if build_failed else "passed",
-        "Selected-module Maven install builds (with required reactor prerequisites): " + str(len(build_results)) +
-        " modules; failures=" + str(sum(1 for item in build_results if item["returncode"] != 0)) + ".",
-        [json.dumps(build_results)[:18000]],
+        build_summary,
+        build_evidence,
     )
     test_failed = any(item.get("totals", {}).get("failures", 0) or item.get("totals", {}).get("errors", 0)
                       for item in test_results)
