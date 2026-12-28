@@ -656,7 +656,23 @@ def _associated_maven_modules(root: Path, dependency_context: dict) -> list[dict
         pom = (root / relative / "pom.xml").resolve()
         if root.resolve() not in pom.parents or not pom.is_file():
             raise RuntimeError("Associated module POM is unavailable: " + module_path)
-        modules.append({"module_path": module_path, "pom": str(pom)})
+        module_coordinate = None
+        for path_row in paths:
+            if str(path_row.get("module_path") or "") != module_path:
+                continue
+            for node in (path_row.get("nodes") or []):
+                parsed = _maven_path_node_coordinate(node)
+                if parsed:
+                    module_coordinate = ":".join(parsed)
+                    break
+            if module_coordinate:
+                break
+        if not module_coordinate:
+            raise RuntimeError(
+                "Canonical Maven dependency path does not contain a project coordinate for associated module "
+                + module_path + "; reactor-aware dependency verification cannot safely select its project output."
+            )
+        modules.append({"module_path": module_path, "pom": str(pom), "coordinate": module_coordinate})
     return modules
 
 
