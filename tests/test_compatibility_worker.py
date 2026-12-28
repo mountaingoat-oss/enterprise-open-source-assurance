@@ -279,10 +279,13 @@ class CompatibilityWorkerUnitTests(unittest.TestCase):
             {"id": "GHSA-example", "modified": "2026-12-01T00:00:00Z", "affected": []},
         ]):
             report, check = worker._osv_reassess([
-                {"purl": "pkg:npm/demo@1.2.3", "version": "1.2.3"}
+                {"purl": "pkg:npm/demo@1.2.3", "version": "1.2.3",
+                 "properties": [{"name": "eosa:module-path", "value": "selected/module"}]}
             ])
         self.assertEqual(check["status"], "failed")
         self.assertEqual(report["vulnerability_matches"][0]["id"], "GHSA-example")
+        self.assertEqual(report["vulnerability_matches"][0]["module_paths"], ["selected/module"])
+        self.assertEqual(report["vulnerability_matches"][0]["summary"], "")
 
     def test_osv_reassessment_is_inconclusive_on_query_error(self):
         with patch("scripts.osv_direct_query._request_json", side_effect=RuntimeError("network unavailable")):
