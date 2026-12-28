@@ -14,8 +14,9 @@ def cached_pom(repository: Path, group: str, artifact: str, version: str) -> Pat
     return path if path.is_file() else None
 
 
-def inspect_dependency_provenance(repository: Path, group: str, artifact: str,
-                                   version: str, max_depth: int = 12) -> dict:
+def inspect_dependency_provenance(repository: Path, owner_group: str, owner_artifact: str,
+                                   owner_version: str, target_group: str, target_artifact: str,
+                                   max_depth: int = 12) -> dict:
     """Walk the resolved artifact POM, parent POMs and imported BOMs.
 
     This records declarations supplying the dependency's own metadata. It does
@@ -60,7 +61,7 @@ def inspect_dependency_provenance(repository: Path, group: str, artifact: str,
                 if _local(dependency.tag) != "dependency":
                     continue
                 fields = {_local(item.tag): (item.text or "").strip() for item in dependency}
-                if fields.get("groupId") == group and fields.get("artifactId") == artifact:
+                if fields.get("groupId") == target_group and fields.get("artifactId") == target_artifact:
                     expression = fields.get("version") or ""
                     declarations.append({
                         "pom": str(pom), "owner_coordinate": ":".join(key),
@@ -77,7 +78,7 @@ def inspect_dependency_provenance(repository: Path, group: str, artifact: str,
                     else:
                         unresolved.append({"coordinate": ":".join(key), "reason": "unresolved_imported_bom", "bom": fields})
 
-    visit(group, artifact, version, 0, "dependency_path_artifact")
+    visit(owner_group, owner_artifact, owner_version, 0, "dependency_path_artifact")
     return {
         "declarations": declarations,
         "unresolved": unresolved,
