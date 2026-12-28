@@ -396,6 +396,35 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
             if incomplete_provenance:
                 raise RuntimeError("Maven ownership is inconclusive: upstream version provenance is incomplete; "
                                    + json.dumps(incomplete_provenance, sort_keys=True)[:3000])
+            upstream_owner = None
+            upstream_boms = []
+            collateral_declarations = []
+            for trace in path_traces:
+                provenance = trace.get("upstream_pom_provenance") or {}
+                upstream_boms.extend(provenance.get("imported_boms") or [])
+                for declaration in provenance.get("declarations") or []:
+                    if declaration.get("controls_selected_consumer") is False:
+                        collateral_declarations.append({
+                            "coordinate": trace.get("coordinate"),
+                            "pom": declaration.get("pom"),
+                            "version_expression": declaration.get("version_expression"),
+                            "property_reference": declaration.get("property_reference"),
+                            "controls_selected_consumer": False,
+                        })
+                    elif upstream_owner is None:
+                        upstream_owner = {
+                            "coordinate": declaration.get("owner_coordinate") or trace.get("coordinate"),
+                            "pom_name": Path(str(declaration.get("pom") or "")).name or None,
+                            "dependency": str(group) + ":" + str(artifact),
+                            "version_expression": declaration.get("version_expression"),
+                            "property_reference": declaration.get("property_reference"),
+                            "resolved_version": declaration.get("resolved_version_expression"),
+                            "owner_role": declaration.get("owner_role"),
+                            "section": declaration.get("section"),
+                            "editable_in_selected_source": False,
+                        }
+            if not upstream_owner:
+                raise RuntimeError("Maven ownership is inconclusive: upstream declaration provenance could not be summarized for the selected transitive dependency.")
             enumeration = dependency_context.get("path_enumeration") or {}
             if not enumeration.get("complete") or enumeration.get("truncated"):
                 raise RuntimeError("Maven ownership is inconclusive: occurrence enumeration is incomplete; scoped override is unsafe.")
@@ -433,7 +462,10 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
                 "pom": selected_pom, "property": None, "current": current,
                 "modules": {module["module_path"]}, "scoped_override": True,
                 "path_trace": path_traces, "parent_chain": [str(item.relative_to(root)) for item in chain],
-                "occurrence_count": len(package_occurrences)
+                "occurrence_count": len(package_occurrences),
+                "upstream_owner": upstream_owner,
+                "imported_boms": upstream_boms,
+                "collateral_declarations": collateral_declarations,
             }
             continue
         # Prefer the nearest declaration in the module's inheritance chain.
@@ -497,13 +529,23 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
                     "dependency_path_trace": target["path_trace"],
                     "actual_version_owner": {
                         "kind": "upstream_transitive_dependency",
-                        "editable_owner": "selected-module dependencyManagement override",
-                        "upstream_declaration": "Not present in selected source POM/parent chain; path nodes are diagnostic, not editable owners.",
+                        "upstream_declaration": target["upstream_owner"],
+                        "editable_in_selected_source": False,
+                        "consumer_edit_location": str(owner.relative_to(root)),
+                        "consumer_edit_strategy": "module_scoped_dependency_management_override",
                         "installed_version": target["current"]
                     },
+                    "imported_boms": target["imported_boms"],
+                    "collateral_path_declarations": target["collateral_declarations"],
                     "affected_consumers": [],
                     "external_consumers": [],
-                    "consumer_assessment": "selected_pom_has_no_reactor_inheritors",
+                    "consumer_scope": {
+                        "selected_module": sorted(target["modules"]),
+                        "selected_pom_has_reactor_inheritors": False,
+                        "reactor_inheritors": [],
+                        "override_scope": "selected_module_only",
+                    },
+                    "consumer_assessment": "selected_module_only_no_reactor_inheritors",
                     "occurrence_preflight": {
                         "selected_occurrences": target["occurrence_count"],
                         "all_selected_at_installed_version": True,
