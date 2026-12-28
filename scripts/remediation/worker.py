@@ -294,9 +294,16 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
                                 }]
                             }
                         else:
+                            def fetch_upstream_pom(fetch_group, fetch_artifact, fetch_version):
+                                return _run([
+                                    "mvn", "-B", "-ntp",
+                                    "org.apache.maven.plugins:maven-dependency-plugin:3.8.1:get",
+                                    f"-Dartifact={fetch_group}:{fetch_artifact}:{fetch_version}:pom",
+                                    "-Dtransitive=false"
+                                ], root, 600)
                             upstream_provenance = inspect_dependency_provenance(
                                 local_repository, node_group, node_artifact, node_version,
-                                str(group), str(artifact)
+                                str(group), str(artifact), fetch_pom=fetch_upstream_pom
                             )
                     path_traces.append({
                         "coordinate": f"{node_group}:{node_artifact}:{node_version}",
