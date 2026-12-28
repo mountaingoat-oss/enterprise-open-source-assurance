@@ -504,6 +504,26 @@ if __name__ == "__main__":
 
 
 class MavenProvenanceTests(unittest.TestCase):
+    def test_maven_path_node_coordinate_uses_coordinate_when_purl_missing(self):
+        from scripts.remediation.worker import _maven_path_node_coordinate
+        self.assertEqual(
+            _maven_path_node_coordinate({
+                "purl": None,
+                "coordinate": "io.dropwizard.metrics:metrics-graphite:jar:4.2.40:test",
+            }),
+            ("io.dropwizard.metrics", "metrics-graphite", "4.2.40"),
+        )
+
+    def test_maven_path_node_coordinate_supports_purl_fallback(self):
+        from scripts.remediation.worker import _maven_path_node_coordinate
+        self.assertEqual(
+            _maven_path_node_coordinate({
+                "purl": "pkg:maven/io.dropwizard.metrics/metrics-graphite@4.2.40",
+                "coordinate": None,
+            }),
+            ("io.dropwizard.metrics", "metrics-graphite", "4.2.40"),
+        )
+
     def test_inspects_external_artifact_pom_and_imported_bom(self):
         from scripts.remediation.maven_provenance import inspect_dependency_provenance
         with tempfile.TemporaryDirectory() as temporary:
