@@ -357,3 +357,44 @@ The worker evaluates advisory eligibility first, then dependency ownership and c
 Maven owner and collateral-consumer resolution is preflighted before any POM is edited. Transitive dependency paths are diagnostic evidence, not proof of an editable version owner. Unknown ownership remains inconclusive and must not trigger a speculative dependencyManagement override. The NiFi amqp-client transitive ownership case remains open.
 
 The active compatibility execution path is GitHub Actions, not K3s worker Jobs. The K3s dispatcher deployment/manifests remain inactive rollback artifacts pending end-to-end validation and rollback review. See [Compatibility validation contract](compatibility-validation-v1.md) and [D-028](decisions.md).
+
+
+## 2026-12-28 current-state update — remediation Gate 2/3 and evidence presentation
+
+The following changes are implemented on `main` through PRs #223–#229 and refine the remediation worker contract described above.
+
+### Maven ownership evidence (PR #223)
+
+Gate 2 now distinguishes the upstream artifact POM/BOM/property that supplies a transitive dependency version from the selected consumer POM where a scoped `dependencyManagement` override may be applied. These are different locations and must be represented separately in evidence. The consumer override is not an edit to the upstream artifact. Selected-owner properties and unresolved ownership remain fail-closed; non-controlling collateral declarations are retained as collateral evidence.
+
+### Effective Maven baseline and candidate comparison (PRs #224–#226)
+
+The immutable assessment graph remains the authority for source commit, canonical package identity, module associations, occurrence selection, and omitted/conflicting evidence. It is not the effective Maven before-state because it may retain conflict-loser versions and repeated observations.
+
+For the selected application module, the worker now captures a fresh pre-edit Maven dependency tree and a post-edit candidate tree using the same pinned Dependency Plugin, root reactor POM, `-pl <module> -am` selection, parser, and normalization. It checks that the pre-edit Maven-resolved target version equals the selected occurrence's installed-version evidence, then requires the candidate tree to resolve exactly to the requested candidate and rejects unrelated effective dependency changes. A mismatch or inability to capture/parse the pre-edit tree is inconclusive and prevents edits or a pass.
+
+The structured Gate 3 evidence exposes `expected_installed`, `pre_edit_maven_resolved_versions`, `expected_candidate`, and `candidate_resolved_versions`. These values are scoped to the selected module's selected occurrence; they must not be read as one package-wide version claim across all module associations.
+
+### Selected-module reactor build/test and OSV failure isolation (PR #228)
+
+Build and unit-test commands execute from the pinned repository root using `-pl <selected-module> -am`. Required reactor prerequisites are built from source; the application build/test verdict and test-report evidence are scoped to the selected application module.
+
+The worker's current Maven execution scope is the selected remediation module set. It does not yet claim that all canonical module associations, including omitted/conflicting occurrences, have each been independently rebuilt and tested. Those associations remain required context for ownership/collateral analysis, and explicit multi-module validation remains a known coverage gap.
+
+Fresh OSV batch reassessment recursively bisects HTTP 400 rejected batches to isolate invalid or unsupported PURLs while continuing valid component queries. Any rejected component or remaining protocol/transport failure makes the reassessment inconclusive; partial success is not a clean result.
+
+### Gate evidence presentation (PRs #227 and #229)
+
+The Remediation Intelligence gate layout now wraps nested evidence and long identifiers within responsive cards. Intermediate widths use two columns with the final gate spanning the row; narrow layouts stack cards and evidence fields. These are presentation-only changes and do not change the worker's evidence or verdict contract.
+
+### Latest implementation references
+
+- PR #223 — reactor-aware Maven dependency trees and truthful Gate 2 ownership evidence.
+- PR #224 — parse Maven dependency-plugin reactor execution markers.
+- PR #225 — preserve complete Maven reactor output for project-section parsing.
+- PR #226 — compare equivalent pre-edit and candidate Maven reactor graphs; enforce installed-version baseline parity.
+- PR #227 — responsive wrapping for remediation gate evidence.
+- PR #228 — selected-module reactor builds/tests and resilient OSV batch isolation.
+- PR #229 — Gate 3 evidence layout and overflow correction.
+
+The normative details and field definitions are in [Compatibility validation](compatibility-validation-v1.md). The corresponding architecture decisions are recorded in [decisions.md](decisions.md).
