@@ -252,7 +252,7 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
                         local_pom = root / relative_pom
                         for declaration in _maven_dependency_declarations(local_pom, str(group), str(artifact)):
                             expression = declaration.get("version") or ""
-                            property_match = re.fullmatch(r"\\$\\{([A-Za-z0-9_.-]+)\\}", expression)
+                            property_match = re.fullmatch(r"\$\{([A-Za-z0-9_.-]+)\}", expression)
                             local_declarations.append({
                                 "pom": relative_pom,
                                 "version_expression": expression,
