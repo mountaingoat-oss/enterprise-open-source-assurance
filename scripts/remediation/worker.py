@@ -951,7 +951,7 @@ def _fresh_sbom(root: Path, output: Path, extra_components: list[dict] | None = 
 
 
 def _osv_reassess(components: list[dict]) -> tuple[dict, dict]:
-    findings, queries, skipped, errors = [], [], 0, []
+    findings, queries, skipped, errors, rejected = [], [], 0, [], []
     total_matches = 0
     for component in components:
         purl, version = component.get("purl"), component.get("version")
@@ -961,31 +961,78 @@ def _osv_reassess(components: list[dict]) -> tuple[dict, dict]:
         queries.append({"package": {"purl": purl}, "version": version})
     if len(queries) > 5000:
         return {"queried_components": 0, "skipped_components": skipped,
-                "vulnerability_matches": [], "errors": ["SBOM exceeds the 5000-component OSV query safety limit"]}, \
-               _check("inconclusive", "SBOM exceeds the configured OSV query safety limit.")
+                "vulnerability_matches": [], "errors": ["SBOM exceeds the 5000-component OSV query safety limit"],
+                "rejected_components": []}, _check("inconclusive", "SBOM exceeds the configured OSV query safety limit.")
+
     queried = 0
-    for offset in range(0, len(queries), 100):
-        batch = queries[offset:offset + 100]
+
+    def record_results(batch: list[dict], results: list[dict]) -> None:
+        nonlocal queried, total_matches
+        if not isinstance(results, list) or len(results) != len(batch):
+            raise ValueError("OSV querybatch response count did not match request count")
+        queried += len(batch)
+        for query, result in zip(batch, results):
+            for vuln in (result or {}).get("vulns") or []:
+                total_matches += 1
+                if len(findings) < 1000:
+                    findings.append({
+                        "purl": query["package"]["purl"],
+                        "version": query["version"],
+                        "id": vuln.get("id"),
+                        "modified": vuln.get("modified"),
+                    })
+
+    def query_batch(batch: list[dict]) -> None:
+        """Retry a rejected batch in smaller pieces; isolate invalid PURLs individually."""
+        if not batch:
+            return
         try:
             response = _http_json("https://api.osv.dev/v1/querybatch", {"queries": batch})
-            results = response.get("results")
-            if not isinstance(results, list) or len(results) != len(batch):
-                raise ValueError("OSV querybatch response count did not match request count")
-            queried += len(batch)
-            for query, result in zip(batch, results):
-                for vuln in (result or {}).get("vulns") or []:
-                    total_matches += 1
-                    if len(findings) < 1000:
-                        findings.append({"purl": query["package"]["purl"],
-                                     "version": query["version"], "id": vuln.get("id"),
-                                     "modified": vuln.get("modified")})
-        except (HTTPError, URLError, TimeoutError, OSError, ValueError) as exc:
-            errors.append(str(exc)[:500])
-    report = {"queried_components": queried, "skipped_components": skipped,
-              "vulnerability_matches": findings, "vulnerability_match_count": total_matches,
-              "matches_truncated": total_matches > len(findings), "errors": errors}
-    if errors:
-        check = _check("inconclusive", f"OSV reassessment had {len(errors)} batch errors; {queried} components queried.")
+            record_results(batch, response.get("results"))
+            return
+        except HTTPError as exc:
+            status = exc.code
+            body = exc.read(4000).decode("utf-8", "replace").strip()
+            detail = "HTTP " + str(status) + (": " + body[:1000] if body else "")
+            # A 400 can be caused by one malformed/unsupported query poisoning
+            # an otherwise valid batch. Split it until bad components are isolated.
+            if status == 400 and len(batch) > 1:
+                midpoint = len(batch) // 2
+                query_batch(batch[:midpoint])
+                query_batch(batch[midpoint:])
+                return
+            if status == 400 and len(batch) == 1:
+                query = batch[0]
+                rejected.append({
+                    "purl": query.get("package", {}).get("purl"),
+                    "version": query.get("version"),
+                    "error": detail,
+                })
+                return
+            errors.append(detail[:1500])
+            return
+        except (URLError, TimeoutError, OSError, ValueError) as exc:
+            errors.append(str(exc)[:1500])
+            return
+
+    for offset in range(0, len(queries), 100):
+        query_batch(queries[offset:offset + 100])
+
+    report = {
+        "queried_components": queried,
+        "skipped_components": skipped,
+        "vulnerability_matches": findings,
+        "vulnerability_match_count": total_matches,
+        "matches_truncated": total_matches > len(findings),
+        "errors": errors,
+        "rejected_components": rejected[:500],
+        "rejected_component_count": len(rejected),
+    }
+    if errors or rejected:
+        check = _check(
+            "inconclusive",
+            f"OSV reassessment queried {queried} components; {len(rejected)} individual components were rejected and {len(errors)} transport/protocol errors remain."
+        )
     elif findings:
         check = _check("failed", f"Fresh OSV reassessment found {total_matches} vulnerability matches.")
     elif queried == 0:
@@ -1393,10 +1440,22 @@ def execute(job: dict, state: dict | None = None) -> dict:
             _log(f"Step 5/7: building and testing {len(associated_modules)} associated application module(s).")
             for module in associated_modules:
                 _log("Building module: " + module["module_path"])
-                build = _run(["mvn", "-B", "-ntp", "-f", module["pom"], "-am", "-DskipTests", "package"], root, 2400)
-                build_results.append({"module_path": module["module_path"], "returncode": build["returncode"], "output": build["output"][-6000:]})
-                _log("Running unit tests for module: " + module["module_path"])
-                tests = _run(["mvn", "-B", "-ntp", "-f", module["pom"], "-am", "test"], root, 2400)
+                reactor_pom = root / "pom.xml"
+                if not reactor_pom.is_file():
+                    raise RuntimeError("Pinned Maven reactor root pom.xml is missing; refusing standalone module build")
+                reactor_args = ["-f", str(reactor_pom), "-pl", module["module_path"], "-am"]
+                build_command = ["mvn", "-B", "-ntp"] + reactor_args + ["-DskipTests", "package"]
+                build = _run(build_command, root, 3600)
+                build_results.append({
+                    "module_path": module["module_path"],
+                    "command": build_command,
+                    "reactor_mode": True,
+                    "returncode": build["returncode"],
+                    "output": build["output"][-10000:],
+                })
+                _log("Running unit tests for selected module: " + module["module_path"])
+                test_command = ["mvn", "-B", "-ntp"] + reactor_args + ["test"]
+                tests = _run(test_command, root, 3600)
                 reports = list((root / module["module_path"]).glob("target/surefire-reports/TEST-*.xml"))
                 totals = {"tests": 0, "failures": 0, "errors": 0, "skipped": 0}
                 for report in reports:
@@ -1406,7 +1465,15 @@ def execute(job: dict, state: dict | None = None) -> dict:
                             totals[key] += int(suite.attrib.get(key, "0"))
                     except (ET.ParseError, ValueError):
                         totals["errors"] += 1
-                test_results.append({"module_path": module["module_path"], "returncode": tests["returncode"], "reports": len(reports), "totals": totals, "output": tests["output"][-6000:]})
+                test_results.append({
+                    "module_path": module["module_path"],
+                    "command": test_command,
+                    "reactor_mode": True,
+                    "returncode": tests["returncode"],
+                    "reports": len(reports),
+                    "totals": totals,
+                    "output": tests["output"][-10000:],
+                })
             build_failed = any(item["returncode"] != 0 for item in build_results)
             checks["build"] = _check("failed" if build_failed else "passed", "Module-scoped Maven package builds: " + str(len(build_results)) + " modules; failures=" + str(sum(1 for item in build_results if item["returncode"] != 0)) + ".", [json.dumps(build_results)[:18000]])
             test_failed = any(item["returncode"] != 0 or item["totals"]["failures"] or item["totals"]["errors"] for item in test_results)
