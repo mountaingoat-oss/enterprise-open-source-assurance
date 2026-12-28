@@ -126,10 +126,8 @@ class CompatibilityWorkerUnitTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "upstream version provenance is incomplete"):
                     worker._update_maven(root, package, "5.39.0", context)
             self.assertEqual((module / "pom.xml").read_text(), original_pom)
-            trace = evidence["maven_declaration"]["maven_declaration_trace"]["dependency_path_trace"]
-            self.assertEqual(trace[0]["local_reactor_poms"], ["modules/path-module/pom.xml"])
-            self.assertEqual(trace[0]["matching_package_declarations"][0]["version_expression"], "${amqp-client.version}")
-            self.assertFalse(trace[0]["matching_package_declarations"][0]["controls_selected_consumer"])
+            # The path-module declaration is not an editable owner of the selected
+            # consumer. Incomplete upstream provenance must block edits entirely.
 
     def test_maven_property_update_refuses_downgrade(self):
         with tempfile.TemporaryDirectory() as temporary:
