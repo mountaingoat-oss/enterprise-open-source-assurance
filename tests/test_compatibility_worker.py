@@ -533,3 +533,35 @@ class MavenProvenanceTests(unittest.TestCase):
             self.assertEqual(len(evidence["declarations"]), 2)
             self.assertEqual(next(item for item in evidence["declarations"] if item["owner_role"] == "imported_bom")["version_expression"], "5.36.1")
             self.assertEqual(evidence["declarations"][0]["version_expression"], "5.36.1")
+    def test_fetches_missing_parent_pom_on_demand(self):
+        from scripts.remediation.maven_provenance import inspect_dependency_provenance
+        with tempfile.TemporaryDirectory() as temporary:
+            repository = Path(temporary)
+            artifact = repository / "org" / "example" / "metrics-graphite" / "2.0" / "metrics-graphite-2.0.pom"
+            artifact.parent.mkdir(parents=True)
+            artifact.write_text(
+                "<project><modelVersion>4.0.0</modelVersion><parent>"
+                "<groupId>org.example</groupId><artifactId>shared-parent</artifactId>"
+                "<version>1.0</version></parent><artifactId>metrics-graphite</artifactId></project>"
+            )
+            calls = []
+            def fetch(group, artifact_id, version):
+                calls.append((group, artifact_id, version))
+                parent = repository / "org" / "example" / "shared-parent" / "1.0" / "shared-parent-1.0.pom"
+                parent.parent.mkdir(parents=True)
+                parent.write_text(
+                    "<project><modelVersion>4.0.0</modelVersion><groupId>org.example</groupId>"
+                    "<artifactId>shared-parent</artifactId><version>1.0</version>"
+                    "<dependencyManagement><dependencies><dependency><groupId>com.rabbitmq</groupId>"
+                    "<artifactId>amqp-client</artifactId><version>5.36.1</version></dependency>"
+                    "</dependencies></dependencyManagement></project>"
+                )
+                return {"returncode": 0, "output": ""}
+            evidence = inspect_dependency_provenance(
+                repository, "org.example", "metrics-graphite", "2.0",
+                "com.rabbitmq", "amqp-client", fetch_pom=fetch
+            )
+            self.assertEqual(calls, [("org.example", "shared-parent", "1.0")])
+            self.assertTrue(evidence["complete"])
+            self.assertEqual(evidence["declarations"][0]["version_expression"], "5.36.1")
+
