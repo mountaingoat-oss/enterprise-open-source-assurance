@@ -100,18 +100,36 @@ class CompatibilityWorkerUnitTests(unittest.TestCase):
                 "<version>1.0</version><type>pom</type><scope>import</scope>"
                 "</dependency></dependencies></dependencyManagement></project>"
             )
+            path_module = root / "modules" / "path-module"
+            path_module.mkdir(parents=True)
+            (path_module / "pom.xml").write_text(
+                "<project><modelVersion>4.0.0</modelVersion><groupId>org.example</groupId>"
+                "<artifactId>path-module</artifactId><properties><amqp-client.version>5.38.0</amqp-client.version></properties>"
+                "<dependencyManagement><dependencies><dependency><groupId>com.rabbitmq</groupId>"
+                "<artifactId>amqp-client</artifactId><version>" + "$" + "{amqp-client.version}</version>"
+                "</dependency></dependencies></dependencyManagement></project>"
+            )
             context = {
                 "package_id": "canonical-package-id",
                 "purl": "pkg:maven/com.rabbitmq/amqp-client@5.35.0",
-                "selected_paths": [{"module_path": "modules/selected", "nodes": [{"purl": "pkg:maven/com.rabbitmq/amqp-client@5.35.0"}]}],
-                "associated_occurrences": [{"module_path": "modules/selected", "resolution_status": "selected"}],
+                "selected_paths": [{"module_path": "modules/selected", "nodes": [
+                    {"purl": "pkg:maven/org.example/path-module@1.0.0"},
+                    {"purl": "pkg:maven/com.rabbitmq/amqp-client@5.35.0"}]}],
+                "associated_occurrences": [{"module_path": "modules/selected", "resolution_status": "selected",
+                    "nodes": [{"purl": "pkg:maven/com.rabbitmq/amqp-client@5.35.0", "version": "5.35.0"}]}],
                 "path_enumeration": {"complete": True, "truncated": False},
             }
             package = {"namespace": "com.rabbitmq", "name": "amqp-client",
                        "purl": context["purl"], "version": "5.35.0"}
-            with self.assertRaisesRegex(RuntimeError, "No module-scoped dependencyManagement override will be created"):
-                worker._update_maven(root, package, "5.39.0", context)
-            self.assertNotIn("<artifactId>amqp-client</artifactId>", (module / "pom.xml").read_text())
+            with patch.object(worker, "_run", return_value={"returncode": 0, "output": " M modules/selected/pom.xml"}):
+                update, evidence = worker._update_maven(root, package, "5.39.0", context)
+            self.assertIn("<artifactId>amqp-client</artifactId>", (module / "pom.xml").read_text())
+            self.assertEqual(evidence["maven_declaration"]["change_type"], "module_scoped_dependency_management_override")
+            self.assertEqual(evidence["maven_declaration"]["previous_version"], "5.35.0")
+            trace = evidence["maven_declaration"]["maven_declaration_trace"]["dependency_path_trace"]
+            self.assertEqual(trace[0]["local_reactor_poms"], ["modules/path-module/pom.xml"])
+            self.assertEqual(trace[0]["matching_package_declarations"][0]["version_expression"], "${amqp-client.version}")
+            self.assertFalse(trace[0]["matching_package_declarations"][0]["controls_selected_consumer"])
 
     def test_maven_property_update_refuses_downgrade(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -483,3 +501,35 @@ class CompatibilityWorkerUnitTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MavenProvenanceTests(unittest.TestCase):
+    def test_inspects_external_artifact_pom_and_imported_bom(self):
+        from scripts.remediation.maven_provenance import inspect_dependency_provenance
+        with tempfile.TemporaryDirectory() as temporary:
+            repository = Path(temporary)
+            bom = repository / "org" / "example" / "platform-bom" / "1.0" / "platform-bom-1.0.pom"
+            bom.parent.mkdir(parents=True)
+            bom.write_text(
+                "<project><modelVersion>4.0.0</modelVersion><groupId>org.example</groupId>"
+                "<artifactId>platform-bom</artifactId><version>1.0</version>"
+                "<dependencyManagement><dependencies><dependency><groupId>com.rabbitmq</groupId>"
+                "<artifactId>amqp-client</artifactId><version>5.36.1</version></dependency>"
+                "</dependencies></dependencyManagement></project>"
+            )
+            upstream = repository / "org" / "example" / "metrics-graphite" / "2.0" / "metrics-graphite-2.0.pom"
+            upstream.parent.mkdir(parents=True)
+            upstream.write_text(
+                "<project><modelVersion>4.0.0</modelVersion><groupId>org.example</groupId>"
+                "<artifactId>metrics-graphite</artifactId><version>2.0</version>"
+                "<dependencyManagement><dependencies><dependency><groupId>org.example</groupId>"
+                "<artifactId>platform-bom</artifactId><version>1.0</version><type>pom</type>"
+                "<scope>import</scope></dependency></dependencies></dependencyManagement>"
+                "<dependencies><dependency><groupId>com.rabbitmq</groupId>"
+                "<artifactId>amqp-client</artifactId></dependency></dependencies></project>"
+            )
+            evidence = inspect_dependency_provenance(repository, "org.example", "metrics-graphite", "2.0", "com.rabbitmq", "amqp-client")
+            self.assertTrue(evidence["complete"])
+            self.assertEqual(len(evidence["declarations"]), 2)
+            self.assertEqual(next(item for item in evidence["declarations"] if item["owner_role"] == "imported_bom")["version_expression"], "5.36.1")
+            self.assertEqual(evidence["declarations"][0]["version_expression"], "5.36.1")

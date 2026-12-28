@@ -219,30 +219,120 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
         for pom in chain:
             declarations.extend((pom, item) for item in _maven_dependency_declarations(pom, str(group), str(artifact)))
         if not declarations:
-            # A transitive occurrence is not proof of a version owner. Never invent
-            # a module-local dependencyManagement entry to make ownership appear proven.
-            imported_boms = []
-            for pom in chain:
-                project = ET.parse(pom).getroot()
-                for dependency in project.iter():
-                    if _xml_local(dependency) != "dependency":
+            # Trace local reactor POMs represented by intermediate nodes in the
+            # immutable selected dependency path. These are diagnostic only:
+            # dependencyManagement in a dependency module does not manage the
+            # consumer module's transitive graph.
+            from scripts.remediation.maven_provenance import inspect_dependency_provenance
+            path_traces = []
+            local_repository_result = _run(["mvn", "-B", "-ntp", "help:evaluate", "-Dexpression=settings.localRepository", "-q", "-DforceStdout"], root, 180)
+            if local_repository_result["returncode"] != 0: raise RuntimeError("Maven local repository could not be determined: " + local_repository_result["output"][-1500:])
+            repository_values = [line.strip() for line in local_repository_result["output"].splitlines() if line.strip() and not line.startswith("[")]
+            if not repository_values: raise RuntimeError("Maven did not report settings.localRepository")
+            repository_path = Path(repository_values[-1]).expanduser()
+            local_repository = (root / repository_path).resolve() if not repository_path.is_absolute() else repository_path.resolve()
+            resolve_result = _run(["mvn", "-B", "-ntp", "-f", module["pom"], "dependency:resolve"], root, 1200)
+            if resolve_result["returncode"] != 0: raise RuntimeError("Maven ownership is inconclusive: dependency:resolve failed while preparing POM provenance: " + resolve_result["output"][-2000:])
+            path_rows = [row for row in (dependency_context.get("selected_paths") or [])
+                         if str(row.get("module_path") or "") == module["module_path"]]
+            for path_row in path_rows:
+                for node in (path_row.get("nodes") or []):
+                    node_purl = str(node.get("purl") or "")
+                    match = re.match(r"^pkg:maven/([^/]+)/([^@?#]+)@([^?#]+)", node_purl)
+                    if not match:
                         continue
-                    fields = {_xml_local(item): (item.text or "").strip() for item in dependency}
-                    if fields.get("type") == "pom" and fields.get("scope") == "import":
-                        imported_boms.append({
-                            "pom": str(pom.relative_to(root)),
-                            "group_id": fields.get("groupId"),
-                            "artifact_id": fields.get("artifactId"),
-                            "version_expression": fields.get("version"),
-                        })
-            raise RuntimeError(
-                "Maven ownership is inconclusive for " + str(group) + ":" + str(artifact)
-                + " in " + module["module_path"]
-                + ". No editable dependency declaration was found in the selected module or its local parent chain. "
-                + "Imported BOMs inspected: " + json.dumps(imported_boms, sort_keys=True)
-                + ". No module-scoped dependencyManagement override will be created. "
-                + "Gate 2 requires the actual version owner and all consumers to be identified."
-            )
+                    node_group, node_artifact, node_version = match.groups()
+                    local_matches = []
+                    for candidate_pom in root.rglob("pom.xml"):
+                        if "target" in candidate_pom.parts:
+                            continue
+                        try:
+                            candidate_root = ET.parse(candidate_pom).getroot()
+                        except ET.ParseError:
+                            continue
+                        artifact_id = next(((item.text or "").strip() for item in candidate_root
+                                            if _xml_local(item) == "artifactId"), "")
+                        group_id = next(((item.text or "").strip() for item in candidate_root
+                                         if _xml_local(item) == "groupId"), "")
+                        if artifact_id == node_artifact and (not group_id or group_id == node_group):
+                            local_matches.append(str(candidate_pom.relative_to(root)))
+                    local_declarations = []
+                    for relative_pom in local_matches:
+                        local_pom = root / relative_pom
+                        for declaration in _maven_dependency_declarations(local_pom, str(group), str(artifact)):
+                            expression = declaration.get("version") or ""
+                            property_match = re.fullmatch(r"\$\{([A-Za-z0-9_.-]+)\}", expression)
+                            local_declarations.append({
+                                "pom": relative_pom,
+                                "version_expression": expression,
+                                "property_reference": property_match.group(1) if property_match else None,
+                                "scope": declaration.get("scope"),
+                                "type": declaration.get("type"),
+                                "classifier": declaration.get("classifier"),
+                                "controls_selected_consumer": False
+                            })
+                    upstream_provenance = (
+                        {"declarations": local_declarations, "unresolved": [], "complete": True, "source": "local_reactor_pom"}
+                        if local_matches else
+                        inspect_dependency_provenance(local_repository, node_group, node_artifact, node_version, str(group), str(artifact))
+                    )
+                    path_traces.append({
+                        "coordinate": f"{node_group}:{node_artifact}:{node_version}",
+                        "role": "intermediate_dependency_path_node",
+                        "local_reactor_poms": sorted(local_matches),
+                        "matching_package_declarations": local_declarations,
+                        "upstream_pom_provenance": upstream_provenance,
+                        "is_package_owner": False,
+                        "note": "Upstream artifact POM declarations establish provenance, not consumer-side dependency management."
+                    })
+            # No editable owner exists in the selected module/parent chain. A
+            # module-scoped override is safe only when the captured occurrence
+            # inventory proves this package is selected everywhere in this module
+            # and the selected POM is not a parent of another reactor module.
+            upstream_declarations = [declaration for trace in path_traces
+                                     for declaration in (trace.get("upstream_pom_provenance") or {}).get("declarations", [])]
+            if not upstream_declarations:
+                raise RuntimeError("Maven ownership is inconclusive: no upstream artifact POM or imported BOM declaration for the target dependency was found on the selected dependency path.")
+            enumeration = dependency_context.get("path_enumeration") or {}
+            if not enumeration.get("complete") or enumeration.get("truncated"):
+                raise RuntimeError("Maven ownership is inconclusive: occurrence enumeration is incomplete; scoped override is unsafe.")
+            occurrences = [item for item in (dependency_context.get("associated_occurrences") or [])
+                           if str(item.get("module_path") or item.get("module_selector") or "") == module["module_path"]]
+            package_occurrences = []
+            for occurrence in occurrences:
+                versions = _assessment_occurrence_versions([occurrence], module["module_path"],
+                    canonical_purl, str(group), str(artifact))
+                if versions:
+                    package_occurrences.append((occurrence, versions))
+            if not package_occurrences or any(
+                str(item.get("resolution_status") or "").lower() != "selected"
+                or versions != {str(package.get("version") or "")}
+                for item, versions in package_occurrences
+            ):
+                raise RuntimeError("Maven ownership is inconclusive: not every package occurrence in the selected module is selected at the captured installed version.")
+            selected_pom = Path(module["pom"]).resolve()
+            inheritors = []
+            for candidate_pom in root.rglob("pom.xml"):
+                if candidate_pom.resolve() == selected_pom or "target" in candidate_pom.parts:
+                    continue
+                try:
+                    if selected_pom in _maven_parent_chain(root, candidate_pom):
+                        inheritors.append(str(candidate_pom.relative_to(root)))
+                except (RuntimeError, ET.ParseError):
+                    continue
+            if inheritors:
+                raise RuntimeError("Maven ownership is inconclusive: selected module POM is inherited by other reactor modules: " + ", ".join(sorted(inheritors)[:20]))
+            current = str(package.get("version") or "")
+            if not current:
+                raise RuntimeError("Maven ownership is inconclusive: installed version is absent from immutable package context.")
+            target_key = (str(selected_pom), "__scoped_override__:" + str(group) + ":" + str(artifact))
+            targets[target_key] = {
+                "pom": selected_pom, "property": None, "current": current,
+                "modules": {module["module_path"]}, "scoped_override": True,
+                "path_trace": path_traces, "parent_chain": [str(item.relative_to(root)) for item in chain],
+                "occurrence_count": len(package_occurrences)
+            }
+            continue
         # Prefer the nearest declaration in the module's inheritance chain.
         declaration_pom, declaration = declarations[0]
         raw_version = declaration.get('version') or ''
@@ -287,8 +377,39 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
     # do not silently widen the change beyond the canonical selected scope.
     for target in targets.values():
         owner = target['pom']
-        if target.get('scoped_override'):
-            raise RuntimeError("Synthetic module-scoped dependencyManagement overrides are prohibited; actual Maven version ownership was not proven.")
+        if target.get("scoped_override"):
+            owner = target["pom"]
+            consumers = []
+            updates.append({
+                "pom": str(owner.relative_to(root)), "property": None,
+                "previous_version": target["current"], "candidate_version": version,
+                "selected_modules": sorted(target["modules"]),
+                "property_definitions": [],
+                "change_type": "module_scoped_dependency_management_override",
+                "maven_declaration_trace": {
+                    "dependency_declarations": [],
+                    "parent_inheritance_chain": target["parent_chain"],
+                    "properties": [],
+                    "imported_boms": [],
+                    "dependency_path_trace": target["path_trace"],
+                    "actual_version_owner": {
+                        "kind": "upstream_transitive_dependency",
+                        "editable_owner": "selected-module dependencyManagement override",
+                        "upstream_declaration": "Not present in selected source POM/parent chain; path nodes are diagnostic, not editable owners.",
+                        "installed_version": target["current"]
+                    },
+                    "affected_consumers": [],
+                    "external_consumers": [],
+                    "consumer_assessment": "selected_pom_has_no_reactor_inheritors",
+                    "occurrence_preflight": {
+                        "selected_occurrences": target["occurrence_count"],
+                        "all_selected_at_installed_version": True,
+                        "enumeration_complete": True
+                    }
+                },
+                "_owner_path": owner
+            })
+            continue
         if target['property'] is None:
             raise RuntimeError('Selected Maven dependency uses a literal version in ' + str(target.get('declaration_pom', owner).relative_to(root)) + '; literal declaration ownership is identified but safe literal editing is not yet implemented. Gate 2 remains inconclusive.')
         property_name = target['property']
@@ -351,6 +472,7 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
             _add_maven_dependency_management_override(
                 root / update['pom'], str(group), str(artifact), version
             )
+            update.pop("_owner_path", None)
             continue
         _replace_maven_property(update['_owner_path'], update['_property_name'],
                                  update['previous_version'], version, root)
@@ -363,7 +485,7 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
             'purl': canonical_purl, 'selected_modules': [item['module_path'] for item in selected_modules]}}
     if len(updates) == 1:
         # Preserve the established single-declaration evidence contract for existing consumers.
-        evidence['maven_declaration'] = {key: updates[0][key] for key in ('pom', 'property', 'previous_version', 'candidate_version')}
+        evidence['maven_declaration'] = {key: updates[0][key] for key in ('pom', 'property', 'previous_version', 'candidate_version', 'change_type', 'maven_declaration_trace') if key in updates[0]}
     return {'returncode': 0, 'output': json.dumps(updates)}, evidence
 
 
