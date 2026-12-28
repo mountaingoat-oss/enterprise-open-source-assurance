@@ -193,3 +193,12 @@ Gate 3 must resolve the candidate graph in Maven reactor context. Running `depen
 #### Full Maven reactor log retention for candidate graph parsing
 
 The reactor-aware candidate graph command must pass complete Maven output to the project-section parser. The general subprocess helper may bound logs for ordinary commands, but applying a tail-only limit before parsing reactor output can discard per-project dependency-plugin markers that precede the final Reactor Summary. For the targeted reactor dependency:tree invocation, parsing receives the complete captured output; only diagnostic evidence persisted to the job result is bounded (for example, a selected-project excerpt and final output tail). This avoids false "selected project not found" failures caused by log truncation while keeping API result payloads bounded.
+
+
+#### Gate 3 baseline parity: assessment inventory versus effective Maven graph
+
+The immutable assessment graph remains authoritative for package identity, occurrence selection, source-commit binding, and omitted-occurrence scope. It is not directly comparable as a set to the candidate Maven `dependency:tree` graph: the assessment inventory can preserve multiple observed versions/conflict-loser nodes, while Maven's effective reactor tree reports the mediated graph and omits conflict losers or duplicate paths.
+
+For selected Maven remediation, Step 2 therefore captures a pre-edit effective dependency tree for the selected module using the same pinned Maven Dependency Plugin, reactor selection (`-pl <selected-module> -am`), output-retention policy, project-section parser, and component normalization used after the edit. Gate 3 compares this pre-edit Maven tree to the post-edit candidate Maven tree. The assessment graph is retained separately and continues to validate source commit, mapped components and occurrence-level package evidence; it is not used as the effective-graph diff baseline.
+
+This is a selected-module baseline capture, not a rediscovery of remediation targets and not a resolution of every affected module. It is required for an apples-to-apples before/after comparison. A pre-edit Maven baseline failure is inconclusive and prevents source edits; unrelated dependency changes remain fail-closed when comparing the two effective Maven snapshots.
