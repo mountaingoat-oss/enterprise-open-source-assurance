@@ -862,15 +862,19 @@ class MavenBuildScopeTests(unittest.TestCase):
                 "pom": str(root / "nifi-extension-bundles/nifi-graph-bundle/nifi-graph-processors/pom.xml"),
             }
             build = worker._maven_reactor_command(root, module, ["-DskipTests", "package"])
-            tests = worker._maven_reactor_command(root, module, ["test"])
-        expected_prefix = [
+            tests = worker._maven_reactor_command(root, module, ["test"], also_make=False)
+        build_prefix = [
             "mvn", "-B", "-ntp", "-f", str(root / "pom.xml"),
             "-pl", module["module_path"], "-am",
         ]
-        self.assertEqual(build[:len(expected_prefix)], expected_prefix)
-        self.assertEqual(build[len(expected_prefix):], ["-DskipTests", "package"])
-        self.assertEqual(tests[:len(expected_prefix)], expected_prefix)
-        self.assertEqual(tests[len(expected_prefix):], ["test"])
+        test_prefix = [
+            "mvn", "-B", "-ntp", "-f", str(root / "pom.xml"),
+            "-pl", module["module_path"],
+        ]
+        self.assertEqual(build[:len(build_prefix)], build_prefix)
+        self.assertEqual(build[len(build_prefix):], ["-DskipTests", "package"])
+        self.assertEqual(tests[:len(test_prefix)], test_prefix)
+        self.assertEqual(tests[len(test_prefix):], ["test"])
 
     def test_reactor_build_refuses_missing_root_pom(self):
         with tempfile.TemporaryDirectory() as temporary:
