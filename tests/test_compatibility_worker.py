@@ -483,6 +483,22 @@ class CompatibilityWorkerUnitTests(unittest.TestCase):
         self.assertEqual(result["status"], "passed")
         self.assertEqual(result["worker_scope"], "selected_modules_only")
 
+    def test_candidate_graph_rejects_pre_edit_maven_baseline_mismatch(self):
+        purl = "pkg:maven/com.rabbitmq/amqp-client"
+        context = {"associated_occurrences": [{
+            "module_path": "selected", "resolution_status": "selected",
+            "nodes": [{"purl": purl + "@5.35.0", "version": "5.35.0"}],
+        }]}
+        original = {"selected": {"components": [(purl + "@5.34.0", "5.34.0")]}}
+        candidate = {"selected": {"components": [(purl + "@5.39.0", "5.39.0")]}}
+        diff = worker._diff_maven_snapshots(original, candidate)
+        with self.assertRaisesRegex(RuntimeError, "Pre-edit Maven effective graph does not match"):
+            worker._verify_maven_occurrence_targets(
+                {"purl": purl + "@5.35.0", "namespace": "com.rabbitmq", "name": "amqp-client"},
+                "5.39.0", context, original, candidate, diff,
+                [{"module_path": "selected"}], [{"module_path": "selected"}],
+            )
+
     def test_candidate_graph_compares_effective_maven_baseline_not_inventory_conflict_losers(self):
         purl = "pkg:maven/com.rabbitmq/amqp-client"
         module = "nifi-extension-bundles/nifi-graph-bundle/nifi-graph-processors"
