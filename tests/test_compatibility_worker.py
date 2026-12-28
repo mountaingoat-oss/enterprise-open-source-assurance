@@ -278,11 +278,11 @@ class CompatibilityWorkerUnitTests(unittest.TestCase):
         from urllib.error import HTTPError
 
         def fake_query(url, payload):
-            query = payload["queries"][0]
-            purl = query["package"]["purl"]
-            if purl == "pkg:maven/org.example/bad-coordinate":
+            batch = payload["queries"]
+            invalid_purl = "pkg:maven/org.example/bad-coordinate"
+            if any(item["package"]["purl"] == invalid_purl for item in batch):
                 raise HTTPError(url, 400, "Bad Request", {}, BytesIO(b'{"error":"invalid purl"}'))
-            return {"results": [{"vulns": []}]}
+            return {"results": [{"vulns": []} for _ in batch]}
 
         components = [
             {"purl": "pkg:maven/org.example/good@1.0.0", "version": "1.0.0"},
