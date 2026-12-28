@@ -729,7 +729,7 @@ class MavenReactorTreeTests(unittest.TestCase):
         components = worker._maven_components_from_tree(section)
         versions = {item["name"]: item["version"] for item in components}
         self.assertEqual(versions["amqp-client"], "5.39.0")
-        self.assertNotIn("nifi-graph-test-clients", versions)
+        self.assertEqual(versions["nifi-graph-test-clients"], "2.14.0-SNAPSHOT")
 
 
     def test_reactor_tree_section_selects_only_the_selected_project(self):
