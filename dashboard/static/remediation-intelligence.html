@@ -308,7 +308,7 @@ function evidenceLabel(key){
   candidate_resolved_versions:"Post-edit Maven Resolved Version(s)"
  };
  const normalized=String(key);
- return labels[normalized]||normalized.replace(/_/g," ").replace(/\\b[a-z]/g,char=>char.toUpperCase());
+ return labels[normalized]||normalized.replace(/_/g," ").replace(/(^| )([a-z])/g,(_,prefix,char)=>prefix+char.toUpperCase());
 }
 function renderEvidenceValue(value,depth=0){
  if(value===null||value===undefined)return '<span class="muted">Not supplied</span>';
