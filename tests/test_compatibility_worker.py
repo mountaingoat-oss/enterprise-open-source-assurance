@@ -109,9 +109,11 @@ class CompatibilityWorkerUnitTests(unittest.TestCase):
             }
             package = {"namespace": "com.rabbitmq", "name": "amqp-client",
                        "purl": context["purl"], "version": "5.35.0"}
-            with self.assertRaisesRegex(RuntimeError, "No module-scoped dependencyManagement override will be created"):
-                worker._update_maven(root, package, "5.39.0", context)
-            self.assertNotIn("<artifactId>amqp-client</artifactId>", (module / "pom.xml").read_text())
+            with patch.object(worker, "_run", return_value={"returncode": 0, "output": " M modules/selected/pom.xml"}):
+                update, evidence = worker._update_maven(root, package, "5.39.0", context)
+            self.assertIn("<artifactId>amqp-client</artifactId>", (module / "pom.xml").read_text())
+            self.assertEqual(evidence["maven_declaration"]["change_type"], "module_scoped_dependency_management_override")
+            self.assertEqual(evidence["maven_declaration"]["previous_version"], "5.35.0")
 
     def test_maven_property_update_refuses_downgrade(self):
         with tempfile.TemporaryDirectory() as temporary:
