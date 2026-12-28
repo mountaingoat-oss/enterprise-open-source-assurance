@@ -16,7 +16,7 @@ def cached_pom(repository: Path, group: str, artifact: str, version: str) -> Pat
 
 def inspect_dependency_provenance(repository: Path, owner_group: str, owner_artifact: str,
                                    owner_version: str, target_group: str, target_artifact: str,
-                                   max_depth: int = 12) -> dict:
+                                   max_depth: int = 12, fetch_pom=None) -> dict:
     """Walk the resolved artifact POM, parent POMs and imported BOMs.
 
     This records declarations supplying the dependency's own metadata. It does
@@ -35,6 +35,13 @@ def inspect_dependency_provenance(repository: Path, owner_group: str, owner_arti
             return
         visited.add(key)
         pom = cached_pom(repository, g, a, v)
+        if pom is None and fetch_pom is not None:
+            fetch_result = fetch_pom(g, a, v)
+            if fetch_result.get("returncode") != 0:
+                unresolved.append({"coordinate": ":".join(key), "reason": "upstream_pom_fetch_failed",
+                                   "detail": fetch_result.get("output", "")[-1500:]})
+                return
+            pom = cached_pom(repository, g, a, v)
         if pom is None:
             unresolved.append({"coordinate": ":".join(key), "reason": "pom_not_cached"})
             return
