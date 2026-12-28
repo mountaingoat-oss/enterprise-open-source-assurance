@@ -396,6 +396,35 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
             if incomplete_provenance:
                 raise RuntimeError("Maven ownership is inconclusive: upstream version provenance is incomplete; "
                                    + json.dumps(incomplete_provenance, sort_keys=True)[:3000])
+            upstream_owner = None
+            upstream_boms = []
+            collateral_declarations = []
+            for trace in path_traces:
+                provenance = trace.get("upstream_pom_provenance") or {}
+                upstream_boms.extend(provenance.get("imported_boms") or [])
+                for declaration in provenance.get("declarations") or []:
+                    if declaration.get("controls_selected_consumer") is False:
+                        collateral_declarations.append({
+                            "coordinate": trace.get("coordinate"),
+                            "pom": declaration.get("pom"),
+                            "version_expression": declaration.get("version_expression"),
+                            "property_reference": declaration.get("property_reference"),
+                            "controls_selected_consumer": False,
+                        })
+                    elif upstream_owner is None:
+                        upstream_owner = {
+                            "coordinate": declaration.get("owner_coordinate") or trace.get("coordinate"),
+                            "pom_name": Path(str(declaration.get("pom") or "")).name or None,
+                            "dependency": str(group) + ":" + str(artifact),
+                            "version_expression": declaration.get("version_expression"),
+                            "property_reference": declaration.get("property_reference"),
+                            "resolved_version": declaration.get("resolved_version_expression"),
+                            "owner_role": declaration.get("owner_role"),
+                            "section": declaration.get("section"),
+                            "editable_in_selected_source": False,
+                        }
+            if not upstream_owner:
+                raise RuntimeError("Maven ownership is inconclusive: upstream declaration provenance could not be summarized for the selected transitive dependency.")
             enumeration = dependency_context.get("path_enumeration") or {}
             if not enumeration.get("complete") or enumeration.get("truncated"):
                 raise RuntimeError("Maven ownership is inconclusive: occurrence enumeration is incomplete; scoped override is unsafe.")
@@ -433,7 +462,10 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
                 "pom": selected_pom, "property": None, "current": current,
                 "modules": {module["module_path"]}, "scoped_override": True,
                 "path_trace": path_traces, "parent_chain": [str(item.relative_to(root)) for item in chain],
-                "occurrence_count": len(package_occurrences)
+                "occurrence_count": len(package_occurrences),
+                "upstream_owner": upstream_owner,
+                "imported_boms": upstream_boms,
+                "collateral_declarations": collateral_declarations,
             }
             continue
         # Prefer the nearest declaration in the module's inheritance chain.
@@ -497,13 +529,23 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
                     "dependency_path_trace": target["path_trace"],
                     "actual_version_owner": {
                         "kind": "upstream_transitive_dependency",
-                        "editable_owner": "selected-module dependencyManagement override",
-                        "upstream_declaration": "Not present in selected source POM/parent chain; path nodes are diagnostic, not editable owners.",
+                        "upstream_declaration": target["upstream_owner"],
+                        "editable_in_selected_source": False,
+                        "consumer_edit_location": str(owner.relative_to(root)),
+                        "consumer_edit_strategy": "module_scoped_dependency_management_override",
                         "installed_version": target["current"]
                     },
+                    "imported_boms": target["imported_boms"],
+                    "collateral_path_declarations": target["collateral_declarations"],
                     "affected_consumers": [],
                     "external_consumers": [],
-                    "consumer_assessment": "selected_pom_has_no_reactor_inheritors",
+                    "consumer_scope": {
+                        "selected_module": sorted(target["modules"]),
+                        "selected_pom_has_reactor_inheritors": False,
+                        "reactor_inheritors": [],
+                        "override_scope": "selected_module_only",
+                    },
+                    "consumer_assessment": "selected_module_only_no_reactor_inheritors",
                     "occurrence_preflight": {
                         "selected_occurrences": target["occurrence_count"],
                         "all_selected_at_installed_version": True,
@@ -614,7 +656,23 @@ def _associated_maven_modules(root: Path, dependency_context: dict) -> list[dict
         pom = (root / relative / "pom.xml").resolve()
         if root.resolve() not in pom.parents or not pom.is_file():
             raise RuntimeError("Associated module POM is unavailable: " + module_path)
-        modules.append({"module_path": module_path, "pom": str(pom)})
+        module_coordinate = None
+        for path_row in paths:
+            if str(path_row.get("module_path") or "") != module_path:
+                continue
+            for node in (path_row.get("nodes") or []):
+                parsed = _maven_path_node_coordinate(node)
+                if parsed:
+                    module_coordinate = ":".join(parsed)
+                    break
+            if module_coordinate:
+                break
+        if not module_coordinate:
+            raise RuntimeError(
+                "Canonical Maven dependency path does not contain a project coordinate for associated module "
+                + module_path + "; reactor-aware dependency verification cannot safely select its project output."
+            )
+        modules.append({"module_path": module_path, "pom": str(pom), "coordinate": module_coordinate})
     return modules
 
 
@@ -642,30 +700,115 @@ def _selected_maven_modules(root: Path, dependency_context: dict) -> list[dict]:
         pom = (root / relative / "pom.xml").resolve()
         if root.resolve() not in pom.parents or not pom.is_file():
             raise RuntimeError("Selected module POM is unavailable: " + module_path)
+        module_coordinate = None
+        for node in nodes:
+            parsed = _maven_path_node_coordinate(node)
+            if parsed:
+                module_coordinate = ":".join(parsed)
+                break
+        if not module_coordinate:
+            raise RuntimeError("Selected module coordinate is absent from the immutable dependency path: " + module_path)
         modules[module_path] = {"module_path": module_path, "module_id": path.get("module_id"),
-                                "module_name": path.get("module_name"), "pom": str(pom)}
+                                "module_name": path.get("module_name"), "pom": str(pom),
+                                "coordinate": module_coordinate}
     return list(modules.values())
+
+
+def _maven_project_tree_section(output: str, coordinate: str) -> tuple[str, str]:
+    """Select exactly one project's dependency-tree output from a Maven reactor run."""
+    parts = coordinate.split(":")
+    if len(parts) < 2:
+        raise RuntimeError("Selected Maven module coordinate is invalid: " + coordinate)
+    wanted = ":".join(parts[:2])
+    lines = output.splitlines()
+    headers = []
+    header_pattern = re.compile(r"-{3,}<\s*([^>]+?)\s*>-{3,}")
+    for index, line in enumerate(lines):
+        plain = line.split("[INFO]", 1)[-1].strip()
+        match = header_pattern.search(plain)
+        if match:
+            headers.append((index, match.group(1).strip()))
+    for position, (start, project_coordinate) in enumerate(headers):
+        header_parts = project_coordinate.split(":")
+        if len(header_parts) >= 2 and ":".join(header_parts[:2]) == wanted:
+            end = headers[position + 1][0] if position + 1 < len(headers) else len(lines)
+            return "\n".join(lines[start:end]), project_coordinate
+    raise RuntimeError(
+        "Maven reactor dependency:tree output did not contain the selected project "
+        + wanted + "; reactor project headers=" + repr([value for _, value in headers])
+    )
+
+
+class MavenTreeResolutionError(RuntimeError):
+    """A reactor-aware candidate dependency tree could not be produced safely."""
+
+    def __init__(self, message: str, module_logs: list[dict]):
+        super().__init__(message)
+        self.module_logs = module_logs
+
 
 def _maven_module_snapshot(root: Path, modules: list[dict]) -> tuple[dict, dict]:
     snapshots, logs = {}, []
+    root_pom = root / "pom.xml"
+    if not root_pom.is_file():
+        raise MavenTreeResolutionError(
+            "Maven reactor root pom.xml is missing; refusing standalone dependency-tree resolution", []
+        )
     for module in modules:
-        result = _run(["mvn", "-B", "-ntp", "-f", module["pom"], "dependency:tree", "-Dverbose"], root, 1200)
-        target_tokens = ("com.rabbitmq:amqp-client", "com.rabbitmq/amqp-client",
-                         "metrics-graphite", "rabbitmq.version")
-        target_lines = [line.strip() for line in result["output"].splitlines()
+        command = [
+            "mvn", "-B", "-ntp", "-f", str(root_pom),
+            "-pl", module["module_path"], "-am",
+            "org.apache.maven.plugins:maven-dependency-plugin:3.8.1:tree",
+            "-Dverbose",
+        ]
+        result = _run(command, root, 1800)
+        selected_tree = ""
+        selected_header = ""
+        section_error = None
+        if result["returncode"] == 0:
+            try:
+                selected_tree, selected_header = _maven_project_tree_section(
+                    result["output"], module["coordinate"]
+                )
+            except RuntimeError as exc:
+                section_error = str(exc)
+        target_tokens = (
+            "com.rabbitmq:amqp-client", "metrics-graphite",
+            "janusgraph-core", "nifi-graph-test-clients",
+        )
+        target_lines = [line.strip() for line in selected_tree.splitlines()
                         if any(token in line.lower() for token in target_tokens)]
-        logs.append({"module_path": module["module_path"], "returncode": result["returncode"],
-                     "output": result["output"][-12000:],
-                     "target_evidence": target_lines[-100:]})
+        log_row = {
+            "module_path": module["module_path"],
+            "module_coordinate": module["coordinate"],
+            "command": command,
+            "reactor_mode": True,
+            "returncode": result["returncode"],
+            "selected_project_header": selected_header,
+            "section_error": section_error,
+            "selected_dependency_tree": selected_tree[-18000:],
+            "target_evidence": target_lines[-100:],
+            "reactor_output_tail": result["output"][-4000:],
+        }
+        logs.append(log_row)
         if result["returncode"] != 0:
-            raise RuntimeError("Maven dependency resolution failed for " + module["module_path"] + ": " + result["output"][-2000:])
-        components = _maven_components_from_tree(result["output"])
-        if not components:
-            raise RuntimeError(
-                "Maven dependency:tree returned success but no parseable dependency components for "
-                + module["module_path"] + "; output_tail=" + result["output"][-5000:]
+            raise MavenTreeResolutionError(
+                "Maven reactor dependency:tree failed for " + module["module_path"]
+                + ": " + result["output"][-5000:], logs
             )
-        snapshots[module["module_path"]] = {"components": sorted({item["purl"]: item["version"] for item in components}.items())}
+        if section_error:
+            raise MavenTreeResolutionError(
+                section_error + "; reactor_output_tail=" + result["output"][-5000:], logs
+            )
+        components = _maven_components_from_tree(selected_tree)
+        if not components:
+            raise MavenTreeResolutionError(
+                "Maven reactor dependency:tree returned no parseable components for "
+                + module["module_path"] + "; selected_tree=" + selected_tree[-8000:], logs
+            )
+        snapshots[module["module_path"]] = {
+            "components": sorted({item["purl"]: item["version"] for item in components}.items())
+        }
     return snapshots, {"modules": logs}
 
 def _diff_maven_snapshots(original: dict, candidate: dict) -> dict:
@@ -921,6 +1064,77 @@ def _verify_maven_occurrence_targets(package: dict, candidate: str, dependency_c
 
 
 
+def _maven_ownership_gate_evidence(rows: list[dict]) -> tuple[str, list[str]]:
+    """Render upstream Maven provenance separately from the consumer-side edit point."""
+    evidence: list[str] = []
+    upstream_coordinates = []
+    selected_modules = []
+    for row in rows:
+        trace = row.get("maven_declaration_trace") or {}
+        owner = (trace.get("actual_version_owner") or {}).get("upstream_declaration") or {}
+        if owner:
+            coordinate = str(owner.get("coordinate") or "unknown artifact")
+            upstream_coordinates.append(coordinate)
+            evidence.extend([
+                "Upstream declaration source: " + coordinate + " POM.",
+                "Dependency: " + str(owner.get("dependency") or "target dependency"),
+                "Declared upstream version: " + str(owner.get("version_expression") or "not recorded"),
+                "Resolved upstream version: " + str(owner.get("resolved_version") or "not established"),
+                "Version property: " + str(owner.get("property_reference") or "literal/unresolved expression"),
+                "Upstream source editability: external dependency POM; EOSA does not modify that artifact's source.",
+            ])
+        else:
+            evidence.append("Upstream dependency declaration: not established.")
+        boms = trace.get("imported_boms") or []
+        if boms:
+            evidence.append("Imported BOMs inspected: " + "; ".join(
+                str(item.get("group_id")) + ":" + str(item.get("artifact_id")) + ":" +
+                str(item.get("resolved_version"))
+                for item in boms
+            ) + ".")
+        else:
+            evidence.append("Imported BOMs inspected: none recorded.")
+        selected = ", ".join(row.get("selected_modules") or [])
+        selected_modules.extend(row.get("selected_modules") or [])
+        evidence.extend([
+            "Consumer-side edit location: " + str(row.get("pom") or "unknown POM"),
+            "Consumer-side edit strategy: " + str(row.get("change_type") or "not established"),
+            "Candidate version proposed for selected consumer: " + str(row.get("candidate_version") or "not recorded"),
+        ])
+        preflight = trace.get("occurrence_preflight") or {}
+        evidence.append(
+            "Selected occurrence preflight: " + str(preflight.get("selected_occurrences", "unknown")) +
+            " occurrence(s); all at installed version=" + str(preflight.get("all_selected_at_installed_version", False)) +
+            "; enumeration complete=" + str(preflight.get("enumeration_complete", False)) + "."
+        )
+        scope = trace.get("consumer_scope") or {}
+        evidence.append(
+            "Override scope: " + str(scope.get("override_scope") or "not established") +
+            "; selected POM reactor inheritors=" + str(len(scope.get("reactor_inheritors") or [])) + "."
+        )
+        collateral = trace.get("collateral_path_declarations") or []
+        if collateral:
+            for item in collateral:
+                evidence.append(
+                    "Collateral path declaration (not selected-module owner): " +
+                    str(item.get("pom") or "unknown POM") + " uses " +
+                    str(item.get("version_expression") or "an unspecified version expression") +
+                    "; controls selected consumer=" + str(item.get("controls_selected_consumer")) + "."
+                )
+        else:
+            evidence.append("Collateral path declarations: none found.")
+        evidence.append("Collateral assessment: " + str(trace.get("consumer_assessment") or "not recorded") + ".")
+        if selected:
+            evidence.append("Selected module(s): " + selected + ".")
+    owner_label = ", ".join(sorted(set(upstream_coordinates))) or "upstream owner not established"
+    scope_label = ", ".join(sorted(set(selected_modules))) or "selected module scope not recorded"
+    summary = (
+        "Upstream declaration provenance was traced to " + owner_label +
+        "; the proposed edit is a separate consumer-side override scoped to " + scope_label + "."
+    )
+    return summary, evidence
+
+
 def _log(message: str) -> None:
     """Emit a concise, human-readable execution milestone to GitHub Actions logs."""
     print("[EOSA] " + message, flush=True)
@@ -995,30 +1209,41 @@ def execute(job: dict, state: dict | None = None) -> dict:
                 _log("GATE 2 INCONCLUSIVE — " + str(exc))
                 raise GateExecutionError("ownership", "inconclusive", str(exc)) from exc
             ownership_rows = update_evidence.get("maven_declarations") or []
-            ownership_evidence = []
-            for row in ownership_rows:
-                trace = row.get("maven_declaration_trace") or {}
-                actual_owner = trace.get("actual_version_owner") or {}
-                ownership_evidence.extend([
-                    "Selected edit location: " + str(row.get("pom") or "unknown"),
-                    "Edit strategy: " + str(row.get("change_type") or "unknown"),
-                    "Upstream owner: " + str(actual_owner.get("upstream_declaration") or "not established"),
-                    "Upstream property: " + ", ".join(
-                        str(item.get("property_reference")) for item in trace.get("dependency_path_trace") or []
-                        for item in (item.get("upstream_pom_provenance") or {}).get("declarations") or []
-                        if item.get("property_reference")
-                    ) or "none recorded",
-                    "Collateral assessment: " + str(trace.get("consumer_assessment") or "not recorded"),
-                ])
-            checks["ownership"] = _check("passed",
-                "Ownership provenance and consumer-side edit scope were proven for every selected occurrence.",
-                ownership_evidence)
+            ownership_summary, ownership_evidence = _maven_ownership_gate_evidence(ownership_rows)
+            checks["ownership"] = _check("passed", ownership_summary, ownership_evidence)
             evidence["gate_2_ownership"] = {"status": "passed", **update_evidence}
             evidence["candidate_update"] = update["output"][-10000:]
             evidence.update(update_evidence)
             _log("GATE 2 PASSED — candidate source edit applied only after ownership preflight.")
             _log("Step 4/7: resolving candidate dependency graphs and comparing them with the original graphs.")
-            candidate_graph, candidate_logs = _maven_module_snapshot(root, associated_modules)
+            try:
+                candidate_graph, candidate_logs = _maven_module_snapshot(root, associated_modules)
+            except MavenTreeResolutionError as exc:
+                module_diagnostics = {
+                    str(item.get("module_path") or "unknown"): {
+                        "command": item.get("command"),
+                        "reactor_mode": item.get("reactor_mode"),
+                        "selected_project_header": item.get("selected_project_header"),
+                        "section_error": item.get("section_error"),
+                        "returncode": item.get("returncode"),
+                        "candidate_component_count": 0,
+                        "target_dependency_tree_lines": item.get("target_evidence") or [],
+                        "selected_dependency_tree_excerpt": item.get("selected_dependency_tree") or "",
+                        "reactor_output_tail": item.get("reactor_output_tail") or "",
+                    }
+                    for item in exc.module_logs
+                }
+                evidence["candidate_dependency_resolution"] = {"modules": exc.module_logs}
+                evidence["gate_3_failure_diagnostics"] = {
+                    "error": str(exc),
+                    "modules": module_diagnostics,
+                    "target_dependency_tree_lines": {
+                        path: item.get("target_dependency_tree_lines") or []
+                        for path, item in module_diagnostics.items()
+                    },
+                }
+                _log("GATE 3 EXECUTION INTEGRITY FAILED — " + str(exc))
+                raise GateExecutionError("execution_integrity", "failed", str(exc)) from exc
             evidence["candidate_dependency_graph"] = candidate_graph
             evidence["candidate_dependency_resolution"] = candidate_logs
             graph_diff = _diff_maven_snapshots(original_graph, candidate_graph)
@@ -1033,20 +1258,29 @@ def execute(job: dict, state: dict | None = None) -> dict:
                     graph_diff, selected_modules, associated_modules
                 )
             except Exception as exc:
+                module_diagnostics = {}
+                for item in candidate_logs.get("modules", []):
+                    module_path = str(item.get("module_path") or "unknown")
+                    module_diagnostics[module_path] = {
+                        "command": item.get("command"),
+                        "reactor_mode": item.get("reactor_mode"),
+                        "selected_project_header": item.get("selected_project_header"),
+                        "returncode": item.get("returncode"),
+                        "candidate_component_count": len(
+                            (candidate_graph.get(module_path) or {}).get("components") or []
+                        ),
+                        "target_dependency_tree_lines": item.get("target_evidence") or [],
+                        "selected_dependency_tree_excerpt": item.get("selected_dependency_tree") or "",
+                        "reactor_output_tail": item.get("reactor_output_tail") or "",
+                    }
                 target_diagnostics = {
-                    module_path: item.get("target_evidence", [])
-                    for module_path, item in (
-                        (entry.get("module_path"), entry)
-                        for entry in candidate_logs.get("modules", [])
-                    )
+                    module_path: item.get("target_dependency_tree_lines", [])
+                    for module_path, item in module_diagnostics.items()
                 }
                 evidence["gate_3_failure_diagnostics"] = {
                     "error": str(exc),
+                    "modules": module_diagnostics,
                     "target_dependency_tree_lines": target_diagnostics,
-                    "candidate_component_count": {
-                        module_path: len(snapshot.get("components") or [])
-                        for module_path, snapshot in candidate_graph.items()
-                    },
                 }
                 detail = str(exc) + "; target dependency-tree evidence=" + json.dumps(target_diagnostics, sort_keys=True)[:3000]
                 _log("GATE 3 EXECUTION INTEGRITY FAILED — " + detail)
@@ -1165,7 +1399,25 @@ def main() -> int:
         for name, value in defaults.items():
             checks.setdefault(name, value)
         if isinstance(exc, GateExecutionError):
-            checks[exc.gate] = _check(exc.status, str(exc))
+            gate_evidence = []
+            if exc.gate == "execution_integrity":
+                diagnostics = evidence.get("gate_3_failure_diagnostics") or {}
+                for module_path, item in (diagnostics.get("modules") or {}).items():
+                    gate_evidence.extend([
+                        "Maven project section: " + str(item.get("selected_project_header") or "not found"),
+                        "Reactor-aware command: " + " ".join(item.get("command") or []),
+                        "Parsed candidate component count: " + str(item.get("candidate_component_count", 0)),
+                        "Target dependency-tree lines: " + (
+                            " | ".join(item.get("target_dependency_tree_lines") or [])
+                            if item.get("target_dependency_tree_lines") else "No target/path lines found in selected project tree."
+                        ),
+                    ])
+                    excerpt = str(item.get("selected_dependency_tree_excerpt") or "")
+                    if excerpt:
+                        gate_evidence.append("Selected project dependency-tree excerpt: " + excerpt[-10000:])
+                    elif item.get("reactor_output_tail"):
+                        gate_evidence.append("Maven reactor output tail: " + str(item.get("reactor_output_tail"))[-5000:])
+            checks[exc.gate] = _check(exc.status, str(exc), gate_evidence)
             evidence["stopped_at_gate"] = exc.gate
             _log("TERMINAL " + exc.gate.upper() + " " + exc.status.upper() + " — " + str(exc))
         else:
