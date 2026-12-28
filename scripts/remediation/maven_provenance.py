@@ -26,7 +26,9 @@ def inspect_dependency_provenance(repository: Path, owner_group: str, owner_arti
     declarations: list[dict] = []
     unresolved: list[dict] = []
 
-    def visit(g: str, a: str, v: str, depth: int, role: str) -> None:
+    def visit(g: str, a: str, v: str, depth: int, role: str,
+              inherited_properties: dict[str, str] | None = None) -> None:
+        inherited_properties = dict(inherited_properties or {})
         key = (g, a, v)
         if key in visited:
             return
@@ -51,14 +53,41 @@ def inspect_dependency_provenance(repository: Path, owner_group: str, owner_arti
             unresolved.append({"coordinate": ":".join(key), "reason": "invalid_pom", "detail": str(exc)[:300]})
             return
 
+        # Maven model properties: built-ins such as project.version/pom.version
+        # resolve from the coordinate being inspected; user properties override/add.
+        properties = dict(inherited_properties)
+        properties.update({
+            "project.groupId": g, "pom.groupId": g,
+            "project.artifactId": a, "pom.artifactId": a,
+            "project.version": v, "pom.version": v,
+            "version": v,
+        })
+        props_element = next((item for item in project if _local(item.tag) == "properties"), None)
+        if props_element is not None:
+            properties.update({_local(item.tag): (item.text or "").strip() for item in props_element})
+        def interpolate(expression: str) -> str:
+            value = expression or ""
+            for _ in range(12):
+                match = __import__("re").search(r"${([^}]+)}", value)
+                if not match:
+                    return value
+                replacement = properties.get(match.group(1))
+                if replacement is None:
+                    return value
+                value = value[:match.start()] + replacement + value[match.end():]
+            return value
+
         parent = next((item for item in project if _local(item.tag) == "parent"), None)
         if parent is not None:
             fields = {_local(item.tag): (item.text or "").strip() for item in parent}
             pg, pa, pv = fields.get("groupId"), fields.get("artifactId"), fields.get("version")
-            if pg and pa and pv and not pv.startswith("${"):
-                visit(pg, pa, pv, depth + 1, "parent")
+            pv = interpolate(pv or "")
+            if pg and pa and pv and "${" not in pv:
+                visit(pg, pa, pv, depth + 1, "parent", properties)
+                # Parent declarations/properties are inherited by child Maven models.
             else:
-                unresolved.append({"coordinate": ":".join(key), "reason": "unresolved_parent", "parent": fields})
+                unresolved.append({"coordinate": ":".join(key), "reason": "unresolved_parent", "parent": fields,
+                                   "resolved_version": pv})
 
         for section in project.iter():
             section_name = _local(section.tag)
@@ -74,16 +103,19 @@ def inspect_dependency_provenance(repository: Path, owner_group: str, owner_arti
                         "pom": str(pom), "owner_coordinate": ":".join(key),
                         "owner_role": role, "section": section_name,
                         "version_expression": expression,
+                        "resolved_version_expression": interpolate(expression),
                         "property_reference": expression[2:-1] if expression.startswith("${") and expression.endswith("}") else None,
                         "scope": fields.get("scope"), "type": fields.get("type"),
                         "classifier": fields.get("classifier"),
                     })
                 if fields.get("type") == "pom" and fields.get("scope") == "import":
-                    bg, ba, bv = fields.get("groupId"), fields.get("artifactId"), fields.get("version")
-                    if bg and ba and bv and not bv.startswith("${"):
-                        visit(bg, ba, bv, depth + 1, "imported_bom")
+                    bg, ba, raw_bv = fields.get("groupId"), fields.get("artifactId"), fields.get("version")
+                    bv = interpolate(raw_bv or "")
+                    if bg and ba and bv and "${" not in bv:
+                        visit(bg, ba, bv, depth + 1, "imported_bom", properties)
                     else:
-                        unresolved.append({"coordinate": ":".join(key), "reason": "unresolved_imported_bom", "bom": fields})
+                        unresolved.append({"coordinate": ":".join(key), "reason": "unresolved_imported_bom",
+                                           "bom": fields, "resolved_version": bv})
 
     visit(owner_group, owner_artifact, owner_version, 0, "dependency_path_artifact")
     return {
