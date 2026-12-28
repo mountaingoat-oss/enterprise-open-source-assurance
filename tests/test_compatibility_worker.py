@@ -104,7 +104,8 @@ class CompatibilityWorkerUnitTests(unittest.TestCase):
                 "package_id": "canonical-package-id",
                 "purl": "pkg:maven/com.rabbitmq/amqp-client@5.35.0",
                 "selected_paths": [{"module_path": "modules/selected", "nodes": [{"purl": "pkg:maven/com.rabbitmq/amqp-client@5.35.0"}]}],
-                "associated_occurrences": [{"module_path": "modules/selected", "resolution_status": "selected"}],
+                "associated_occurrences": [{"module_path": "modules/selected", "resolution_status": "selected",
+                    "nodes": [{"purl": "pkg:maven/com.rabbitmq/amqp-client@5.35.0", "version": "5.35.0"}]}],
                 "path_enumeration": {"complete": True, "truncated": False},
             }
             package = {"namespace": "com.rabbitmq", "name": "amqp-client",
