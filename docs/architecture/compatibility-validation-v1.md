@@ -202,3 +202,8 @@ The immutable assessment graph remains authoritative for package identity, occur
 For selected Maven remediation, Step 2 therefore captures a pre-edit effective dependency tree for the selected module using the same pinned Maven Dependency Plugin, reactor selection (`-pl <selected-module> -am`), output-retention policy, project-section parser, and component normalization used after the edit. Gate 3 compares this pre-edit Maven tree to the post-edit candidate Maven tree. The assessment graph is retained separately and continues to validate source commit, mapped components and occurrence-level package evidence; it is not used as the effective-graph diff baseline.
 
 This is a selected-module baseline capture, not a rediscovery of remediation targets and not a resolution of every affected module. It is required for an apples-to-apples before/after comparison. A pre-edit Maven baseline failure is inconclusive and prevents source edits; unrelated dependency changes remain fail-closed when comparing the two effective Maven snapshots.
+
+
+#### Remediation gate evidence layout
+
+The Remediation Intelligence gate cards use responsive, shrinkable grid tracks. Evidence key/value rows, nested lists and long Maven coordinates/module paths must wrap within the available card width; descendants must not impose intrinsic minimum widths that cause horizontal overflow. At intermediate widths, render two gate columns with the third card spanning the row; on narrow viewports, render one column and stack evidence labels above values. Keep evidence readable and selectable rather than clipping it in a horizontally scrolling inner region.
