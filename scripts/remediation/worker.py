@@ -1255,10 +1255,28 @@ def execute(job: dict, state: dict | None = None) -> dict:
                 "associated_occurrences": dependency_context.get("associated_occurrences") or [],
                 "path_enumeration": dependency_context.get("path_enumeration") or {},
             }
-            _log("Step 2/7: loading the immutable original dependency graph already captured by this assessment.")
-            original_graph = _maven_assessment_baseline(dependency_context, associated_modules, source_commit)
+            _log("Step 2/7: validating the immutable assessment graph and capturing the selected module's pre-edit Maven dependency tree.")
+            assessment_graph = _maven_assessment_baseline(
+                dependency_context, associated_modules, source_commit
+            )
+            evidence["assessment_dependency_graph"] = assessment_graph
+            evidence["assessment_dependency_graph_source"] = "immutable_assessment_normalized_graph_snapshot"
+            # Gate 3 compares like with like: the assessment graph may retain
+            # multiple observed/conflict-loser versions, while Maven dependency:tree
+            # reports the effective reactor graph. Capture the selected module's
+            # effective graph before editing, using the exact same reactor command
+            # and parser that will be used for the candidate graph.
+            try:
+                original_graph, original_logs = _maven_module_snapshot(root, selected_modules)
+            except MavenTreeResolutionError as exc:
+                evidence["original_dependency_resolution"] = {"modules": exc.module_logs}
+                raise GateExecutionError(
+                    "execution_integrity", "inconclusive",
+                    "Pre-edit Maven baseline could not be captured for the selected module: " + str(exc)
+                ) from exc
             evidence["original_dependency_graph"] = original_graph
-            evidence["original_dependency_graph_source"] = "assessment_normalized_graph_snapshot"
+            evidence["original_dependency_graph_source"] = "pre_edit_selected_module_maven_reactor_dependency_tree"
+            evidence["original_dependency_resolution"] = original_logs
             evidence["remediation_eligibility"] = eligibility
             _log("GATE 2 — proving Maven declaration/property ownership and checking all collateral consumers before candidate edits.")
             try:
@@ -1273,7 +1291,7 @@ def execute(job: dict, state: dict | None = None) -> dict:
             evidence["candidate_update"] = update["output"][-10000:]
             evidence.update(update_evidence)
             _log("GATE 2 PASSED — candidate source edit applied only after ownership preflight.")
-            _log("Step 4/7: resolving candidate dependency graphs and comparing them with the original graphs.")
+            _log("Step 4/7: resolving the post-edit candidate dependency graph and comparing it with the pre-edit Maven reactor baseline.")
             try:
                 candidate_graph, candidate_logs = _maven_module_snapshot(root, associated_modules)
             except MavenTreeResolutionError as exc:
