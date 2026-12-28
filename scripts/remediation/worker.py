@@ -232,7 +232,7 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
             repository_path = Path(repository_values[-1]).expanduser()
             local_repository = (root / repository_path).resolve() if not repository_path.is_absolute() else repository_path.resolve()
             resolve_result = _run(["mvn", "-B", "-ntp", "-f", module["pom"], "dependency:resolve"], root, 1200)
-            if resolve_result["returncode"] != 0: raise RuntimeError("Maven dependency:resolve failed while preparing POM provenance: " + resolve_result["output"][-2000:])
+            if resolve_result["returncode"] != 0: raise RuntimeError("Maven ownership is inconclusive: dependency:resolve failed while preparing POM provenance: " + resolve_result["output"][-2000:])
             path_rows = [row for row in (dependency_context.get("selected_paths") or [])
                          if str(row.get("module_path") or "") == module["module_path"]]
             for path_row in path_rows:
