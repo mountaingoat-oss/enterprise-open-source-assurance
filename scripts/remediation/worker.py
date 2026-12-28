@@ -731,7 +731,7 @@ def _maven_project_tree_section(output: str, coordinate: str) -> tuple[str, str]
     # Every @ artifactId marker starts a new dependency-tree invocation; use
     # the following project coordinate line to verify the group as well.
     execution_pattern = re.compile(
-        r"maven-dependency-plugin:[^:\\s]+:tree\\s+\\([^)]*\\)\\s+@\\s+([^\\s]+)"
+        r"maven-dependency-plugin:[^:\s]+:tree\s+\([^)]*\)\s+@\s+([^\s]+)"
     )
     executions = []
     for index, line in enumerate(lines):
