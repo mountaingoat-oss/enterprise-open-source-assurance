@@ -969,7 +969,7 @@ def _fresh_sbom(root: Path, output: Path, extra_components: list[dict] | None = 
             "bomFormat": "CycloneDX",
             "specVersion": "1.5",
             "version": 1,
-            "serialNumber": "urn:uuid:" + __import__("uuid").uuid4().__str__(),
+            "serialNumber": "urn:uuid:" + str(__import__("uuid").uuid4()),
             "metadata": {
                 "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                 "component": {"type": "application", "name": "EOSA selected remediation scope"},
@@ -1044,7 +1044,7 @@ def _osv_reassess(components: list[dict]) -> tuple[dict, dict]:
     for index, component in enumerate(components):
         purl = component.get("purl")
         version = component.get("version")
-        package_id = str(purl or "unresolved-component-" + str(index))
+        package_id = "component-" + str(index)
         canonical_packages.append({
             "package_id": package_id,
             "purl": purl,
@@ -1463,7 +1463,7 @@ def execute(job: dict, state: dict | None = None) -> dict:
             evidence["candidate_dependency_resolution"] = candidate_logs
             graph_diff = _diff_maven_snapshots(original_graph, candidate_graph)
             evidence["dependency_graph_diff"] = graph_diff
-            checks["dependency_resolution"] = _check("passed", "Maven dependency trees resolved for all canonical selected modules.", [json.dumps(candidate_logs)[:12000]])
+            checks["dependency_resolution"] = _check("passed", "Maven dependency trees resolved for all associated affected modules, including omitted/conflicting occurrences.", [json.dumps(candidate_logs)[:12000]])
             try:
                 integrity = _verify_maven_occurrence_targets(
                     package, candidate, dependency_context, original_graph, candidate_graph,
