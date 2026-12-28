@@ -207,3 +207,10 @@ This is a selected-module baseline capture, not a rediscovery of remediation tar
 #### Remediation gate evidence layout
 
 The Remediation Intelligence gate cards use responsive, shrinkable grid tracks. Evidence key/value rows, nested lists and long Maven coordinates/module paths must wrap within the available card width; descendants must not impose intrinsic minimum widths that cause horizontal overflow. At intermediate widths, render two gate columns with the third card spanning the row; on narrow viewports, render one column and stack evidence labels above values. Keep evidence readable and selectable rather than clipping it in a horizontally scrolling inner region.
+
+
+#### Selected-module build/test reactor scope and OSV batch isolation
+
+For Maven remediation, build and unit-test validation must use the pinned repository root POM with `-pl <selected-module> -am`. Invoking Maven against the nested module POM with `-am` does not select the repository reactor and can cause sibling SNAPSHOT dependencies to be looked up in the local/remote repository rather than built from source. The reactor build may compile required prerequisite modules, while the reported build/test result and Surefire reports are scoped to the selected application module.
+
+Fresh OSV reassessment batches versioned SBOM PURLs. If a batch is rejected with HTTP 400, EOSA recursively bisects that batch to isolate malformed or unsupported individual PURLs, while continuing queries for valid components. Individual rejected PURLs are recorded with version and response detail; any rejected component or remaining transport/protocol error keeps security reassessment inconclusive. A partial set of successful queries must never be reported as a clean security pass.
