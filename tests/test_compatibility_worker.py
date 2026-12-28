@@ -244,7 +244,7 @@ class CompatibilityWorkerUnitTests(unittest.TestCase):
             worker._validated_version("--exec=unsafe")
 
     def test_osv_reassessment_passes_when_no_matches(self):
-        with patch.object(worker, "_http_json", return_value={"results": [{"vulns": []}]}):
+        with patch("scripts.osv_direct_query._request_json", return_value={"results": [{"vulns": []}]}):
             report, check = worker._osv_reassess([
                 {"purl": "pkg:maven/org.example/demo@1.2.3", "version": "1.2.3"}
             ])
