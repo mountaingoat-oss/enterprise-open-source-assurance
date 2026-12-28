@@ -247,12 +247,28 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
                                          if _xml_local(item) == "groupId"), "")
                         if artifact_id == node_artifact and (not group_id or group_id == node_group):
                             local_matches.append(str(candidate_pom.relative_to(root)))
+                    local_declarations = []
+                    for relative_pom in local_matches:
+                        local_pom = root / relative_pom
+                        for declaration in _maven_dependency_declarations(local_pom, str(group), str(artifact)):
+                            expression = declaration.get("version") or ""
+                            property_match = re.fullmatch(r"\\$\\{([A-Za-z0-9_.-]+)\\}", expression)
+                            local_declarations.append({
+                                "pom": relative_pom,
+                                "version_expression": expression,
+                                "property_reference": property_match.group(1) if property_match else None,
+                                "scope": declaration.get("scope"),
+                                "type": declaration.get("type"),
+                                "classifier": declaration.get("classifier"),
+                                "controls_selected_consumer": False
+                            })
                     path_traces.append({
                         "coordinate": f"{node_group}:{node_artifact}:{node_version}",
                         "role": "intermediate_dependency_path_node",
                         "local_reactor_poms": sorted(local_matches),
+                        "matching_package_declarations": local_declarations,
                         "is_package_owner": False,
-                        "note": "A dependency module's dependencyManagement does not govern this selected consumer module."
+                        "note": "Declarations in a dependency module's POM, including dependencyManagement, govern that dependency module's own graph; they do not manage this selected consumer module's transitive graph."
                     })
             # No editable owner exists in the selected module/parent chain. A
             # module-scoped override is safe only when the captured occurrence
