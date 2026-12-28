@@ -226,3 +226,46 @@ Normative details: [Compatibility validation contract](docs/architecture/compati
 Canonical inventory determines which package versions exist and where they are associated. The dependency graph enriches those canonical associations with exact paths, occurrence indices, dependency scope, and selected/omitted resolution status. Related package versions are retained as context-only evidence and never become remediation targets. The amqp-client reference validation now shows the omitted 5.35.0 path and selected 5.38.0 competing path in nifi-code-coverage, plus the selected 5.35.0 occurrence in nifi-graph-processors.
 
 This confirms the dependency-context presentation for the reference case. It does not establish advisory applicability, declaration ownership, safe edit scope, or compatibility; those remain separate gates.
+
+
+## 2026-12-28 — Maven Gate 2/3 correctness, selected-module reactor validation, and evidence UI
+
+The following changes are merged to `main` through PRs #223–#229.
+
+### Gate 2 ownership evidence — PR #223
+
+For transitive Maven dependencies, evidence now distinguishes the upstream artifact POM/BOM/property that supplied the version from the selected consumer POM where a scoped `dependencyManagement` override may be applied. The consumer override must not be described as an edit to the upstream owner. Non-controlling collateral declarations remain visible; unresolved selected-owner properties remain fail-closed.
+
+### Maven reactor parser and baseline — PRs #224–#226
+
+- Maven dependency-plugin execution markers are parsed from the reactor output, retaining the selected project's own dependency tree.
+- Complete output from the targeted reactor dependency-tree command is retained for parsing; persisted diagnostics remain bounded.
+- The worker captures a fresh pre-edit effective Maven tree for the selected application module using the pinned Dependency Plugin from the repository root with `-pl <module> -am`.
+- The post-edit candidate tree is generated with the same command/parser/normalization, making the before/after comparison apples-to-apples.
+- The pre-edit Maven-resolved package version must match the installed version from the immutable selected occurrence evidence. A mismatch is fail-closed/inconclusive.
+- The candidate tree must resolve exactly to the requested candidate and contain no unrelated effective graph changes.
+
+For Gate 3, `expected_installed` is derived from selected occurrence evidence for that module; `expected_candidate` is the candidate requested by the job. They are expectations, not actual resolution results. The actual values are separately recorded as `pre_edit_maven_resolved_versions` and `candidate_resolved_versions`. The first must equal the installed expectation and the second must equal the candidate expectation. These values are module/occurrence-scoped, not package-wide across all module associations.
+
+### Selected-module reactor builds/tests and OSV reassessment — PR #228
+
+Maven build/test commands now use the repository root POM and `-pl <selected-module> -am`, so required reactor prerequisites are built from source rather than fetched as sibling SNAPSHOT artifacts. The reported application build/test result is scoped to the selected module.
+
+**Known limitation:** current worker execution scope is the selected remediation module set. It does not yet independently build and test every canonical module association, including omitted/conflicting occurrences. Those associations remain necessary evidence for collateral analysis. Do not claim complete multi-module validation until the implementation expands execution scope and records per-module results.
+
+Fresh OSV batch reassessment recursively bisects HTTP 400 rejected batches to isolate invalid/unsupported PURLs. Valid components continue to be queried, but any rejected component or remaining transport/protocol failure makes the security reassessment inconclusive. Partial success is never a clean pass.
+
+### Gate evidence UI — PRs #227 and #229
+
+Remediation gate cards and nested evidence now wrap long values within responsive layouts, avoiding horizontal overflow. This is a presentation change and does not alter validation semantics.
+
+**Reference commits**
+- PR #223 merge: `034ba7441201c0a24ee1bcb47527a515a8ead657`
+- PR #224 merge: `40434c79a2cfed5115112a47120cdc520230e436`
+- PR #225 merge: `e99fa09897e0fef917481a4737f0dfa40582bf5a`
+- PR #226 merge: `ea1d2ee52854e3e711c149815734950606521dfb`
+- PR #227 merge: `e9c9fe4cd580403ddec574e2d4838977104f011e`
+- PR #228 merge: `889215322a698349a2b5fee54a3386131321704c`
+- PR #229 merge: `e4b8a0fe57be3d49935e3f6f6ad829de6ba7dbc2`
+
+The normative implementation contract is maintained in `docs/architecture/compatibility-validation-v1.md`, with the system-level summary in `docs/architecture/eosa-architecture.md` and decisions D-029–D-031 in `docs/architecture/decisions.md`.
