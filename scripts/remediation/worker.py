@@ -1094,12 +1094,23 @@ def _osv_reassess(components: list[dict]) -> tuple[dict, dict]:
             rejected.append(detail)
             if status == "query_failed":
                 errors.append(str(outcome.get("reason") or "OSV query failed"))
+        module_paths = sorted({
+            str(prop.get("value"))
+            for prop in (component.get("properties") or [])
+            if isinstance(prop, dict)
+            and prop.get("name") == "eosa:module-path"
+            and prop.get("value")
+        })
         for advisory in outcome.get("advisories") or []:
             findings.append({
                 "purl": component.get("purl"),
                 "version": component.get("version"),
+                "module_paths": module_paths,
                 "id": advisory.get("id"),
+                "summary": str(advisory.get("summary") or "")[:500],
                 "modified": advisory.get("modified"),
+                "affected": advisory.get("affected") or [],
+                "references": advisory.get("references") or [],
             })
 
     report = {
