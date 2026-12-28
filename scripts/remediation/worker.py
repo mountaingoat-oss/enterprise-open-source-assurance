@@ -351,21 +351,31 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
                                      for declaration in (trace.get("upstream_pom_provenance") or {}).get("declarations", [])]
             if not upstream_declarations:
                 raise RuntimeError("Maven ownership is inconclusive: no upstream artifact POM or imported BOM declaration for the target dependency was found on the selected dependency path.")
-            # A consumer-side dependencyManagement override is an edit location,
-            # not proof of the upstream version owner. Do not report ownership as
-            # passed while any path POM/BOM/property provenance remains unresolved.
+            # Evaluate completeness only for POMs that actually declare the target.
+            # Unrelated intermediate POMs may import unrelated BOMs that are irrelevant
+            # to this dependency's version provenance.
+            owner_traces = [
+                trace for trace in path_traces
+                if (trace.get("upstream_pom_provenance") or {}).get("declarations")
+            ]
             incomplete_provenance = [
                 {"coordinate": trace.get("coordinate"),
                  "unresolved": (trace.get("upstream_pom_provenance") or {}).get("unresolved") or []}
-                for trace in path_traces
+                for trace in owner_traces
                 if not (trace.get("upstream_pom_provenance") or {}).get("complete", False)
                 or (trace.get("upstream_pom_provenance") or {}).get("unresolved")
             ]
+            unresolved_properties = [
+                {"coordinate": trace.get("coordinate"), "declaration": declaration}
+                for trace in owner_traces
+                for declaration in (trace.get("upstream_pom_provenance") or {}).get("declarations", [])
+                if declaration.get("property_reference") and not declaration.get("resolved_version_expression")
+            ]
+            if unresolved_properties:
+                incomplete_provenance.extend(unresolved_properties)
             if incomplete_provenance:
-                raise RuntimeError(
-                    "Maven ownership is inconclusive: upstream version provenance is incomplete; "
-                    + json.dumps(incomplete_provenance, sort_keys=True)[:3000]
-                )
+                raise RuntimeError("Maven ownership is inconclusive: upstream version provenance is incomplete; "
+                                   + json.dumps(incomplete_provenance, sort_keys=True)[:3000])
             enumeration = dependency_context.get("path_enumeration") or {}
             if not enumeration.get("complete") or enumeration.get("truncated"):
                 raise RuntimeError("Maven ownership is inconclusive: occurrence enumeration is incomplete; scoped override is unsafe.")
