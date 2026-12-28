@@ -231,8 +231,9 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
             if not repository_values: raise RuntimeError("Maven did not report settings.localRepository")
             repository_path = Path(repository_values[-1]).expanduser()
             local_repository = (root / repository_path).resolve() if not repository_path.is_absolute() else repository_path.resolve()
-            resolve_result = _run(["mvn", "-B", "-ntp", "-f", module["pom"], "dependency:resolve"], root, 1200)
-            if resolve_result["returncode"] != 0: raise RuntimeError("Maven ownership is inconclusive: dependency:resolve failed while preparing POM provenance: " + resolve_result["output"][-2000:])
+            # Use immutable assessment paths as the source of truth. Fetch only external
+            # POM artifacts named by those paths; never resolve the whole selected module
+            # as a standalone project (NiFi reactor SNAPSHOT dependencies would fail).
             path_rows = [row for row in (dependency_context.get("selected_paths") or [])
                          if str(row.get("module_path") or "") == module["module_path"]]
             for path_row in path_rows:
@@ -271,11 +272,39 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
                                 "classifier": declaration.get("classifier"),
                                 "controls_selected_consumer": False
                             })
-                    upstream_provenance = (
-                        {"declarations": local_declarations, "unresolved": [], "complete": True, "source": "local_reactor_pom"}
-                        if local_matches else
-                        inspect_dependency_provenance(local_repository, node_group, node_artifact, node_version, str(group), str(artifact))
-                    )
+                    if local_matches:
+                        upstream_provenance = {
+                            "declarations": local_declarations, "unresolved": [],
+                            "complete": True, "source": "local_reactor_pom"
+                        }
+                    else:
+                        pom_fetch = _run([
+                            "mvn", "-B", "-ntp",
+                            "org.apache.maven.plugins:maven-dependency-plugin:3.8.1:get",
+                            f"-Dartifact={node_group}:{node_artifact}:{node_version}:pom",
+                            "-Dtransitive=false"
+                        ], root, 600)
+                        if pom_fetch["returncode"] != 0:
+                            upstream_provenance = {
+                                "declarations": [], "complete": False,
+                                "unresolved": [{
+                                    "coordinate": f"{node_group}:{node_artifact}:{node_version}",
+                                    "reason": "upstream_pom_fetch_failed",
+                                    "detail": pom_fetch["output"][-1500:]
+                                }]
+                            }
+                        else:
+                            def fetch_upstream_pom(fetch_group, fetch_artifact, fetch_version):
+                                return _run([
+                                    "mvn", "-B", "-ntp",
+                                    "org.apache.maven.plugins:maven-dependency-plugin:3.8.1:get",
+                                    f"-Dartifact={fetch_group}:{fetch_artifact}:{fetch_version}:pom",
+                                    "-Dtransitive=false"
+                                ], root, 600)
+                            upstream_provenance = inspect_dependency_provenance(
+                                local_repository, node_group, node_artifact, node_version,
+                                str(group), str(artifact), fetch_pom=fetch_upstream_pom
+                            )
                     path_traces.append({
                         "coordinate": f"{node_group}:{node_artifact}:{node_version}",
                         "role": "intermediate_dependency_path_node",
