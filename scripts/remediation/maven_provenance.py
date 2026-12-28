@@ -25,6 +25,8 @@ def inspect_dependency_provenance(repository: Path, owner_group: str, owner_arti
     visited: set[tuple[str, str, str]] = set()
     declarations: list[dict] = []
     unresolved: list[dict] = []
+    inspected_poms: list[dict] = []
+    imported_boms: list[dict] = []
 
     def visit(g: str, a: str, v: str, depth: int, role: str,
               inherited_properties: dict[str, str] | None = None) -> None:
@@ -52,6 +54,8 @@ def inspect_dependency_provenance(repository: Path, owner_group: str, owner_arti
         except ET.ParseError as exc:
             unresolved.append({"coordinate": ":".join(key), "reason": "invalid_pom", "detail": str(exc)[:300]})
             return
+
+        inspected_poms.append({"coordinate": ":".join(key), "role": role, "pom_name": pom.name})
 
         # Maven model properties: built-ins such as project.version/pom.version
         # resolve from the coordinate being inspected; user properties override/add.
@@ -112,6 +116,12 @@ def inspect_dependency_provenance(repository: Path, owner_group: str, owner_arti
                     bg, ba, raw_bv = fields.get("groupId"), fields.get("artifactId"), fields.get("version")
                     bv = interpolate(raw_bv or "")
                     if bg and ba and bv and "${" not in bv:
+                        imported_boms.append({
+                            "imported_by": ":".join(key),
+                            "group_id": bg, "artifact_id": ba,
+                            "declared_version": raw_bv,
+                            "resolved_version": bv,
+                        })
                         visit(bg, ba, bv, depth + 1, "imported_bom", properties)
                     else:
                         unresolved.append({"coordinate": ":".join(key), "reason": "unresolved_imported_bom",
@@ -122,5 +132,7 @@ def inspect_dependency_provenance(repository: Path, owner_group: str, owner_arti
         "declarations": declarations,
         "unresolved": unresolved,
         "inspected_pom_count": len(visited),
+        "inspected_poms": inspected_poms,
+        "imported_boms": imported_boms,
         "complete": not unresolved,
     }
