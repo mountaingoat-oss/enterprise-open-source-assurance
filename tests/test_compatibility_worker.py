@@ -878,6 +878,53 @@ class MavenBuildScopeTests(unittest.TestCase):
                 worker._maven_reactor_command(Path(temporary), {"module_path": "selected"}, ["package"])
 
 
+    def test_build_and_tests_execute_only_selected_remediation_modules(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "pom.xml").write_text("<project/>")
+            for module_path in ("selected", "associated-omitted"):
+                module_dir = root / module_path
+                module_dir.mkdir()
+                (module_dir / "pom.xml").write_text("<project/>")
+
+            def fake_run(command, cwd, timeout=1800, output_limit=30000):
+                if command[-1] == "test":
+                    report_dir = root / "selected" / "target" / "surefire-reports"
+                    report_dir.mkdir(parents=True)
+                    (report_dir / "TEST-selected.xml").write_text(
+                        '<testsuite tests="2" failures="0" errors="0" skipped="0"/>'
+                    )
+                return {"returncode": 0, "output": "BUILD SUCCESS"}
+
+            selected = [{"module_path": "selected", "pom": str(root / "selected" / "pom.xml")}]
+            with patch.object(worker, "_run", side_effect=fake_run) as run:
+                builds, tests, build_check, test_check = worker._maven_build_and_test_selected_modules(root, selected)
+
+            commands = [call.args[0] for call in run.call_args_list]
+            self.assertEqual(len(builds), 1)
+            self.assertEqual(len(tests), 1)
+            self.assertTrue(all(command[command.index("-pl") + 1] == "selected" for command in commands))
+            self.assertEqual(build_check["status"], "passed")
+            self.assertEqual(test_check["status"], "passed")
+            self.assertEqual(tests[0]["totals"]["tests"], 2)
+
+    def test_unit_tests_are_not_started_when_selected_module_build_fails(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "pom.xml").write_text("<project/>")
+            module_dir = root / "selected"
+            module_dir.mkdir()
+            (module_dir / "pom.xml").write_text("<project/>")
+            with patch.object(worker, "_run", return_value={"returncode": 1, "output": "BUILD FAILURE"}) as run:
+                builds, tests, build_check, test_check = worker._maven_build_and_test_selected_modules(
+                    root, [{"module_path": "selected", "pom": str(module_dir / "pom.xml")}]
+                )
+            self.assertEqual(run.call_count, 1)
+            self.assertEqual(build_check["status"], "failed")
+            self.assertEqual(test_check["status"], "not_run")
+            self.assertEqual(tests[0]["status"], "not_run")
+
+
 class MavenReactorOutputRetentionTests(unittest.TestCase):
     def test_run_can_preserve_complete_reactor_log_for_parser(self):
         import sys
