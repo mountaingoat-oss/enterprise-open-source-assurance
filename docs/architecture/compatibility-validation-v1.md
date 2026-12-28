@@ -161,3 +161,18 @@ Candidate verification checks every selected module resolves exactly the candida
 The API retains the full assessment evidence in EOSA for traceability and user-facing remediation intelligence. Before dispatching GitHub Actions, it derives a versioned eosa.selected-module-remediation-context.v1 projection containing only explicitly selected module paths, their selected occurrence paths, their assessment graph baselines, and package identity. Omitted modules and their dependency paths are not included in the worker payload or Actions remediation-context summary.
 
 The worker's module discovery, baseline comparison, ownership resolution, candidate graph verification, builds and tests operate only on those selected modules. Shared-parent and reactor inheritance checks remain mandatory: the worker must prove that an edit in a selected module cannot change a non-selected module through POM inheritance. If that boundary cannot be established, Gate 2 is inconclusive and no edit is made. This is a strict edit/execution scope boundary, not permission to ignore potential external collateral consumers.
+
+
+## Gate 2 — Maven version ownership evidence
+
+Gate 2 must expose a human-readable ownership trace, not merely the selected module POM or a proposed edit type. The trace must cover:
+
+1. **Maven declarations:** dependency declarations for the exact groupId/artifactId, including version expression, scope, type and classifier, and the POM containing each declaration.
+2. **Parent inheritance:** the module-to-parent POM chain resolved using Maven `relativePath` semantics.
+3. **Properties and imported BOMs:** the property expression, the POM defining that property, and imported BOM coordinates/version expressions encountered along the chain. An imported BOM whose actual contents/owner cannot be resolved is explicitly unresolved, not treated as proven.
+4. **Actual version owner:** exact repository path plus property or dependencyManagement declaration and effective installed version.
+5. **Affected consumers:** every reactor POM consuming/inheriting the owner, separated into selected and non-selected consumers, with a collateral-impact decision.
+
+A selected module POM is only the starting point; it is not automatically the version owner. A synthetic module-scoped `dependencyManagement` override is never evidence of ownership and must not be created when no original declaration/owner is found. Missing, external, ambiguous or unsupported ownership evidence leaves Gate 2 inconclusive and prevents source edits.
+
+The worker currently resolves local module/parent property ownership and records the declaration/inheritance/property/BOM/consumer trace when that owner is established. Imported BOM contents that cannot be resolved to a local, inspectable owner and literal declarations not yet safely editable remain inconclusive. The gate must state these limitations explicitly rather than report a pass.
