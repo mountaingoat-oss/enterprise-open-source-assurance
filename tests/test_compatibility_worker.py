@@ -100,10 +100,21 @@ class CompatibilityWorkerUnitTests(unittest.TestCase):
                 "<version>1.0</version><type>pom</type><scope>import</scope>"
                 "</dependency></dependencies></dependencyManagement></project>"
             )
+            path_module = root / "modules" / "path-module"
+            path_module.mkdir(parents=True)
+            (path_module / "pom.xml").write_text(
+                "<project><modelVersion>4.0.0</modelVersion><groupId>org.example</groupId>"
+                "<artifactId>path-module</artifactId><properties><amqp-client.version>5.38.0</amqp-client.version></properties>"
+                "<dependencyManagement><dependencies><dependency><groupId>com.rabbitmq</groupId>"
+                "<artifactId>amqp-client</artifactId><version>" + "$" + "{amqp-client.version}</version>"
+                "</dependency></dependencies></dependencyManagement></project>"
+            )
             context = {
                 "package_id": "canonical-package-id",
                 "purl": "pkg:maven/com.rabbitmq/amqp-client@5.35.0",
-                "selected_paths": [{"module_path": "modules/selected", "nodes": [{"purl": "pkg:maven/com.rabbitmq/amqp-client@5.35.0"}]}],
+                "selected_paths": [{"module_path": "modules/selected", "nodes": [
+                    {"purl": "pkg:maven/org.example/path-module@1.0.0"},
+                    {"purl": "pkg:maven/com.rabbitmq/amqp-client@5.35.0"}]}],
                 "associated_occurrences": [{"module_path": "modules/selected", "resolution_status": "selected",
                     "nodes": [{"purl": "pkg:maven/com.rabbitmq/amqp-client@5.35.0", "version": "5.35.0"}]}],
                 "path_enumeration": {"complete": True, "truncated": False},
@@ -115,6 +126,10 @@ class CompatibilityWorkerUnitTests(unittest.TestCase):
             self.assertIn("<artifactId>amqp-client</artifactId>", (module / "pom.xml").read_text())
             self.assertEqual(evidence["maven_declaration"]["change_type"], "module_scoped_dependency_management_override")
             self.assertEqual(evidence["maven_declaration"]["previous_version"], "5.35.0")
+            trace = evidence["maven_declaration"]["maven_declaration_trace"]["dependency_path_trace"]
+            self.assertEqual(trace[0]["local_reactor_poms"], ["modules/path-module/pom.xml"])
+            self.assertEqual(trace[0]["matching_package_declarations"][0]["version_expression"], "${amqp-client.version}")
+            self.assertFalse(trace[0]["matching_package_declarations"][0]["controls_selected_consumer"])
 
     def test_maven_property_update_refuses_downgrade(self):
         with tempfile.TemporaryDirectory() as temporary:
