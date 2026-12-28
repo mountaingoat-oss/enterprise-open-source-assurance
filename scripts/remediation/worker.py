@@ -947,114 +947,169 @@ def _maven_components_from_tree(output: str) -> list[dict]:
 
 
 def _fresh_sbom(root: Path, output: Path, extra_components: list[dict] | None = None) -> tuple[dict, dict]:
-    result = _run(["syft", "dir:" + str(root), "-o", "cyclonedx-json=" + str(output)], root, 900)
-    if result["returncode"] != 0 or not output.is_file():
-        raise RuntimeError("Syft SBOM generation failed: " + result["output"][-3000:])
-    raw = output.read_bytes()
-    sbom = json.loads(raw)
-    components = sbom.get("components") or []
-    known = {item.get("purl") for item in components if isinstance(item, dict) and item.get("purl")}
-    for component in extra_components or []:
-        if component.get("purl") not in known:
-            components.append(component)
-            known.add(component.get("purl"))
+    """Create a CycloneDX inventory; Maven callers supply selected-module closure only.
+
+    Syft remains the fallback for ecosystems whose resolved inventory is not
+    captured by the Maven reactor snapshot. A supplied component list is an
+    explicit scope boundary and must never be widened with a repository scan.
+    """
+    if extra_components is None:
+        result = _run(["syft", "dir:" + str(root), "-o", "cyclonedx-json=" + str(output)], root, 900)
+        if result["returncode"] != 0 or not output.is_file():
+            raise RuntimeError("Syft SBOM generation failed: " + result["output"][-3000:])
+        sbom = json.loads(output.read_bytes())
+        components = sbom.get("components") or []
+    else:
+        components = []
+        for item in extra_components:
+            if not isinstance(item, dict) or not item.get("purl") or not item.get("version"):
+                continue
+            components.append(item)
+        sbom = {
+            "bomFormat": "CycloneDX",
+            "specVersion": "1.5",
+            "version": 1,
+            "serialNumber": "urn:uuid:" + __import__("uuid").uuid4().__str__(),
+            "metadata": {
+                "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "component": {"type": "application", "name": "EOSA selected remediation scope"},
+                "properties": [{"name": "eosa:sbom-scope", "value": "selected_remediation_modules"}],
+            },
+        }
+    # Deduplicate by exact PURL/version while retaining every selected module
+    # association as component properties.
+    merged = {}
+    for component in components:
+        purl = component.get("purl")
+        if not purl:
+            continue
+        key = (purl, str(component.get("version") or ""))
+        if key not in merged:
+            merged[key] = dict(component)
+            merged[key]["properties"] = list(component.get("properties") or [])
+        else:
+            existing = merged[key]
+            for prop in component.get("properties") or []:
+                if prop not in existing["properties"]:
+                    existing["properties"].append(prop)
+    components = list(merged.values())
     sbom["components"] = components
     raw = json.dumps(sbom, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     output.write_bytes(raw)
-    return sbom, {"file": output.name, "sha256": hashlib.sha256(raw).hexdigest(),
-                  "component_count": len(components), "format": "CycloneDX JSON"}
+    return sbom, {
+        "file": output.name,
+        "sha256": hashlib.sha256(raw).hexdigest(),
+        "component_count": len(components),
+        "format": "CycloneDX JSON",
+        "scope": "selected_remediation_modules" if extra_components is not None else "repository_scan",
+    }
+
+
+def _selected_module_sbom_components(candidate_graph: dict, selected_modules: list[dict]) -> list[dict]:
+    """Build the security inventory only from selected modules' resolved Maven closures."""
+    components_by_identity = {}
+    for module in selected_modules:
+        module_path = module["module_path"]
+        snapshot = candidate_graph.get(module_path)
+        if not isinstance(snapshot, dict):
+            raise RuntimeError("Selected module is missing from the candidate dependency graph: " + module_path)
+        module_components = snapshot.get("components") or []
+        if not module_components:
+            raise RuntimeError("Selected module has no resolved dependency components for SBOM generation: " + module_path)
+        for purl, version in module_components:
+            if not purl or not version:
+                raise RuntimeError("Selected module dependency closure contains an unresolved component: " + module_path)
+            identity = (str(purl), str(version))
+            component = components_by_identity.setdefault(identity, {
+                "type": "library",
+                "name": str(purl).rsplit("/", 1)[-1].split("@", 1)[0],
+                "version": str(version),
+                "purl": str(purl),
+                "bom-ref": str(purl),
+                "scope": "required",
+                "properties": [],
+            })
+            property_value = {"name": "eosa:module-path", "value": module_path}
+            if property_value not in component["properties"]:
+                component["properties"].append(property_value)
+    return list(components_by_identity.values())
 
 
 def _osv_reassess(components: list[dict]) -> tuple[dict, dict]:
-    findings, queries, skipped, errors, rejected = [], [], 0, [], []
-    total_matches = 0
-    for component in components:
-        purl, version = component.get("purl"), component.get("version")
-        if not purl or not version:
-            skipped += 1
-            continue
-        queries.append({"package": {"purl": purl}, "version": version})
-    if len(queries) > 5000:
-        return {"queried_components": 0, "skipped_components": skipped,
-                "vulnerability_matches": [], "errors": ["SBOM exceeds the 5000-component OSV query safety limit"],
-                "rejected_components": []}, _check("inconclusive", "SBOM exceeds the configured OSV query safety limit.")
+    """Reassess the exact scoped component inventory using the shared OSV client."""
+    from scripts.osv_direct_query import query_inventory
 
+    canonical_packages = []
+    component_by_id = {}
+    for index, component in enumerate(components):
+        purl = component.get("purl")
+        version = component.get("version")
+        package_id = str(purl or "unresolved-component-" + str(index))
+        canonical_packages.append({
+            "package_id": package_id,
+            "purl": purl,
+            "version": str(version) if version is not None else None,
+        })
+        component_by_id[package_id] = component
+
+    direct_report = query_inventory({
+        "assessment_id": "remediation-candidate",
+        "source_commit": None,
+        "canonical_packages": canonical_packages,
+    })
+    outcomes = direct_report.get("package_results") or []
+    findings = []
+    errors = []
+    rejected = []
     queried = 0
-
-    def record_results(batch: list[dict], results: list[dict]) -> None:
-        nonlocal queried, total_matches
-        if not isinstance(results, list) or len(results) != len(batch):
-            raise ValueError("OSV querybatch response count did not match request count")
-        queried += len(batch)
-        for query, result in zip(batch, results):
-            for vuln in (result or {}).get("vulns") or []:
-                total_matches += 1
-                if len(findings) < 1000:
-                    findings.append({
-                        "purl": query["package"]["purl"],
-                        "version": query["version"],
-                        "id": vuln.get("id"),
-                        "modified": vuln.get("modified"),
-                    })
-
-    def query_batch(batch: list[dict]) -> None:
-        """Retry a rejected batch in smaller pieces; isolate invalid PURLs individually."""
-        if not batch:
-            return
-        try:
-            response = _http_json("https://api.osv.dev/v1/querybatch", {"queries": batch})
-            record_results(batch, response.get("results"))
-            return
-        except HTTPError as exc:
-            status = exc.code
-            body = exc.read(4000).decode("utf-8", "replace").strip()
-            detail = "HTTP " + str(status) + (": " + body[:1000] if body else "")
-            # A 400 can be caused by one malformed/unsupported query poisoning
-            # an otherwise valid batch. Split it until bad components are isolated.
-            if status == 400 and len(batch) > 1:
-                midpoint = len(batch) // 2
-                query_batch(batch[:midpoint])
-                query_batch(batch[midpoint:])
-                return
-            if status == 400 and len(batch) == 1:
-                query = batch[0]
-                rejected.append({
-                    "purl": query.get("package", {}).get("purl"),
-                    "version": query.get("version"),
-                    "error": detail,
-                })
-                return
-            errors.append(detail[:1500])
-            return
-        except (URLError, TimeoutError, OSError, ValueError) as exc:
-            errors.append(str(exc)[:1500])
-            return
-
-    for offset in range(0, len(queries), 100):
-        query_batch(queries[offset:offset + 100])
+    skipped = 0
+    for outcome in outcomes:
+        package_id = outcome.get("package_id")
+        component = component_by_id.get(package_id) or {}
+        status = outcome.get("query_status")
+        if status == "queried":
+            queried += 1
+        else:
+            skipped += 1
+            detail = {
+                "purl": component.get("purl"),
+                "version": component.get("version"),
+                "status": status,
+                "error": outcome.get("reason"),
+            }
+            rejected.append(detail)
+            if status == "query_failed":
+                errors.append(str(outcome.get("reason") or "OSV query failed"))
+        for advisory in outcome.get("advisories") or []:
+            findings.append({
+                "purl": component.get("purl"),
+                "version": component.get("version"),
+                "id": advisory.get("id"),
+                "modified": advisory.get("modified"),
+            })
 
     report = {
         "queried_components": queried,
         "skipped_components": skipped,
-        "vulnerability_matches": findings,
-        "vulnerability_match_count": total_matches,
-        "matches_truncated": total_matches > len(findings),
-        "errors": errors,
+        "vulnerability_matches": findings[:1000],
+        "vulnerability_match_count": len(findings),
+        "matches_truncated": len(findings) > 1000,
+        "errors": errors[:500],
         "rejected_components": rejected[:500],
         "rejected_component_count": len(rejected),
+        "direct_query_summary": direct_report.get("summary") or {},
+        "package_results": outcomes,
     }
-    if errors or rejected:
-        check = _check(
-            "inconclusive",
-            f"OSV reassessment queried {queried} components; {len(rejected)} individual components were rejected and {len(errors)} transport/protocol errors remain."
-        )
-    elif findings:
-        check = _check("failed", f"Fresh OSV reassessment found {total_matches} vulnerability matches.")
+    if findings:
+        check = _check("failed", "Fresh OSV reassessment found " + str(len(findings)) + " advisory match(es) in the selected remediation dependency closure.")
+    elif rejected:
+        check = _check("inconclusive", "OSV reassessment was incomplete: " + str(len(rejected)) + " selected-scope component(s) did not receive a complete query outcome.")
     elif queried == 0:
-        check = _check("inconclusive", "No versioned PURL components were available for OSV queries.")
+        check = _check("inconclusive", "No versioned, OSV-queryable components were available in the selected remediation dependency closure.")
     else:
-        check = _check("passed", f"No OSV matches returned for {queried} queried components; {skipped} components lacked a versioned PURL.")
+        check = _check("passed", "No OSV advisory matches returned for " + str(queried) + " components in the selected remediation dependency closure.")
     return report, check
+
 
 def _assessment_occurrence_versions(occurrences: list[dict], module_path: str,
                                      package_purl: str, namespace: str | None = None,
@@ -1408,9 +1463,6 @@ def execute(job: dict, state: dict | None = None) -> dict:
             evidence["candidate_dependency_resolution"] = candidate_logs
             graph_diff = _diff_maven_snapshots(original_graph, candidate_graph)
             evidence["dependency_graph_diff"] = graph_diff
-            for snapshot in candidate_graph.values():
-                for purl, resolved_version in snapshot["components"]:
-                    resolved_components.append({"type": "library", "name": purl.rsplit("/", 1)[-1].split("@", 1)[0], "version": resolved_version, "purl": purl, "bom-ref": purl, "scope": "required"})
             checks["dependency_resolution"] = _check("passed", "Maven dependency trees resolved for all canonical selected modules.", [json.dumps(candidate_logs)[:12000]])
             try:
                 integrity = _verify_maven_occurrence_targets(
@@ -1452,24 +1504,32 @@ def execute(job: dict, state: dict | None = None) -> dict:
             _log("GATE 3 GRAPH INTEGRITY PASSED — candidate resolution verified; unexplained graph changes rejected.")
             build_results = []
             test_results = []
-            _log(f"Step 5/7: building and testing {len(associated_modules)} associated application module(s).")
-            for module in associated_modules:
-                _log("Building module: " + module["module_path"])
-                build_command = _maven_reactor_command(
-                    root, module, ["-DskipTests", "package"]
-                )
+            _log(f"Step 5/7: building and testing {len(selected_modules)} selected remediation module(s).")
+            for module in selected_modules:
+                module_path = module["module_path"]
+                _log("Building selected remediation module: " + module_path)
+                build_command = _maven_reactor_command(root, module, ["-DskipTests", "package"])
                 build = _run(build_command, root, 3600)
                 build_results.append({
-                    "module_path": module["module_path"],
+                    "module_path": module_path,
                     "command": build_command,
                     "reactor_mode": True,
                     "returncode": build["returncode"],
                     "output": build["output"][-10000:],
                 })
-                _log("Running unit tests for selected module: " + module["module_path"])
+                if build["returncode"] != 0:
+                    test_results.append({
+                        "module_path": module_path,
+                        "status": "not_run",
+                        "reason": "Selected-module package build failed; unit tests were not started.",
+                        "reports": 0,
+                        "totals": {"tests": 0, "failures": 0, "errors": 0, "skipped": 0},
+                    })
+                    continue
+                _log("Running unit tests for selected remediation module: " + module_path)
                 test_command = _maven_reactor_command(root, module, ["test"])
                 tests = _run(test_command, root, 3600)
-                reports = list((root / module["module_path"]).glob("target/surefire-reports/TEST-*.xml"))
+                reports = list((root / module_path).glob("target/surefire-reports/TEST-*.xml"))
                 totals = {"tests": 0, "failures": 0, "errors": 0, "skipped": 0}
                 for report in reports:
                     try:
@@ -1479,7 +1539,8 @@ def execute(job: dict, state: dict | None = None) -> dict:
                     except (ET.ParseError, ValueError):
                         totals["errors"] += 1
                 test_results.append({
-                    "module_path": module["module_path"],
+                    "module_path": module_path,
+                    "status": "completed" if tests["returncode"] == 0 else "command_failed",
                     "command": test_command,
                     "reactor_mode": True,
                     "returncode": tests["returncode"],
@@ -1488,12 +1549,36 @@ def execute(job: dict, state: dict | None = None) -> dict:
                     "output": tests["output"][-10000:],
                 })
             build_failed = any(item["returncode"] != 0 for item in build_results)
-            checks["build"] = _check("failed" if build_failed else "passed", "Module-scoped Maven package builds: " + str(len(build_results)) + " modules; failures=" + str(sum(1 for item in build_results if item["returncode"] != 0)) + ".", [json.dumps(build_results)[:18000]])
-            test_failed = any(item["returncode"] != 0 or item["totals"]["failures"] or item["totals"]["errors"] for item in test_results)
-            report_count = sum(item["reports"] for item in test_results)
-            test_count = sum(item["totals"]["tests"] for item in test_results)
-            test_status = "failed" if test_failed else ("passed" if report_count and test_count else "not_configured")
-            checks["unit_tests"] = _check(test_status, "Module-scoped Maven tests: reports=" + str(report_count) + "; tests=" + str(test_count) + ".", [json.dumps(test_results)[:18000]])
+            checks["build"] = _check(
+                "failed" if build_failed else "passed",
+                "Selected-module Maven package builds: " + str(len(build_results)) +
+                " modules; failures=" + str(sum(1 for item in build_results if item["returncode"] != 0)) + ".",
+                [json.dumps(build_results)[:18000]],
+            )
+            test_failed = any(item.get("totals", {}).get("failures", 0) or item.get("totals", {}).get("errors", 0)
+                              for item in test_results)
+            tests_not_run = any(item.get("status") == "not_run" for item in test_results)
+            command_failed_without_test_failure = any(
+                item.get("status") == "command_failed"
+                and not item.get("totals", {}).get("failures")
+                and not item.get("totals", {}).get("errors")
+                for item in test_results
+            )
+            report_count = sum(item.get("reports", 0) for item in test_results)
+            test_count = sum(item.get("totals", {}).get("tests", 0) for item in test_results)
+            if test_failed:
+                test_status = "failed"
+            elif tests_not_run or command_failed_without_test_failure:
+                test_status = "not_run" if tests_not_run else "inconclusive"
+            elif report_count and test_count:
+                test_status = "passed"
+            else:
+                test_status = "not_configured"
+            checks["unit_tests"] = _check(
+                test_status,
+                "Selected-module Maven tests: reports=" + str(report_count) + "; tests=" + str(test_count) + ".",
+                [json.dumps(test_results)[:18000]],
+            )
         elif ecosystem == "npm" or str(package.get("purl") or "").startswith("pkg:npm/"):
             _log("GATE 2 — proving direct manifest ownership before npm lockfile update.")
             try:
@@ -1536,9 +1621,22 @@ def execute(job: dict, state: dict | None = None) -> dict:
         else:
             raise RuntimeError(f"Unsupported package ecosystem: {ecosystem}")
 
-        _log("Step 6/7: generating a fresh candidate SBOM and reassessing components against OSV.")
+        _log("Step 6/7: generating the selected-module candidate SBOM and reassessing its dependency closure against OSV.")
         sbom_path = Path(temporary) / "candidate-sbom.cdx.json"
-        sbom, sbom_meta = _fresh_sbom(root, sbom_path, extra_components=resolved_components)
+        if ecosystem in {"maven", "mvn"} or str(package.get("purl") or "").startswith("pkg:maven/"):
+            selected_scope_components = _selected_module_sbom_components(candidate_graph, selected_modules)
+            sbom, sbom_meta = _fresh_sbom(root, sbom_path, extra_components=selected_scope_components)
+            evidence["security_reassessment_scope"] = {
+                "mode": "selected_remediation_modules_only",
+                "selected_modules": [item["module_path"] for item in selected_modules],
+                "associated_omitted_conflicting_modules_excluded": [
+                    item["module_path"] for item in associated_modules
+                    if item["module_path"] not in {selected["module_path"] for selected in selected_modules}
+                ],
+                "component_count": len(sbom.get("components") or []),
+            }
+        else:
+            sbom, sbom_meta = _fresh_sbom(root, sbom_path, extra_components=resolved_components or None)
         osv_report, security_check = _osv_reassess(sbom.get("components") or [])
         checks["security_reassessment"] = security_check
         evidence["fresh_sbom"] = sbom_meta
