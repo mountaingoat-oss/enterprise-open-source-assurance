@@ -504,6 +504,44 @@ if __name__ == "__main__":
 
 
 class MavenProvenanceTests(unittest.TestCase):
+    def test_resolves_project_version_for_imported_bom(self):
+        from scripts.remediation.maven_provenance import inspect_dependency_provenance
+        with tempfile.TemporaryDirectory() as temporary:
+            repository = Path(temporary)
+            owner = repository / "io" / "dropwizard" / "metrics" / "metrics-graphite" / "4.2.40" / "metrics-graphite-4.2.40.pom"
+            owner.parent.mkdir(parents=True)
+            owner.write_text(
+                "<project><modelVersion>4.0.0</modelVersion><groupId>io.dropwizard.metrics</groupId>"
+                "<artifactId>metrics-graphite</artifactId><version>4.2.40</version>"
+                "<dependencyManagement><dependencies><dependency><groupId>io.dropwizard.metrics</groupId>"
+                "<artifactId>metrics-bom</artifactId><version>${project.version}</version>"
+                "<type>pom</type><scope>import</scope></dependency></dependencies></dependencyManagement>"
+                "<properties><rabbitmq.version>5.35.0</rabbitmq.version></properties>"
+                "<dependencies><dependency><groupId>com.rabbitmq</groupId>"
+                "<artifactId>amqp-client</artifactId><version>${rabbitmq.version}</version>"
+                "</dependency></dependencies></project>"
+            )
+            bom = repository / "io" / "dropwizard" / "metrics" / "metrics-bom" / "4.2.40" / "metrics-bom-4.2.40.pom"
+            calls = []
+            def fetch(group, artifact, version):
+                calls.append((group, artifact, version))
+                bom.parent.mkdir(parents=True, exist_ok=True)
+                bom.write_text(
+                    "<project><modelVersion>4.0.0</modelVersion><groupId>io.dropwizard.metrics</groupId>"
+                    "<artifactId>metrics-bom</artifactId><version>4.2.40</version></project>"
+                )
+                return {"returncode": 0, "output": ""}
+            result = inspect_dependency_provenance(
+                repository, "io.dropwizard.metrics", "metrics-graphite", "4.2.40",
+                "com.rabbitmq", "amqp-client", fetch_pom=fetch
+            )
+            self.assertEqual(calls, [("io.dropwizard.metrics", "metrics-bom", "4.2.40")])
+            self.assertTrue(result["complete"])
+            declaration = next(item for item in result["declarations"] if item["owner_role"] == "dependency_path_artifact")
+            self.assertEqual(declaration["version_expression"], "${rabbitmq.version}")
+            self.assertEqual(declaration["resolved_version_expression"], "5.35.0")
+
+
     def test_maven_path_node_coordinate_uses_coordinate_when_purl_missing(self):
         from scripts.remediation.worker import _maven_path_node_coordinate
         self.assertEqual(
