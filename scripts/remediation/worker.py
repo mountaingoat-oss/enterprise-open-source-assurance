@@ -201,6 +201,22 @@ def _add_maven_dependency_management_override(pom: Path, group: str, artifact: s
     pom.write_text(updated)
 
 
+def _unresolved_selected_owner_properties(owner_traces: list[dict]) -> list[dict]:
+    """Return unresolved property expressions only for declarations controlling this consumer.
+
+    Non-controlling declarations are retained in collateral evidence but must not
+    block ownership proof for a different selected module occurrence.
+    """
+    return [
+        {"coordinate": trace.get("coordinate"), "declaration": declaration}
+        for trace in owner_traces
+        for declaration in (trace.get("upstream_pom_provenance") or {}).get("declarations", [])
+        if declaration.get("controls_selected_consumer") is not False
+        and declaration.get("property_reference")
+        and not declaration.get("resolved_version_expression")
+    ]
+
+
 def _maven_path_node_coordinate(node: dict) -> tuple[str, str, str] | None:
     """Return groupId, artifactId and version from a graph node.
 
@@ -347,8 +363,17 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
             # module-scoped override is safe only when the captured occurrence
             # inventory proves this package is selected everywhere in this module
             # and the selected POM is not a parent of another reactor module.
-            upstream_declarations = [declaration for trace in path_traces
-                                     for declaration in (trace.get("upstream_pom_provenance") or {}).get("declarations", [])]
+            all_upstream_declarations = [declaration for trace in path_traces
+                                         for declaration in (trace.get("upstream_pom_provenance") or {}).get("declarations", [])]
+            # Preserve every declaration in path_traces for collateral reporting, but
+            # only declarations not explicitly marked non-controlling can establish
+            # provenance for the selected consumer. A declaration in a sibling module
+            # must never become the selected occurrence's owner merely because it was
+            # encountered on the dependency path.
+            upstream_declarations = [
+                declaration for declaration in all_upstream_declarations
+                if declaration.get("controls_selected_consumer") is not False
+            ]
             if not upstream_declarations:
                 raise RuntimeError("Maven ownership is inconclusive: no upstream artifact POM or imported BOM declaration for the target dependency was found on the selected dependency path.")
             # Evaluate completeness only for POMs that actually declare the target.
@@ -365,12 +390,7 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
                 if not (trace.get("upstream_pom_provenance") or {}).get("complete", False)
                 or (trace.get("upstream_pom_provenance") or {}).get("unresolved")
             ]
-            unresolved_properties = [
-                {"coordinate": trace.get("coordinate"), "declaration": declaration}
-                for trace in owner_traces
-                for declaration in (trace.get("upstream_pom_provenance") or {}).get("declarations", [])
-                if declaration.get("property_reference") and not declaration.get("resolved_version_expression")
-            ]
+            unresolved_properties = _unresolved_selected_owner_properties(owner_traces)
             if unresolved_properties:
                 incomplete_provenance.extend(unresolved_properties)
             if incomplete_provenance:
