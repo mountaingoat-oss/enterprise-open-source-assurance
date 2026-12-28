@@ -280,19 +280,19 @@ class CompatibilityWorkerUnitTests(unittest.TestCase):
         def fake_query(url, payload):
             query = payload["queries"][0]
             purl = query["package"]["purl"]
-            if "invalid" in purl:
+            if purl == "pkg:maven/org.example/bad-coordinate":
                 raise HTTPError(url, 400, "Bad Request", {}, BytesIO(b'{"error":"invalid purl"}'))
             return {"results": [{"vulns": []}]}
 
         components = [
-            {"purl": "pkg:maven/org.example/valid@1.0.0", "version": "1.0.0"},
-            {"purl": "pkg:maven/invalid-coordinate", "version": "1.0.0"},
+            {"purl": "pkg:maven/org.example/good@1.0.0", "version": "1.0.0"},
+            {"purl": "pkg:maven/org.example/bad-coordinate", "version": "1.0.0"},
         ]
         with patch.object(worker, "_http_json", side_effect=fake_query):
             report, check = worker._osv_reassess(components)
         self.assertEqual(report["queried_components"], 1)
         self.assertEqual(report["rejected_component_count"], 1)
-        self.assertEqual(report["rejected_components"][0]["purl"], "pkg:maven/invalid-coordinate")
+        self.assertEqual(report["rejected_components"][0]["purl"], "pkg:maven/org.example/bad-coordinate")
         self.assertEqual(check["status"], "inconclusive")
 
     def test_osv_reassessment_fails_when_a_match_is_found(self):
