@@ -32,7 +32,10 @@ class CompatibilityWorkerUnitTests(unittest.TestCase):
                 "schema": "eosa.selected-module-remediation-context.v1",
                 "scope": {"mode": "selected_modules_only", "selected_module_paths": ["selected"]},
                 "path_enumeration": {"complete": True, "truncated": False},
-                "selected_paths": [{"module_path": "selected", "nodes": [{"purl": "pkg:maven/org.example/library@1.0.0"}]}],
+                "selected_paths": [{"module_path": "selected", "nodes": [
+                    {"coordinate": "org.example:selected:1.0.0"},
+                    {"purl": "pkg:maven/org.example/library@1.0.0"}
+                ]}],
                 "associated_occurrences": [
                     {"module_path": "selected", "resolution_status": "selected"},
                 ],
@@ -702,3 +705,114 @@ class SelectedConsumerMavenOwnerFilterTests(unittest.TestCase):
         unresolved = worker._unresolved_selected_owner_properties(traces)
         self.assertEqual(len(unresolved), 1)
         self.assertEqual(unresolved[0]["declaration"]["property_reference"], "rabbitmq.version")
+
+
+class MavenReactorTreeTests(unittest.TestCase):
+    def test_reactor_tree_section_selects_only_the_selected_project(self):
+        output = """[INFO] ----------------< org.example:dependency-module >----------------
+[INFO] Building dependency-module 1.0
+[INFO] --- maven-dependency-plugin:3.8.1:tree (default-cli) @ dependency-module ---
+[INFO] org.example:dependency-module:jar:1.0
+[INFO] \\+- com.rabbitmq:amqp-client:jar:5.38.0:test
+[INFO] ----------------< org.example:selected >----------------
+[INFO] Building selected 1.0
+[INFO] --- maven-dependency-plugin:3.8.1:tree (default-cli) @ selected ---
+[INFO] org.example:selected:jar:1.0
+[INFO] \\+- org.example:reactor-test-client:jar:1.0:test
+[INFO] |  \\+- io.dropwizard.metrics:metrics-graphite:jar:4.2.40:test
+[INFO] |  |  \\+- com.rabbitmq:amqp-client:jar:5.39.0:test
+"""
+        section, header = worker._maven_project_tree_section(output, "org.example:selected:1.0")
+        self.assertEqual(header, "org.example:selected")
+        components = worker._maven_components_from_tree(section)
+        versions = {item["name"]: item["version"] for item in components}
+        self.assertEqual(versions["amqp-client"], "5.39.0")
+        self.assertNotIn("dependency-module", versions)
+        self.assertNotIn("5.38.0", [item["version"] for item in components])
+
+    def test_maven_module_snapshot_uses_reactor_and_selected_tree_section(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "pom.xml").write_text("<project/>")
+            module_dir = root / "selected"
+            module_dir.mkdir()
+            (module_dir / "pom.xml").write_text("<project/>")
+            output = """[INFO] ----------------< org.example:dependency-module >----------------
+[INFO] Building dependency-module 1.0
+[INFO] --- maven-dependency-plugin:3.8.1:tree (default-cli) @ dependency-module ---
+[INFO] org.example:dependency-module:jar:1.0
+[INFO] \\+- com.rabbitmq:amqp-client:jar:5.38.0:test
+[INFO] ----------------< org.example:selected >----------------
+[INFO] Building selected 1.0
+[INFO] --- maven-dependency-plugin:3.8.1:tree (default-cli) @ selected ---
+[INFO] org.example:selected:jar:1.0
+[INFO] \\+- org.example:reactor-test-client:jar:1.0:test
+[INFO] |  \\+- io.dropwizard.metrics:metrics-graphite:jar:4.2.40:test
+[INFO] |  |  \\+- com.rabbitmq:amqp-client:jar:5.39.0:test
+"""
+            with patch.object(worker, "_run", return_value={"returncode": 0, "output": output}) as run:
+                snapshot, logs = worker._maven_module_snapshot(root, [{
+                    "module_path": "selected", "pom": str(module_dir / "pom.xml"),
+                    "coordinate": "org.example:selected:1.0"
+                }])
+            self.assertIn("-am", run.call_args.args[0])
+            components = dict(snapshot["selected"]["components"])
+            self.assertEqual(components["pkg:maven/com.rabbitmq/amqp-client@5.39.0"], "5.39.0")
+            self.assertNotIn("pkg:maven/com.rabbitmq/amqp-client@5.38.0", components)
+            self.assertEqual(logs["modules"][0]["selected_project_header"], "org.example:selected")
+            self.assertTrue(logs["modules"][0]["target_evidence"])
+
+    def test_reactor_tree_without_selected_project_fails_closed(self):
+        with self.assertRaisesRegex(RuntimeError, "did not contain the selected project"):
+            worker._maven_project_tree_section(
+                "[INFO] ----------------< org.example:other >----------------",
+                "org.example:selected:1.0",
+            )
+
+
+class MavenGateEvidenceTests(unittest.TestCase):
+    def test_gate_two_distinguishes_upstream_declaration_from_consumer_override(self):
+        summary, evidence = worker._maven_ownership_gate_evidence([{
+            "pom": "nifi-extension-bundles/nifi-graph-bundle/nifi-graph-processors/pom.xml",
+            "candidate_version": "5.39.0",
+            "selected_modules": ["nifi-extension-bundles/nifi-graph-bundle/nifi-graph-processors"],
+            "change_type": "module_scoped_dependency_management_override",
+            "maven_declaration_trace": {
+                "actual_version_owner": {
+                    "upstream_declaration": {
+                        "coordinate": "io.dropwizard.metrics:metrics-graphite:4.2.40",
+                        "dependency": "com.rabbitmq:amqp-client",
+                        "version_expression": "${rabbitmq.version}",
+                        "property_reference": "rabbitmq.version",
+                        "resolved_version": "5.35.0",
+                        "editable_in_selected_source": False,
+                    }
+                },
+                "imported_boms": [{
+                    "group_id": "io.dropwizard.metrics", "artifact_id": "metrics-bom",
+                    "resolved_version": "4.2.40",
+                }],
+                "occurrence_preflight": {
+                    "selected_occurrences": 1, "all_selected_at_installed_version": True,
+                    "enumeration_complete": True,
+                },
+                "consumer_scope": {
+                    "override_scope": "selected_module_only", "reactor_inheritors": [],
+                },
+                "collateral_path_declarations": [{
+                    "pom": "nifi-extension-bundles/nifi-graph-bundle/nifi-graph-test-clients/pom.xml",
+                    "version_expression": "${amqp-client.version}",
+                    "controls_selected_consumer": False,
+                }],
+                "consumer_assessment": "selected_module_only_no_reactor_inheritors",
+            },
+        }])
+        joined = "\\n".join(evidence)
+        self.assertIn("metrics-graphite:4.2.40", joined)
+        self.assertIn("${rabbitmq.version}", joined)
+        self.assertIn("5.35.0", joined)
+        self.assertIn("metrics-bom:4.2.40", joined)
+        self.assertIn("module-scoped", summary)
+        self.assertIn("nifi-graph-test-clients/pom.xml", joined)
+        self.assertIn("controls selected consumer=False", joined)
+
