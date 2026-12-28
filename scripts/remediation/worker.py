@@ -219,30 +219,85 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
         for pom in chain:
             declarations.extend((pom, item) for item in _maven_dependency_declarations(pom, str(group), str(artifact)))
         if not declarations:
-            # A transitive occurrence is not proof of a version owner. Never invent
-            # a module-local dependencyManagement entry to make ownership appear proven.
-            imported_boms = []
-            for pom in chain:
-                project = ET.parse(pom).getroot()
-                for dependency in project.iter():
-                    if _xml_local(dependency) != "dependency":
+            # Trace local reactor POMs represented by intermediate nodes in the
+            # immutable selected dependency path. These are diagnostic only:
+            # dependencyManagement in a dependency module does not manage the
+            # consumer module's transitive graph.
+            path_traces = []
+            path_rows = [row for row in (dependency_context.get("selected_paths") or [])
+                         if str(row.get("module_path") or "") == module["module_path"]]
+            for path_row in path_rows:
+                for node in (path_row.get("nodes") or []):
+                    node_purl = str(node.get("purl") or "")
+                    match = re.match(r"^pkg:maven/([^/]+)/([^@?#]+)@([^?#]+)", node_purl)
+                    if not match:
                         continue
-                    fields = {_xml_local(item): (item.text or "").strip() for item in dependency}
-                    if fields.get("type") == "pom" and fields.get("scope") == "import":
-                        imported_boms.append({
-                            "pom": str(pom.relative_to(root)),
-                            "group_id": fields.get("groupId"),
-                            "artifact_id": fields.get("artifactId"),
-                            "version_expression": fields.get("version"),
-                        })
-            raise RuntimeError(
-                "Maven ownership is inconclusive for " + str(group) + ":" + str(artifact)
-                + " in " + module["module_path"]
-                + ". No editable dependency declaration was found in the selected module or its local parent chain. "
-                + "Imported BOMs inspected: " + json.dumps(imported_boms, sort_keys=True)
-                + ". No module-scoped dependencyManagement override will be created. "
-                + "Gate 2 requires the actual version owner and all consumers to be identified."
-            )
+                    node_group, node_artifact, node_version = match.groups()
+                    local_matches = []
+                    for candidate_pom in root.rglob("pom.xml"):
+                        if "target" in candidate_pom.parts:
+                            continue
+                        try:
+                            candidate_root = ET.parse(candidate_pom).getroot()
+                        except ET.ParseError:
+                            continue
+                        artifact_id = next(((item.text or "").strip() for item in candidate_root
+                                            if _xml_local(item) == "artifactId"), "")
+                        group_id = next(((item.text or "").strip() for item in candidate_root
+                                         if _xml_local(item) == "groupId"), "")
+                        if artifact_id == node_artifact and (not group_id or group_id == node_group):
+                            local_matches.append(str(candidate_pom.relative_to(root)))
+                    path_traces.append({
+                        "coordinate": f"{node_group}:{node_artifact}:{node_version}",
+                        "role": "intermediate_dependency_path_node",
+                        "local_reactor_poms": sorted(local_matches),
+                        "is_package_owner": False,
+                        "note": "A dependency module's dependencyManagement does not govern this selected consumer module."
+                    })
+            # No editable owner exists in the selected module/parent chain. A
+            # module-scoped override is safe only when the captured occurrence
+            # inventory proves this package is selected everywhere in this module
+            # and the selected POM is not a parent of another reactor module.
+            enumeration = dependency_context.get("path_enumeration") or {}
+            if not enumeration.get("complete") or enumeration.get("truncated"):
+                raise RuntimeError("Maven ownership is inconclusive: occurrence enumeration is incomplete; scoped override is unsafe.")
+            occurrences = [item for item in (dependency_context.get("associated_occurrences") or [])
+                           if str(item.get("module_path") or item.get("module_selector") or "") == module["module_path"]]
+            package_occurrences = []
+            for occurrence in occurrences:
+                versions = _assessment_occurrence_versions([occurrence], module["module_path"],
+                    canonical_purl, str(group), str(artifact))
+                if versions:
+                    package_occurrences.append((occurrence, versions))
+            if not package_occurrences or any(
+                str(item.get("resolution_status") or "").lower() != "selected"
+                or versions != {str(package.get("version") or "")}
+                for item, versions in package_occurrences
+            ):
+                raise RuntimeError("Maven ownership is inconclusive: not every package occurrence in the selected module is selected at the captured installed version.")
+            selected_pom = Path(module["pom"]).resolve()
+            inheritors = []
+            for candidate_pom in root.rglob("pom.xml"):
+                if candidate_pom.resolve() == selected_pom or "target" in candidate_pom.parts:
+                    continue
+                try:
+                    if selected_pom in _maven_parent_chain(root, candidate_pom):
+                        inheritors.append(str(candidate_pom.relative_to(root)))
+                except (RuntimeError, ET.ParseError):
+                    continue
+            if inheritors:
+                raise RuntimeError("Maven ownership is inconclusive: selected module POM is inherited by other reactor modules: " + ", ".join(sorted(inheritors)[:20]))
+            current = str(package.get("version") or "")
+            if not current:
+                raise RuntimeError("Maven ownership is inconclusive: installed version is absent from immutable package context.")
+            target_key = (str(selected_pom), "__scoped_override__:" + str(group) + ":" + str(artifact))
+            targets[target_key] = {
+                "pom": selected_pom, "property": None, "current": current,
+                "modules": {module["module_path"]}, "scoped_override": True,
+                "path_trace": path_traces, "parent_chain": [str(item.relative_to(root)) for item in chain],
+                "occurrence_count": len(package_occurrences)
+            }
+            continue
         # Prefer the nearest declaration in the module's inheritance chain.
         declaration_pom, declaration = declarations[0]
         raw_version = declaration.get('version') or ''
@@ -291,6 +346,39 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
             raise RuntimeError("Synthetic module-scoped dependencyManagement overrides are prohibited; actual Maven version ownership was not proven.")
         if target['property'] is None:
             raise RuntimeError('Selected Maven dependency uses a literal version in ' + str(target.get('declaration_pom', owner).relative_to(root)) + '; literal declaration ownership is identified but safe literal editing is not yet implemented. Gate 2 remains inconclusive.')
+        if target.get("scoped_override"):
+            owner = target["pom"]
+            consumers = []
+            updates.append({
+                "pom": str(owner.relative_to(root)), "property": None,
+                "previous_version": target["current"], "candidate_version": version,
+                "selected_modules": sorted(target["modules"]),
+                "property_definitions": [],
+                "change_type": "module_scoped_dependency_management_override",
+                "maven_declaration_trace": {
+                    "dependency_declarations": [],
+                    "parent_inheritance_chain": target["parent_chain"],
+                    "properties": [],
+                    "imported_boms": [],
+                    "dependency_path_trace": target["path_trace"],
+                    "actual_version_owner": {
+                        "kind": "upstream_transitive_dependency",
+                        "editable_owner": "selected-module dependencyManagement override",
+                        "upstream_declaration": "Not present in selected source POM/parent chain; path nodes are diagnostic, not editable owners.",
+                        "installed_version": target["current"]
+                    },
+                    "affected_consumers": [],
+                    "external_consumers": [],
+                    "consumer_assessment": "selected_pom_has_no_reactor_inheritors",
+                    "occurrence_preflight": {
+                        "selected_occurrences": target["occurrence_count"],
+                        "all_selected_at_installed_version": True,
+                        "enumeration_complete": True
+                    }
+                },
+                "_owner_path": owner
+            })
+            continue
         property_name = target['property']
         consumers = []
         selected_poms = {str(Path(item["pom"]).resolve()) for item in selected_modules}
@@ -351,6 +439,7 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
             _add_maven_dependency_management_override(
                 root / update['pom'], str(group), str(artifact), version
             )
+            update.pop("_owner_path", None)
             continue
         _replace_maven_property(update['_owner_path'], update['_property_name'],
                                  update['previous_version'], version, root)
