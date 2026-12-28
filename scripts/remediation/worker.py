@@ -271,7 +271,11 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
                                 "classifier": declaration.get("classifier"),
                                 "controls_selected_consumer": False
                             })
-                    upstream_provenance = inspect_dependency_provenance(local_repository, str(group), str(artifact), node_version)
+                    upstream_provenance = (
+                        {"declarations": local_declarations, "unresolved": [], "complete": True, "source": "local_reactor_pom"}
+                        if local_matches else
+                        inspect_dependency_provenance(local_repository, str(group), str(artifact), node_version)
+                    )
                     path_traces.append({
                         "coordinate": f"{node_group}:{node_artifact}:{node_version}",
                         "role": "intermediate_dependency_path_node",
@@ -285,6 +289,10 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
             # module-scoped override is safe only when the captured occurrence
             # inventory proves this package is selected everywhere in this module
             # and the selected POM is not a parent of another reactor module.
+            upstream_declarations = [declaration for trace in path_traces
+                                     for declaration in (trace.get("upstream_pom_provenance") or {}).get("declarations", [])]
+            if not upstream_declarations:
+                raise RuntimeError("Maven ownership is inconclusive: no upstream artifact POM or imported BOM declaration for the target dependency was found on the selected dependency path.")
             enumeration = dependency_context.get("path_enumeration") or {}
             if not enumeration.get("complete") or enumeration.get("truncated"):
                 raise RuntimeError("Maven ownership is inconclusive: occurrence enumeration is incomplete; scoped override is unsafe.")
