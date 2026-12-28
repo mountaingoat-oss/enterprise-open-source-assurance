@@ -2,11 +2,21 @@ FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 ARG SYFT_VERSION=1.57.2
+ARG MAVEN_VERSION=3.10.2
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates curl git maven nodejs npm \
-    && rm -rf /var/lib/apt/lists/* \
-    && curl -fsSL "https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}/syft_${SYFT_VERSION}_linux_amd64.tar.gz" \
-       | tar -xz -C /usr/local/bin syft
+    ca-certificates curl git nodejs npm \
+    && rm -rf /var/lib/apt/lists/*
+RUN set -eux; \
+    archive="apache-maven-${MAVEN_VERSION}-bin.tar.gz"; \
+    base="https://archive.apache.org/dist/maven/maven-3/${MAVEN_VERSION}/binaries"; \
+    curl -fsSL "${base}/${archive}" -o "/tmp/${archive}"; \
+    curl -fsSL "${base}/${archive}.sha512" -o "/tmp/${archive}.sha512"; \
+    cd /tmp; sha512sum -c "${archive}.sha512"; \
+    tar -xzf "${archive}" -C /opt; \
+    ln -s "/opt/apache-maven-${MAVEN_VERSION}/bin/mvn" /usr/local/bin/mvn; \
+    mvn -version | grep -F "Apache Maven ${MAVEN_VERSION}"
+RUN curl -fsSL "https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}/syft_${SYFT_VERSION}_linux_amd64.tar.gz" \
+    | tar -xz -C /usr/local/bin syft
 WORKDIR /app
 COPY dashboard/worker-requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir -r requirements.txt
