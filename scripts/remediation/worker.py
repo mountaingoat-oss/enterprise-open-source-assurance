@@ -1190,20 +1190,29 @@ def execute(job: dict, state: dict | None = None) -> dict:
                     graph_diff, selected_modules, associated_modules
                 )
             except Exception as exc:
+                module_diagnostics = {}
+                for item in candidate_logs.get("modules", []):
+                    module_path = str(item.get("module_path") or "unknown")
+                    module_diagnostics[module_path] = {
+                        "command": item.get("command"),
+                        "reactor_mode": item.get("reactor_mode"),
+                        "selected_project_header": item.get("selected_project_header"),
+                        "returncode": item.get("returncode"),
+                        "candidate_component_count": len(
+                            (candidate_graph.get(module_path) or {}).get("components") or []
+                        ),
+                        "target_dependency_tree_lines": item.get("target_evidence") or [],
+                        "selected_dependency_tree_excerpt": item.get("selected_dependency_tree") or "",
+                        "reactor_output_tail": item.get("reactor_output_tail") or "",
+                    }
                 target_diagnostics = {
-                    module_path: item.get("target_evidence", [])
-                    for module_path, item in (
-                        (entry.get("module_path"), entry)
-                        for entry in candidate_logs.get("modules", [])
-                    )
+                    module_path: item.get("target_dependency_tree_lines", [])
+                    for module_path, item in module_diagnostics.items()
                 }
                 evidence["gate_3_failure_diagnostics"] = {
                     "error": str(exc),
+                    "modules": module_diagnostics,
                     "target_dependency_tree_lines": target_diagnostics,
-                    "candidate_component_count": {
-                        module_path: len(snapshot.get("components") or [])
-                        for module_path, snapshot in candidate_graph.items()
-                    },
                 }
                 detail = str(exc) + "; target dependency-tree evidence=" + json.dumps(target_diagnostics, sort_keys=True)[:3000]
                 _log("GATE 3 EXECUTION INTEGRITY FAILED — " + detail)
@@ -1322,7 +1331,25 @@ def main() -> int:
         for name, value in defaults.items():
             checks.setdefault(name, value)
         if isinstance(exc, GateExecutionError):
-            checks[exc.gate] = _check(exc.status, str(exc))
+            gate_evidence = []
+            if exc.gate == "execution_integrity":
+                diagnostics = evidence.get("gate_3_failure_diagnostics") or {}
+                for module_path, item in (diagnostics.get("modules") or {}).items():
+                    gate_evidence.extend([
+                        "Maven project section: " + str(item.get("selected_project_header") or "not found"),
+                        "Reactor-aware command: " + " ".join(item.get("command") or []),
+                        "Parsed candidate component count: " + str(item.get("candidate_component_count", 0)),
+                        "Target dependency-tree lines: " + (
+                            " | ".join(item.get("target_dependency_tree_lines") or [])
+                            if item.get("target_dependency_tree_lines") else "No target/path lines found in selected project tree."
+                        ),
+                    ])
+                    excerpt = str(item.get("selected_dependency_tree_excerpt") or "")
+                    if excerpt:
+                        gate_evidence.append("Selected project dependency-tree excerpt: " + excerpt[-10000:])
+                    elif item.get("reactor_output_tail"):
+                        gate_evidence.append("Maven reactor output tail: " + str(item.get("reactor_output_tail"))[-5000:])
+            checks[exc.gate] = _check(exc.status, str(exc), gate_evidence)
             evidence["stopped_at_gate"] = exc.gate
             _log("TERMINAL " + exc.gate.upper() + " " + exc.status.upper() + " — " + str(exc))
         else:
