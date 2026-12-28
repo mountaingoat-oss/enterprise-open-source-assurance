@@ -541,6 +541,8 @@ class MavenProvenanceTests(unittest.TestCase):
             declaration = next(item for item in result["declarations"] if item["owner_role"] == "dependency_path_artifact")
             self.assertEqual(declaration["version_expression"], "${rabbitmq.version}")
             self.assertEqual(declaration["resolved_version_expression"], "5.35.0")
+            self.assertEqual(result["imported_boms"][0]["artifact_id"], "metrics-bom")
+            self.assertEqual(result["imported_boms"][0]["resolved_version"], "4.2.40")
 
 
     def test_maven_path_node_coordinate_uses_coordinate_when_purl_missing(self):
@@ -812,7 +814,7 @@ class MavenGateEvidenceTests(unittest.TestCase):
         self.assertIn("${rabbitmq.version}", joined)
         self.assertIn("5.35.0", joined)
         self.assertIn("metrics-bom:4.2.40", joined)
-        self.assertIn("module-scoped", summary)
+        self.assertIn("consumer-side override", summary)
         self.assertIn("nifi-graph-test-clients/pom.xml", joined)
         self.assertIn("controls selected consumer=False", joined)
 
