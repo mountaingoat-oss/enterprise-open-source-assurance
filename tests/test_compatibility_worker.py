@@ -650,3 +650,34 @@ class MavenTreeParsingRegressionTests(unittest.TestCase):
                 "5.39.0", context, original, candidate, diff,
                 [{"module_path": module}], [{"module_path": module}],
             )
+
+
+class SelectedConsumerMavenOwnerFilterTests(unittest.TestCase):
+    def test_unresolved_non_controlling_property_is_collateral_not_owner_blocker(self):
+        traces = [{
+            "coordinate": "org.apache.nifi:nifi-graph-test-clients:2.14.0-SNAPSHOT",
+            "upstream_pom_provenance": {
+                "declarations": [{
+                    "property_reference": "amqp-client.version",
+                    "version_expression": "${amqp-client.version}",
+                    "resolved_version_expression": "",
+                    "controls_selected_consumer": False,
+                }]
+            }
+        }]
+        self.assertEqual(worker._unresolved_selected_owner_properties(traces), [])
+
+    def test_unresolved_selected_owner_property_blocks_gate(self):
+        traces = [{
+            "coordinate": "io.dropwizard.metrics:metrics-graphite:4.2.40",
+            "upstream_pom_provenance": {
+                "declarations": [{
+                    "property_reference": "rabbitmq.version",
+                    "version_expression": "${rabbitmq.version}",
+                    "resolved_version_expression": "",
+                }]
+            }
+        }]
+        unresolved = worker._unresolved_selected_owner_properties(traces)
+        self.assertEqual(len(unresolved), 1)
+        self.assertEqual(unresolved[0]["declaration"]["property_reference"], "rabbitmq.version")
