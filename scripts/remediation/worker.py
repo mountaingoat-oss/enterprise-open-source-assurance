@@ -363,8 +363,17 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
             # module-scoped override is safe only when the captured occurrence
             # inventory proves this package is selected everywhere in this module
             # and the selected POM is not a parent of another reactor module.
-            upstream_declarations = [declaration for trace in path_traces
-                                     for declaration in (trace.get("upstream_pom_provenance") or {}).get("declarations", [])]
+            all_upstream_declarations = [declaration for trace in path_traces
+                                         for declaration in (trace.get("upstream_pom_provenance") or {}).get("declarations", [])]
+            # Preserve every declaration in path_traces for collateral reporting, but
+            # only declarations not explicitly marked non-controlling can establish
+            # provenance for the selected consumer. A declaration in a sibling module
+            # must never become the selected occurrence's owner merely because it was
+            # encountered on the dependency path.
+            upstream_declarations = [
+                declaration for declaration in all_upstream_declarations
+                if declaration.get("controls_selected_consumer") is not False
+            ]
             if not upstream_declarations:
                 raise RuntimeError("Maven ownership is inconclusive: no upstream artifact POM or imported BOM declaration for the target dependency was found on the selected dependency path.")
             # Evaluate completeness only for POMs that actually declare the target.
