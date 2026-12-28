@@ -715,27 +715,66 @@ def _selected_maven_modules(root: Path, dependency_context: dict) -> list[dict]:
 
 
 def _maven_project_tree_section(output: str, coordinate: str) -> tuple[str, str]:
-    """Select exactly one project's dependency-tree output from a Maven reactor run."""
+    """Select one project's dependency-tree output from Maven reactor logs.
+
+    Maven versions/plugin configurations emit either a reactor project banner
+    (---< group:artifact >---) or a dependency-plugin execution marker
+    (...:tree (...) @ artifactId ---). Support both formats.
+    """
     parts = coordinate.split(":")
     if len(parts) < 2:
         raise RuntimeError("Selected Maven module coordinate is invalid: " + coordinate)
-    wanted = ":".join(parts[:2])
+    wanted_group, wanted_artifact = parts[0], parts[1]
     lines = output.splitlines()
-    headers = []
-    header_pattern = re.compile(r"-{3,}<\s*([^>]+?)\s*>-{3,}")
+
+    # Preferred form in Maven 3 / maven-dependency-plugin reactor output.
+    # Every @ artifactId marker starts a new dependency-tree invocation; use
+    # the following project coordinate line to verify the group as well.
+    execution_pattern = re.compile(
+        r"maven-dependency-plugin:[^:\s]+:tree\s+\([^)]*\)\s+@\s+([^\s]+)"
+    )
+    executions = []
+    for index, line in enumerate(lines):
+        match = execution_pattern.search(line)
+        if match:
+            executions.append((index, match.group(1).strip()))
+
+    for position, (start, artifact_id) in enumerate(executions):
+        end = executions[position + 1][0] if position + 1 < len(executions) else len(lines)
+        section = "\n".join(lines[start:end])
+        # Dependency tree root is printed immediately after the plugin marker.
+        root_match = re.search(
+            r"(?m)^\[INFO\]\s+([^\s:]+):([^\s:]+):(?:[^:]+):([^\s]+)",
+            section,
+        )
+        if artifact_id != wanted_artifact:
+            continue
+        if root_match and root_match.group(1) == wanted_group and root_match.group(2) == wanted_artifact:
+            return section, wanted_group + ":" + wanted_artifact
+        # Some plugin output omits the root line in quiet/custom logging. The
+        # artifactId marker remains authoritative within the -pl selected build.
+        if not root_match:
+            return section, wanted_group + ":" + wanted_artifact
+
+    # Newer Maven output may delimit every reactor project with a banner.
+    banner_pattern = re.compile(r"-{3,}<\s*([^>]+?)\s*>-{3,}")
+    banners = []
     for index, line in enumerate(lines):
         plain = line.split("[INFO]", 1)[-1].strip()
-        match = header_pattern.search(plain)
+        match = banner_pattern.search(plain)
         if match:
-            headers.append((index, match.group(1).strip()))
-    for position, (start, project_coordinate) in enumerate(headers):
-        header_parts = project_coordinate.split(":")
-        if len(header_parts) >= 2 and ":".join(header_parts[:2]) == wanted:
-            end = headers[position + 1][0] if position + 1 < len(headers) else len(lines)
+            banners.append((index, match.group(1).strip()))
+    for position, (start, project_coordinate) in enumerate(banners):
+        end = banners[position + 1][0] if position + 1 < len(banners) else len(lines)
+        project_parts = project_coordinate.split(":")
+        if len(project_parts) >= 2 and project_parts[0] == wanted_group and project_parts[1] == wanted_artifact:
             return "\n".join(lines[start:end]), project_coordinate
+
     raise RuntimeError(
         "Maven reactor dependency:tree output did not contain the selected project "
-        + wanted + "; reactor project headers=" + repr([value for _, value in headers])
+        + wanted_group + ":" + wanted_artifact
+        + "; dependency-plugin project markers=" + repr([value for _, value in executions])
+        + "; reactor project headers=" + repr([value for _, value in banners])
     )
 
 
