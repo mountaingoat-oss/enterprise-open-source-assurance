@@ -103,7 +103,7 @@ class CompatibilityWorkerUnitTests(unittest.TestCase):
             context = {
                 "package_id": "canonical-package-id",
                 "purl": "pkg:maven/com.rabbitmq/amqp-client@5.35.0",
-                "selected_paths": [{"module_path": "modules/selected", "nodes": []}],
+                "selected_paths": [{"module_path": "modules/selected", "nodes": [{"purl": "pkg:maven/com.rabbitmq/amqp-client@5.35.0"}]}],
                 "associated_occurrences": [{"module_path": "modules/selected", "resolution_status": "selected"}],
                 "path_enumeration": {"complete": True, "truncated": False},
             }
@@ -200,7 +200,7 @@ class CompatibilityWorkerUnitTests(unittest.TestCase):
                            {"purl": "pkg:maven/com.rabbitmq/amqp-client@5.35.0"}]}],
                        "path_enumeration": {"complete": True, "truncated": False}}
             package = {"namespace": "com.rabbitmq", "name": "amqp-client", "purl": context["purl"]}
-            with self.assertRaisesRegex(RuntimeError, "ownership is unproven"):
+            with self.assertRaisesRegex(RuntimeError, "ownership is inconclusive"):
                 worker._update_maven(root, package, "5.39.0", context)
             self.assertEqual(pom.read_text(), original)
 
@@ -217,7 +217,7 @@ class CompatibilityWorkerUnitTests(unittest.TestCase):
                     {"purl": "pkg:maven/com.rabbitmq/amqp-client@5.35.0"}]}],
             }
             package = {"namespace": "com.rabbitmq", "name": "amqp-client", "purl": context["purl"]}
-            with self.assertRaisesRegex(RuntimeError, "ownership is unproven"):
+            with self.assertRaisesRegex(RuntimeError, "ownership is inconclusive"):
                 worker._update_maven(root, package, "5.35.0", context)
 
     def test_candidate_version_rejects_argument_like_values(self):
@@ -253,7 +253,7 @@ class CompatibilityWorkerUnitTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             (root / "package.json").write_text('{"name":"sample","version":"1.0.0"}')
-            with self.assertRaisesRegex(RuntimeError, "ownership is unproven"):
+            with self.assertRaisesRegex(RuntimeError, "ownership is inconclusive"):
                 worker._update_npm(root, {"name": "left-pad"}, "1.3.0")
             import json
             manifest = json.loads((root / "package.json").read_text())
