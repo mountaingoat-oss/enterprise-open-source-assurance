@@ -301,7 +301,14 @@ function normalizeGateEvidence(value,depth=0){
  return value;
 }
 function evidenceLabel(key){
- return String(key).replace(/_/g," ").replace(/\b[a-z]/g,char=>char.toUpperCase());
+ const labels={
+  expected_installed:"Baseline Installed Version(s)",
+  expected_candidate:"Proposed Remediation Version",
+  pre_edit_maven_resolved_versions:"Pre-edit Maven Resolved Version(s)",
+  candidate_resolved_versions:"Post-edit Maven Resolved Version(s)"
+ };
+ const normalized=String(key);
+ return labels[normalized]||normalized.replace(/_/g," ").replace(/(^| )([a-z])/g,(_,prefix,char)=>prefix+char.toUpperCase());
 }
 function renderEvidenceValue(value,depth=0){
  if(value===null||value===undefined)return '<span class="muted">Not supplied</span>';
