@@ -286,13 +286,13 @@ class CompatibilityWorkerUnitTests(unittest.TestCase):
 
         components = [
             {"purl": "pkg:maven/org.example/valid@1.0.0", "version": "1.0.0"},
-            {"purl": "not-a-purl", "version": "1.0.0"},
+            {"purl": "pkg:maven/invalid-coordinate", "version": "1.0.0"},
         ]
         with patch.object(worker, "_http_json", side_effect=fake_query):
             report, check = worker._osv_reassess(components)
         self.assertEqual(report["queried_components"], 1)
         self.assertEqual(report["rejected_component_count"], 1)
-        self.assertEqual(report["rejected_components"][0]["purl"], "not-a-purl")
+        self.assertEqual(report["rejected_components"][0]["purl"], "pkg:maven/invalid-coordinate")
         self.assertEqual(check["status"], "inconclusive")
 
     def test_osv_reassessment_fails_when_a_match_is_found(self):
