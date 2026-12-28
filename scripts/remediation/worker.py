@@ -274,7 +274,7 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
                     upstream_provenance = (
                         {"declarations": local_declarations, "unresolved": [], "complete": True, "source": "local_reactor_pom"}
                         if local_matches else
-                        inspect_dependency_provenance(local_repository, str(group), str(artifact), node_version)
+                        inspect_dependency_provenance(local_repository, node_group, node_artifact, node_version, str(group), str(artifact))
                     )
                     path_traces.append({
                         "coordinate": f"{node_group}:{node_artifact}:{node_version}",
