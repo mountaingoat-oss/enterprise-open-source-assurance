@@ -201,6 +201,22 @@ def _add_maven_dependency_management_override(pom: Path, group: str, artifact: s
     pom.write_text(updated)
 
 
+def _unresolved_selected_owner_properties(owner_traces: list[dict]) -> list[dict]:
+    """Return unresolved property expressions only for declarations controlling this consumer.
+
+    Non-controlling declarations are retained in collateral evidence but must not
+    block ownership proof for a different selected module occurrence.
+    """
+    return [
+        {"coordinate": trace.get("coordinate"), "declaration": declaration}
+        for trace in owner_traces
+        for declaration in (trace.get("upstream_pom_provenance") or {}).get("declarations", [])
+        if declaration.get("controls_selected_consumer") is not False
+        and declaration.get("property_reference")
+        and not declaration.get("resolved_version_expression")
+    ]
+
+
 def _maven_path_node_coordinate(node: dict) -> tuple[str, str, str] | None:
     """Return groupId, artifactId and version from a graph node.
 
@@ -365,17 +381,7 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
                 if not (trace.get("upstream_pom_provenance") or {}).get("complete", False)
                 or (trace.get("upstream_pom_provenance") or {}).get("unresolved")
             ]
-            unresolved_properties = [
-                {"coordinate": trace.get("coordinate"), "declaration": declaration}
-                for trace in owner_traces
-                for declaration in (trace.get("upstream_pom_provenance") or {}).get("declarations", [])
-                # A declaration explicitly marked as not controlling the selected
-                # consumer is collateral evidence. Record it, but do not let its
-                # unresolved property block the selected occurrence's owner proof.
-                if declaration.get("controls_selected_consumer") is not False
-                and declaration.get("property_reference")
-                and not declaration.get("resolved_version_expression")
-            ]
+            unresolved_properties = _unresolved_selected_owner_properties(owner_traces)
             if unresolved_properties:
                 incomplete_provenance.extend(unresolved_properties)
             if incomplete_provenance:
