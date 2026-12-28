@@ -241,10 +241,30 @@ async function watchCompatibilityJob(jobId,note,button,version){
  }
  note.insertAdjacentHTML("beforeend","<br>Still running. Refresh the package history to check the persisted job and GitHub Actions run.");
 }
+function normalizeGateEvidence(value,depth=0){
+ if(depth>6)return value;
+ if(typeof value==="string"){
+  const candidate=value.trim();
+  if((candidate.startsWith("{")&&candidate.endsWith("}"))||
+     (candidate.startsWith("[")&&candidate.endsWith("]"))||
+     (candidate.startsWith('"')&&candidate.endsWith('"'))){
+   try{return normalizeGateEvidence(JSON.parse(candidate),depth+1)}catch(_){}
+  }
+  return value;
+ }
+ if(Array.isArray(value))return value.map(item=>normalizeGateEvidence(item,depth+1));
+ if(value&&typeof value==="object"){
+  return Object.fromEntries(Object.entries(value).map(([key,item])=>[key,normalizeGateEvidence(item,depth+1)]));
+ }
+ return value;
+}
 function renderEvidenceSection(title,value){
  if(value===undefined||value===null)return "";
  let rendered;
- try{rendered=typeof value==="string"?value:JSON.stringify(value,null,2)}catch(_){rendered=String(value)}
+ try{
+  const normalized=normalizeGateEvidence(value);
+  rendered=typeof normalized==="string"?normalized:JSON.stringify(normalized,null,2);
+ }catch(_){rendered=String(value)}
  if(!rendered.trim())return "";
  const limit=24000,wasTruncated=rendered.length>limit;
  return '<details class="ri-evidence-section"><summary>'+esc(title)+'</summary><pre class="ri-evidence-output">'+esc(rendered.slice(0,limit))+(wasTruncated?'\\n[Output truncated in dashboard; stored evidence is retained.]':'')+'</pre></details>';
