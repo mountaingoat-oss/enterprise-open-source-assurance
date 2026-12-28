@@ -664,7 +664,7 @@ def _maven_project_tree_section(output: str, coordinate: str) -> tuple[str, str]
     wanted = ":".join(parts[:2])
     lines = output.splitlines()
     headers = []
-    header_pattern = re.compile(r"-{3,}<\\s*([^>]+?)\\s*>-{3,}")
+    header_pattern = re.compile(r"-{3,}<\s*([^>]+?)\s*>-{3,}")
     for index, line in enumerate(lines):
         plain = line.split("[INFO]", 1)[-1].strip()
         match = header_pattern.search(plain)
@@ -674,7 +674,7 @@ def _maven_project_tree_section(output: str, coordinate: str) -> tuple[str, str]
         header_parts = project_coordinate.split(":")
         if len(header_parts) >= 2 and ":".join(header_parts[:2]) == wanted:
             end = headers[position + 1][0] if position + 1 < len(headers) else len(lines)
-            return "\\n".join(lines[start:end]), project_coordinate
+            return "\n".join(lines[start:end]), project_coordinate
     raise RuntimeError(
         "Maven reactor dependency:tree output did not contain the selected project "
         + wanted + "; reactor project headers=" + repr([value for _, value in headers])
