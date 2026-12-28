@@ -1093,12 +1093,34 @@ def _verify_maven_occurrence_targets(package: dict, candidate: str, dependency_c
         raise RuntimeError("Assessment baseline is missing selected modules: " + ", ".join(sorted(missing)))
     results = {}
     for module in sorted(selected):
+        original_components = original_graph.get(module, {}).get("components", [])
+        baseline_resolved = sorted({
+            version for purl, version in original_components
+            if _purl_identity(purl) == target_identity
+        })
+        expected_installed = sorted({
+            version
+            for occurrence in baseline_by_module[module]
+            for version in occurrence["versions"]
+        })
+        if baseline_resolved != expected_installed:
+            raise RuntimeError(
+                "Pre-edit Maven effective graph does not match the selected occurrence's installed-version baseline for "
+                + module + "; Maven resolved=" + repr(baseline_resolved)
+                + "; assessment selected occurrences=" + repr(expected_installed)
+            )
         components = candidate_graph.get(module, {}).get("components", [])
         resolved = sorted({version for purl, version in components if _purl_identity(purl) == target_identity})
         if resolved != [candidate]:
             raise RuntimeError("Selected module " + module + " did not resolve exactly candidate " + candidate + "; observed=" + repr(resolved))
-        results[module] = {"selected": True, "baseline_occurrences": baseline_by_module[module],
-                           "candidate_resolved_versions": resolved, "expected": candidate}
+        results[module] = {
+            "selected": True,
+            "baseline_occurrences": baseline_by_module[module],
+            "pre_edit_maven_resolved_versions": baseline_resolved,
+            "candidate_resolved_versions": resolved,
+            "expected_installed": expected_installed,
+            "expected_candidate": candidate,
+        }
     unexpected = {}
     for module, diff in graph_diff.items():
         changes = []
@@ -1118,7 +1140,7 @@ def _verify_maven_occurrence_targets(package: dict, candidate: str, dependency_c
     return {"status": "passed", "selected_modules": sorted(selected),
             "worker_scope": "selected_modules_only", "candidate_version": candidate,
             "occurrence_results": results, "unexpected_graph_changes": unexpected,
-            "summary": "Only selected module(s) were supplied to the worker; selected occurrence(s) resolve the candidate and no unrelated graph changes were detected within that scope."}
+            "summary": "The pre-edit selected-module Maven reactor graph matched the assessment's installed occurrence versions; the post-edit graph resolves the candidate and no unrelated effective dependency changes were detected."}
 
 
 
