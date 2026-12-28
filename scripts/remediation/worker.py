@@ -21,17 +21,30 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 
-def _run(command: list[str], cwd: Path, timeout: int = 1800) -> dict:
+def _run(command: list[str], cwd: Path, timeout: int = 1800,
+         output_limit: int | None = 30000) -> dict:
+    """Run a subprocess and optionally bound the returned log text.
+
+    Most commands retain the historical 30k tail limit. Maven reactor parsing
+    opts out because its per-project dependency:tree markers may occur well
+    before the end-of-build reactor summary.
+    """
     try:
         result = subprocess.run(command, cwd=cwd, text=True, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, timeout=timeout, check=False,
                                 env={**os.environ, "CI": "true", "MAVEN_OPTS": "-Xmx2g"})
-        return {"returncode": result.returncode, "output": result.stdout[-30000:]}
+        output = result.stdout or ""
+        if output_limit is not None:
+            output = output[-output_limit:]
+        return {"returncode": result.returncode, "output": output}
     except subprocess.TimeoutExpired as exc:
         output = exc.stdout or ""
         if isinstance(output, bytes):
             output = output.decode("utf-8", "replace")
-        return {"returncode": 124, "output": str(output)[-30000:] + "\nCommand timed out"}
+        output = str(output)
+        if output_limit is not None:
+            output = output[-output_limit:]
+        return {"returncode": 124, "output": output + "\nCommand timed out"}
 
 
 class GateExecutionError(RuntimeError):
@@ -800,7 +813,11 @@ def _maven_module_snapshot(root: Path, modules: list[dict]) -> tuple[dict, dict]
             "org.apache.maven.plugins:maven-dependency-plugin:3.8.1:tree",
             "-Dverbose",
         ]
-        result = _run(command, root, 1800)
+        # Parse the full reactor log: dependency:tree execution markers can
+        # precede the reactor summary by substantially more than 30k characters.
+        # Keep the full text in memory only for this targeted Maven command;
+        # structured failure evidence below remains bounded.
+        result = _run(command, root, 1800, output_limit=None)
         selected_tree = ""
         selected_header = ""
         section_error = None
@@ -828,6 +845,8 @@ def _maven_module_snapshot(root: Path, modules: list[dict]) -> tuple[dict, dict]
             "selected_dependency_tree": selected_tree[-18000:],
             "target_evidence": target_lines[-100:],
             "reactor_output_tail": result["output"][-4000:],
+            "reactor_output_characters": len(result["output"]),
+            "reactor_output_truncated_for_parsing": False,
         }
         logs.append(log_row)
         if result["returncode"] != 0:
