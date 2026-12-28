@@ -754,10 +754,14 @@ def _maven_module_snapshot(root: Path, modules: list[dict]) -> tuple[dict, dict]
         result = _run(command, root, 1800)
         selected_tree = ""
         selected_header = ""
+        section_error = None
         if result["returncode"] == 0:
-            selected_tree, selected_header = _maven_project_tree_section(
-                result["output"], module["coordinate"]
-            )
+            try:
+                selected_tree, selected_header = _maven_project_tree_section(
+                    result["output"], module["coordinate"]
+                )
+            except RuntimeError as exc:
+                section_error = str(exc)
         target_tokens = (
             "com.rabbitmq:amqp-client", "metrics-graphite",
             "janusgraph-core", "nifi-graph-test-clients",
@@ -771,6 +775,7 @@ def _maven_module_snapshot(root: Path, modules: list[dict]) -> tuple[dict, dict]
             "reactor_mode": True,
             "returncode": result["returncode"],
             "selected_project_header": selected_header,
+            "section_error": section_error,
             "selected_dependency_tree": selected_tree[-18000:],
             "target_evidence": target_lines[-100:],
             "reactor_output_tail": result["output"][-4000:],
@@ -781,6 +786,8 @@ def _maven_module_snapshot(root: Path, modules: list[dict]) -> tuple[dict, dict]
                 "Maven reactor dependency:tree failed for " + module["module_path"]
                 + ": " + result["output"][-5000:]
             )
+        if section_error:
+            raise RuntimeError(section_error + "; reactor_output_tail=" + result["output"][-5000:])
         components = _maven_components_from_tree(selected_tree)
         if not components:
             raise RuntimeError(
