@@ -1045,6 +1045,77 @@ def _verify_maven_occurrence_targets(package: dict, candidate: str, dependency_c
 
 
 
+def _maven_ownership_gate_evidence(rows: list[dict]) -> tuple[str, list[str]]:
+    """Render upstream Maven provenance separately from the consumer-side edit point."""
+    evidence: list[str] = []
+    upstream_coordinates = []
+    selected_modules = []
+    for row in rows:
+        trace = row.get("maven_declaration_trace") or {}
+        owner = (trace.get("actual_version_owner") or {}).get("upstream_declaration") or {}
+        if owner:
+            coordinate = str(owner.get("coordinate") or "unknown artifact")
+            upstream_coordinates.append(coordinate)
+            evidence.extend([
+                "Upstream declaration source: " + coordinate + " POM.",
+                "Dependency: " + str(owner.get("dependency") or "target dependency"),
+                "Declared upstream version: " + str(owner.get("version_expression") or "not recorded"),
+                "Resolved upstream version: " + str(owner.get("resolved_version") or "not established"),
+                "Version property: " + str(owner.get("property_reference") or "literal/unresolved expression"),
+                "Upstream source editability: external dependency POM; EOSA does not modify that artifact's source.",
+            ])
+        else:
+            evidence.append("Upstream dependency declaration: not established.")
+        boms = trace.get("imported_boms") or []
+        if boms:
+            evidence.append("Imported BOMs inspected: " + "; ".join(
+                str(item.get("group_id")) + ":" + str(item.get("artifact_id")) + ":" +
+                str(item.get("resolved_version"))
+                for item in boms
+            ) + ".")
+        else:
+            evidence.append("Imported BOMs inspected: none recorded.")
+        selected = ", ".join(row.get("selected_modules") or [])
+        selected_modules.extend(row.get("selected_modules") or [])
+        evidence.extend([
+            "Consumer-side edit location: " + str(row.get("pom") or "unknown POM"),
+            "Consumer-side edit strategy: " + str(row.get("change_type") or "not established"),
+            "Candidate version proposed for selected consumer: " + str(row.get("candidate_version") or "not recorded"),
+        ])
+        preflight = trace.get("occurrence_preflight") or {}
+        evidence.append(
+            "Selected occurrence preflight: " + str(preflight.get("selected_occurrences", "unknown")) +
+            " occurrence(s); all at installed version=" + str(preflight.get("all_selected_at_installed_version", False)) +
+            "; enumeration complete=" + str(preflight.get("enumeration_complete", False)) + "."
+        )
+        scope = trace.get("consumer_scope") or {}
+        evidence.append(
+            "Override scope: " + str(scope.get("override_scope") or "not established") +
+            "; selected POM reactor inheritors=" + str(len(scope.get("reactor_inheritors") or [])) + "."
+        )
+        collateral = trace.get("collateral_path_declarations") or []
+        if collateral:
+            for item in collateral:
+                evidence.append(
+                    "Collateral path declaration (not selected-module owner): " +
+                    str(item.get("pom") or "unknown POM") + " uses " +
+                    str(item.get("version_expression") or "an unspecified version expression") +
+                    "; controls selected consumer=" + str(item.get("controls_selected_consumer")) + "."
+                )
+        else:
+            evidence.append("Collateral path declarations: none found.")
+        evidence.append("Collateral assessment: " + str(trace.get("consumer_assessment") or "not recorded") + ".")
+        if selected:
+            evidence.append("Selected module(s): " + selected + ".")
+    owner_label = ", ".join(sorted(set(upstream_coordinates))) or "upstream owner not established"
+    scope_label = ", ".join(sorted(set(selected_modules))) or "selected module scope not recorded"
+    summary = (
+        "Upstream declaration provenance was traced to " + owner_label +
+        "; the proposed edit is a separate consumer-side override scoped to " + scope_label + "."
+    )
+    return summary, evidence
+
+
 def _log(message: str) -> None:
     """Emit a concise, human-readable execution milestone to GitHub Actions logs."""
     print("[EOSA] " + message, flush=True)
@@ -1119,73 +1190,8 @@ def execute(job: dict, state: dict | None = None) -> dict:
                 _log("GATE 2 INCONCLUSIVE — " + str(exc))
                 raise GateExecutionError("ownership", "inconclusive", str(exc)) from exc
             ownership_rows = update_evidence.get("maven_declarations") or []
-            ownership_evidence = []
-            for row in ownership_rows:
-                trace = row.get("maven_declaration_trace") or {}
-                actual_owner = trace.get("actual_version_owner") or {}
-                upstream = actual_owner.get("upstream_declaration") or {}
-                scope = trace.get("consumer_scope") or {}
-                if upstream:
-                    upstream_coordinate = str(upstream.get("coordinate") or "unknown upstream artifact")
-                    expression = str(upstream.get("version_expression") or "version not recorded")
-                    resolved = str(upstream.get("resolved_version") or "not resolved")
-                    property_name = str(upstream.get("property_reference") or "literal version")
-                    ownership_evidence.extend([
-                        "Upstream declaration source: " + upstream_coordinate + " POM",
-                        "Dependency declared: " + str(upstream.get("dependency") or "target Maven dependency"),
-                        "Upstream version expression: " + expression + " (" + property_name + ")",
-                        "Resolved upstream version: " + resolved,
-                        "Upstream POM role: " + str(upstream.get("owner_role") or "dependency-path artifact") + "; " +
-                            ("external to the selected source repository and not directly editable here."
-                             if upstream.get("editable_in_selected_source") is False else "source provenance recorded."),
-                    ])
-                else:
-                    ownership_evidence.append("Upstream dependency declaration: not established.")
-                boms = trace.get("imported_boms") or []
-                if boms:
-                    ownership_evidence.append(
-                        "Imported BOMs inspected: " + "; ".join(
-                            str(item.get("group_id")) + ":" + str(item.get("artifact_id")) + ":" +
-                            str(item.get("resolved_version"))
-                            for item in boms
-                        )
-                    )
-                else:
-                    ownership_evidence.append("Imported BOMs: none recorded on the target declaration path.")
-                ownership_evidence.extend([
-                    "Consumer-side edit location: " + str(row.get("pom") or "unknown"),
-                    "Consumer-side edit strategy: module-scoped dependencyManagement override for " +
-                        str(upstream.get("dependency") or "the target dependency") + " at " +
-                        str(row.get("candidate_version") or "the candidate version") + ".",
-                    "Selected occurrence preflight: " + str(
-                        (trace.get("occurrence_preflight") or {}).get("selected_occurrences", "unknown")
-                    ) + " selected occurrence(s); all at installed version=" + str(
-                        (trace.get("occurrence_preflight") or {}).get("all_selected_at_installed_version", False)
-                    ) + "; enumeration complete=" + str(
-                        (trace.get("occurrence_preflight") or {}).get("enumeration_complete", False)
-                    ) + ".",
-                    "Consumer scope: " + str(scope.get("override_scope") or "not established") +
-                        "; selected POM reactor inheritors=" + str(len(scope.get("reactor_inheritors") or [])) + ".",
-                ])
-                collateral = trace.get("collateral_path_declarations") or []
-                if collateral:
-                    ownership_evidence.append(
-                        "Collateral path declarations (not selected-module owners): " + "; ".join(
-                            str(item.get("pom") or "unknown POM") + " declares " +
-                            str(upstream.get("dependency") or "target dependency") + " via " +
-                            str(item.get("version_expression") or "unversioned expression") +
-                            " [controls selected consumer=" + str(item.get("controls_selected_consumer")) + "]"
-                            for item in collateral
-                        )
-                    )
-                else:
-                    ownership_evidence.append("Collateral path declarations: none found.")
-                ownership_evidence.append(
-                    "Collateral assessment: " + str(trace.get("consumer_assessment") or "not recorded")
-                )
-            checks["ownership"] = _check("passed",
-                "Upstream transitive declaration provenance was traced separately from the selected-module consumer override; the override scope was preflighted.",
-                ownership_evidence)
+            ownership_summary, ownership_evidence = _maven_ownership_gate_evidence(ownership_rows)
+            checks["ownership"] = _check("passed", ownership_summary, ownership_evidence)
             evidence["gate_2_ownership"] = {"status": "passed", **update_evidence}
             evidence["candidate_update"] = update["output"][-10000:]
             evidence.update(update_evidence)
