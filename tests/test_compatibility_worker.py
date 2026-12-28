@@ -244,7 +244,7 @@ class CompatibilityWorkerUnitTests(unittest.TestCase):
             worker._validated_version("--exec=unsafe")
 
     def test_osv_reassessment_passes_when_no_matches(self):
-        with patch.object(worker, "_http_json", return_value={"results": [{"vulns": []}]}):
+        with patch("scripts.osv_direct_query._request_json", return_value={"results": [{"vulns": []}]}):
             report, check = worker._osv_reassess([
                 {"purl": "pkg:maven/org.example/demo@1.2.3", "version": "1.2.3"}
             ])
@@ -252,51 +252,32 @@ class CompatibilityWorkerUnitTests(unittest.TestCase):
         self.assertEqual(report["queried_components"], 1)
         self.assertEqual(report["vulnerability_matches"], [])
 
-    def test_osv_reassessment_splits_rejected_batches_and_queries_valid_components(self):
-        from io import BytesIO
-        from urllib.error import HTTPError
-
-        def fake_query(url, payload):
-            batch = payload["queries"]
-            if len(batch) > 1:
-                raise HTTPError(url, 400, "Bad Request", {}, BytesIO(b'{"error":"batch rejected"}'))
-            return {"results": [{"vulns": []}]}
-
-        components = [
-            {"purl": "pkg:maven/org.example/one@1.0.0", "version": "1.0.0"},
-            {"purl": "pkg:maven/org.example/two@2.0.0", "version": "2.0.0"},
-        ]
-        with patch.object(worker, "_http_json", side_effect=fake_query):
-            report, check = worker._osv_reassess(components)
-        self.assertEqual(report["queried_components"], 2)
-        self.assertEqual(report["rejected_component_count"], 0)
-        self.assertEqual(report["errors"], [])
+    def test_osv_reassessment_uses_shared_query_client_without_duplicate_purl_version(self):
+        with patch("scripts.osv_direct_query._request_json", return_value={"results": [{"vulns": []}]} ) as request:
+            report, check = worker._osv_reassess([
+                {"purl": "pkg:maven/org.example/demo@1.2.3", "version": "1.2.3"}
+            ])
+        payload = request.call_args.args[1]
+        self.assertEqual(payload["queries"], [
+            {"package": {"purl": "pkg:maven/org.example/demo@1.2.3"}}
+        ])
+        self.assertNotIn("version", payload["queries"][0])
+        self.assertEqual(report["queried_components"], 1)
         self.assertEqual(check["status"], "passed")
 
-    def test_osv_reassessment_is_inconclusive_for_only_the_invalid_component(self):
-        from io import BytesIO
-        from urllib.error import HTTPError
-
-        def fake_query(url, payload):
-            batch = payload["queries"]
-            invalid_purl = "pkg:maven/org.example/bad-coordinate"
-            if any(item["package"]["purl"] == invalid_purl for item in batch):
-                raise HTTPError(url, 400, "Bad Request", {}, BytesIO(b'{"error":"invalid purl"}'))
-            return {"results": [{"vulns": []} for _ in batch]}
-
-        components = [
-            {"purl": "pkg:maven/org.example/good@1.0.0", "version": "1.0.0"},
-            {"purl": "pkg:maven/org.example/bad-coordinate", "version": "1.0.0"},
-        ]
-        with patch.object(worker, "_http_json", side_effect=fake_query):
-            report, check = worker._osv_reassess(components)
-        self.assertEqual(report["queried_components"], 1)
+    def test_osv_reassessment_marks_unsupported_component_inconclusive(self):
+        report, check = worker._osv_reassess([
+            {"purl": "pkg:unknown/demo@1.0.0", "version": "1.0.0"}
+        ])
+        self.assertEqual(report["queried_components"], 0)
         self.assertEqual(report["rejected_component_count"], 1)
-        self.assertEqual(report["rejected_components"][0]["purl"], "pkg:maven/org.example/bad-coordinate")
         self.assertEqual(check["status"], "inconclusive")
 
-    def test_osv_reassessment_fails_when_a_match_is_found(self):
-        with patch.object(worker, "_http_json", return_value={"results": [{"vulns": [{"id": "GHSA-example"}]}]}):
+    def test_osv_reassessment_fails_when_advisory_is_returned(self):
+        with patch("scripts.osv_direct_query._request_json", side_effect=[
+            {"results": [{"vulns": [{"id": "GHSA-example"}]}]},
+            {"id": "GHSA-example", "modified": "2026-12-01T00:00:00Z", "affected": []},
+        ]):
             report, check = worker._osv_reassess([
                 {"purl": "pkg:npm/demo@1.2.3", "version": "1.2.3"}
             ])
@@ -304,12 +285,65 @@ class CompatibilityWorkerUnitTests(unittest.TestCase):
         self.assertEqual(report["vulnerability_matches"][0]["id"], "GHSA-example")
 
     def test_osv_reassessment_is_inconclusive_on_query_error(self):
-        with patch.object(worker, "_http_json", side_effect=OSError("network unavailable")):
+        with patch("scripts.osv_direct_query._request_json", side_effect=RuntimeError("network unavailable")):
             report, check = worker._osv_reassess([
                 {"purl": "pkg:npm/demo@1.2.3", "version": "1.2.3"}
             ])
         self.assertEqual(check["status"], "inconclusive")
         self.assertEqual(len(report["errors"]), 1)
+
+    def test_selected_module_sbom_excludes_associated_omitted_module(self):
+        selected = {"module_path": "selected"}
+        graph = {
+            "selected": {"components": [
+                ("pkg:maven/org.example/core@1.0.0", "1.0.0"),
+                ("pkg:maven/org.example/transitive@2.0.0", "2.0.0"),
+            ]},
+            "associated-omitted": {"components": [
+                ("pkg:maven/org.example/core@1.0.0", "1.0.0"),
+                ("pkg:maven/org.example/omitted-only@3.0.0", "3.0.0"),
+            ]},
+        }
+        components = worker._selected_module_sbom_components(graph, [selected])
+        purls = {item["purl"] for item in components}
+        self.assertEqual(purls, {
+            "pkg:maven/org.example/core@1.0.0",
+            "pkg:maven/org.example/transitive@2.0.0",
+        })
+        self.assertTrue(all(
+            prop["value"] == "selected"
+            for item in components for prop in item["properties"]
+        ))
+
+    def test_selected_module_sbom_deduplicates_components_and_retains_module_associations(self):
+        graph = {
+            "selected-a": {"components": [("pkg:maven/org.example/shared@1.0.0", "1.0.0")]},
+            "selected-b": {"components": [("pkg:maven/org.example/shared@1.0.0", "1.0.0")]},
+        }
+        components = worker._selected_module_sbom_components(
+            graph, [{"module_path": "selected-a"}, {"module_path": "selected-b"}]
+        )
+        self.assertEqual(len(components), 1)
+        self.assertEqual(
+            {item["value"] for item in components[0]["properties"]},
+            {"selected-a", "selected-b"},
+        )
+
+    def test_scoped_sbom_does_not_run_repository_wide_syft_scan(self):
+        import json
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary) / "candidate.cdx.json"
+            components = [{
+                "type": "library", "name": "demo", "version": "1.0.0",
+                "purl": "pkg:maven/org.example/demo@1.0.0",
+                "bom-ref": "pkg:maven/org.example/demo@1.0.0",
+                "properties": [{"name": "eosa:module-path", "value": "selected"}],
+            }]
+            with patch.object(worker, "_run", side_effect=AssertionError("Syft must not run for a scoped Maven SBOM")):
+                sbom, metadata = worker._fresh_sbom(Path(temporary), output, extra_components=components)
+            self.assertEqual(metadata["scope"], "selected_remediation_modules")
+            self.assertEqual(len(json.loads(output.read_text())["components"]), 1)
+            self.assertEqual(sbom["components"][0]["properties"][0]["value"], "selected")
 
     def test_npm_transitive_candidate_without_direct_owner_fails_closed(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -828,20 +862,75 @@ class MavenBuildScopeTests(unittest.TestCase):
                 "pom": str(root / "nifi-extension-bundles/nifi-graph-bundle/nifi-graph-processors/pom.xml"),
             }
             build = worker._maven_reactor_command(root, module, ["-DskipTests", "package"])
-            tests = worker._maven_reactor_command(root, module, ["test"])
-        expected_prefix = [
+            tests = worker._maven_reactor_command(root, module, ["test"], also_make=False)
+        build_prefix = [
             "mvn", "-B", "-ntp", "-f", str(root / "pom.xml"),
             "-pl", module["module_path"], "-am",
         ]
-        self.assertEqual(build[:len(expected_prefix)], expected_prefix)
-        self.assertEqual(build[len(expected_prefix):], ["-DskipTests", "package"])
-        self.assertEqual(tests[:len(expected_prefix)], expected_prefix)
-        self.assertEqual(tests[len(expected_prefix):], ["test"])
+        test_prefix = [
+            "mvn", "-B", "-ntp", "-f", str(root / "pom.xml"),
+            "-pl", module["module_path"],
+        ]
+        self.assertEqual(build[:len(build_prefix)], build_prefix)
+        self.assertEqual(build[len(build_prefix):], ["-DskipTests", "package"])
+        self.assertEqual(tests[:len(test_prefix)], test_prefix)
+        self.assertEqual(tests[len(test_prefix):], ["test"])
 
     def test_reactor_build_refuses_missing_root_pom(self):
         with tempfile.TemporaryDirectory() as temporary:
             with self.assertRaisesRegex(RuntimeError, "root pom.xml is missing"):
                 worker._maven_reactor_command(Path(temporary), {"module_path": "selected"}, ["package"])
+
+
+    def test_build_and_tests_execute_only_selected_remediation_modules(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "pom.xml").write_text("<project/>")
+            for module_path in ("selected", "associated-omitted"):
+                module_dir = root / module_path
+                module_dir.mkdir()
+                (module_dir / "pom.xml").write_text("<project/>")
+
+            def fake_run(command, cwd, timeout=1800, output_limit=30000):
+                if command[-1] == "test":
+                    report_dir = root / "selected" / "target" / "surefire-reports"
+                    report_dir.mkdir(parents=True)
+                    (report_dir / "TEST-selected.xml").write_text(
+                        '<testsuite tests="2" failures="0" errors="0" skipped="0"/>'
+                    )
+                return {"returncode": 0, "output": "BUILD SUCCESS"}
+
+            selected = [{"module_path": "selected", "pom": str(root / "selected" / "pom.xml")}]
+            with patch.object(worker, "_run", side_effect=fake_run) as run:
+                builds, tests, build_check, test_check = worker._maven_build_and_test_selected_modules(root, selected)
+
+            commands = [call.args[0] for call in run.call_args_list]
+            self.assertEqual(len(builds), 1)
+            self.assertEqual(len(tests), 1)
+            self.assertTrue(all(command[command.index("-pl") + 1] == "selected" for command in commands))
+            self.assertIn("-am", commands[0])
+            self.assertNotIn("-am", commands[1])
+            self.assertEqual(commands[0][-1], "install")
+            self.assertEqual(commands[1][-1], "test")
+            self.assertEqual(build_check["status"], "passed")
+            self.assertEqual(test_check["status"], "passed")
+            self.assertEqual(tests[0]["totals"]["tests"], 2)
+
+    def test_unit_tests_are_not_started_when_selected_module_build_fails(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "pom.xml").write_text("<project/>")
+            module_dir = root / "selected"
+            module_dir.mkdir()
+            (module_dir / "pom.xml").write_text("<project/>")
+            with patch.object(worker, "_run", return_value={"returncode": 1, "output": "BUILD FAILURE"}) as run:
+                builds, tests, build_check, test_check = worker._maven_build_and_test_selected_modules(
+                    root, [{"module_path": "selected", "pom": str(module_dir / "pom.xml")}]
+                )
+            self.assertEqual(run.call_count, 1)
+            self.assertEqual(build_check["status"], "failed")
+            self.assertEqual(test_check["status"], "not_run")
+            self.assertEqual(tests[0]["status"], "not_run")
 
 
 class MavenReactorOutputRetentionTests(unittest.TestCase):
