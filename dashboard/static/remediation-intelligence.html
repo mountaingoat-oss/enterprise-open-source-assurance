@@ -259,7 +259,7 @@ function normalizeGateEvidence(value,depth=0){
  return value;
 }
 function evidenceLabel(key){
- return String(key).replace(/_/g," ").replace(/\\b[a-z]/g,char=>char.toUpperCase());
+ return String(key).replace(/_/g," ").replace(/\b[a-z]/g,char=>char.toUpperCase());
 }
 function renderEvidenceValue(value,depth=0){
  if(value===null||value===undefined)return '<span class="muted">Not supplied</span>';
