@@ -709,6 +709,24 @@ class SelectedConsumerMavenOwnerFilterTests(unittest.TestCase):
         self.assertEqual(unresolved[0]["declaration"]["property_reference"], "rabbitmq.version")
 
 
+class MavenReactorOutputRetentionTests(unittest.TestCase):
+    def test_run_can_preserve_complete_reactor_log_for_parser(self):
+        import sys
+        prefix = "PROJECT_MARKER_" + ("x" * 32000) + "\\n"
+        script = "import sys; sys.stdout.write(" + repr(prefix) + "); sys.stdout.write('END_MARKER\\n')"
+        result = worker._run([sys.executable, "-c", script], Path.cwd(), 30, output_limit=None)
+        self.assertEqual(result["returncode"], 0)
+        self.assertTrue(result["output"].startswith("PROJECT_MARKER_"))
+        self.assertIn("END_MARKER", result["output"])
+
+    def test_run_keeps_default_bounded_tail_for_other_commands(self):
+        import sys
+        script = "import sys; sys.stdout.write('A' * 40000); sys.stdout.write('END_MARKER')"
+        result = worker._run([sys.executable, "-c", script], Path.cwd(), 30)
+        self.assertEqual(len(result["output"]), 30000)
+        self.assertTrue(result["output"].endswith("END_MARKER"))
+
+
 class MavenReactorTreeTests(unittest.TestCase):
     def test_reactor_tree_section_supports_dependency_plugin_execution_markers(self):
         output = """[INFO] --- maven-dependency-plugin:3.8.1:tree (default-cli) @ nifi-graph-test-clients ---
