@@ -1052,6 +1052,19 @@ def _osv_reassess(components: list[dict]) -> tuple[dict, dict]:
         })
         component_by_id[package_id] = component
 
+    if len(canonical_packages) > 5000:
+        report = {
+            "queried_components": 0,
+            "skipped_components": len(canonical_packages),
+            "vulnerability_matches": [],
+            "vulnerability_match_count": 0,
+            "matches_truncated": False,
+            "errors": ["Selected-module SBOM exceeds the 5000-component OSV query safety limit."],
+            "rejected_components": [],
+            "rejected_component_count": 0,
+        }
+        return report, _check("inconclusive", "Selected-module SBOM exceeds the configured OSV query safety limit.")
+
     direct_report = query_inventory({
         "assessment_id": "remediation-candidate",
         "source_commit": None,
