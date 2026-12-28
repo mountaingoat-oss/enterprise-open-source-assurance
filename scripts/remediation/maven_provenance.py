@@ -68,7 +68,7 @@ def inspect_dependency_provenance(repository: Path, owner_group: str, owner_arti
         def interpolate(expression: str) -> str:
             value = expression or ""
             for _ in range(12):
-                match = __import__("re").search(r"${([^}]+)}", value)
+                match = __import__("re").search(r"\$\{([^}]+)\}", value)
                 if not match:
                     return value
                 replacement = properties.get(match.group(1))
