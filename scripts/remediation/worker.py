@@ -282,8 +282,8 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
                         "local_reactor_poms": sorted(local_matches),
                         "matching_package_declarations": local_declarations,
                         "upstream_pom_provenance": upstream_provenance,
-                        "is_package_owner": False
-                        "note": "Declarations in a dependency module's POM, including dependencyManagement, govern that dependency module's own graph; they do not manage this selected consumer module's transitive graph."
+                        "is_package_owner": False,
+                        "note": "Upstream artifact POM declarations establish provenance, not consumer-side dependency management."
                     })
             # No editable owner exists in the selected module/parent chain. A
             # module-scoped override is safe only when the captured occurrence
