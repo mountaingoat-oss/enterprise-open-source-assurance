@@ -219,69 +219,30 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
         for pom in chain:
             declarations.extend((pom, item) for item in _maven_dependency_declarations(pom, str(group), str(artifact)))
         if not declarations:
-            module_occurrences = [
-                item for item in (dependency_context.get("associated_occurrences") or [])
-                if str(item.get("module_path") or item.get("module_selector") or "") == module["module_path"]
-            ]
-            if not module_occurrences or any(
-                str(item.get("resolution_status") or "").lower() != "selected"
-                for item in module_occurrences
-            ):
-                raise RuntimeError(
-                    "Maven ownership is unproven for transitive package "
-                    + str(group) + ":" + str(artifact) + " in " + module["module_path"]
-                    + "; module-scoped override is unsafe because this module contains omitted or unresolved occurrences."
-                )
-            # A module-scoped dependencyManagement entry is permitted only when the
-            # assessment proves the complete occurrence set and every occurrence
-            # in this selected module is itself selected for remediation.
-            module_occurrences = [
-                item for item in (dependency_context.get("associated_occurrences") or [])
-                if str(item.get("module_path") or item.get("module_selector") or "") == module["module_path"]
-            ]
-            if not module_occurrences or any(
-                str(item.get("resolution_status") or "").lower() != "selected"
-                for item in module_occurrences
-            ):
-                raise RuntimeError(
-                    "Maven ownership is unproven for transitive package "
-                    + str(group) + ":" + str(artifact) + " in " + module["module_path"]
-                    + "; module-scoped override is unsafe because the complete occurrence set "
-                    + "does not show every occurrence in this module as selected."
-                )
-            baseline_versions = _assessment_occurrence_versions(
-                module_occurrences, module["module_path"], canonical_purl,
-                str(group), str(artifact)
+            # A transitive occurrence is not proof of a version owner. Never invent
+            # a module-local dependencyManagement entry to make ownership appear proven.
+            imported_boms = []
+            for pom in chain:
+                project = ET.parse(pom).getroot()
+                for dependency in project.iter():
+                    if _xml_local(dependency) != "dependency":
+                        continue
+                    fields = {_xml_local(item): (item.text or "").strip() for item in dependency}
+                    if fields.get("type") == "pom" and fields.get("scope") == "import":
+                        imported_boms.append({
+                            "pom": str(pom.relative_to(root)),
+                            "group_id": fields.get("groupId"),
+                            "artifact_id": fields.get("artifactId"),
+                            "version_expression": fields.get("version"),
+                        })
+            raise RuntimeError(
+                "Maven ownership is inconclusive for " + str(group) + ":" + str(artifact)
+                + " in " + module["module_path"]
+                + ". No editable dependency declaration was found in the selected module or its local parent chain. "
+                + "Imported BOMs inspected: " + json.dumps(imported_boms, sort_keys=True)
+                + ". No module-scoped dependencyManagement override will be created. "
+                + "Gate 2 requires the actual version owner and all consumers to be identified."
             )
-            installed = str(package.get("version") or package.get("installed_version") or "")
-            if not installed or baseline_versions != {installed}:
-                raise RuntimeError(
-                    "Maven selected occurrence baseline is ambiguous in " + module["module_path"]
-                    + "; expected installed version " + installed + " but captured " + repr(sorted(baseline_versions))
-                )
-            module_pom = Path(module["pom"]).resolve()
-            inheriting_modules = []
-            for candidate_pom in root.rglob("pom.xml"):
-                if "target" in candidate_pom.parts or candidate_pom.resolve() == module_pom:
-                    continue
-                try:
-                    if module_pom in _maven_parent_chain(root, candidate_pom):
-                        inheriting_modules.append(str(candidate_pom.parent.relative_to(root)))
-                except (RuntimeError, ET.ParseError, ValueError):
-                    continue
-            if inheriting_modules:
-                raise RuntimeError(
-                    "Cannot safely scope Maven override to " + module["module_path"]
-                    + "; its POM is inherited by other reactor modules: "
-                    + ", ".join(sorted(inheriting_modules)[:20])
-                )
-            target_key = (str(module_pom), "__scoped_override__:" + str(group) + ":" + str(artifact))
-            targets[target_key] = {
-                "pom": module_pom, "property": None, "current": installed,
-                "modules": {module["module_path"]}, "scoped_override": True,
-                "declaration_pom": module_pom,
-            }
-            continue
         # Prefer the nearest declaration in the module's inheritance chain.
         declaration_pom, declaration = declarations[0]
         raw_version = declaration.get('version') or ''
@@ -327,13 +288,9 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
     for target in targets.values():
         owner = target['pom']
         if target.get('scoped_override'):
-            updates.append({'pom': str(owner.relative_to(root)), 'property': None,
-                            'previous_version': target['current'], 'candidate_version': version,
-                            'selected_modules': sorted(target['modules']), 'property_definitions': [],
-                            'change_type': 'module_scoped_dependency_management_override'})
-            continue
+            raise RuntimeError("Synthetic module-scoped dependencyManagement overrides are prohibited; actual Maven version ownership was not proven.")
         if target['property'] is None:
-            raise RuntimeError('Selected Maven dependency uses a literal version in ' + str(target.get('declaration_pom', owner).relative_to(root)) + '; literal declaration editing is not yet supported safely')
+            raise RuntimeError('Selected Maven dependency uses a literal version in ' + str(target.get('declaration_pom', owner).relative_to(root)) + '; literal declaration ownership is identified but safe literal editing is not yet implemented. Gate 2 remains inconclusive.')
         property_name = target['property']
         consumers = []
         selected_poms = {str(Path(item["pom"]).resolve()) for item in selected_modules}
@@ -357,10 +314,37 @@ def _update_maven(root: Path, package: dict, version: str, dependency_context: d
                 + ", ".join(external_consumers[:20])
                 + ". Refusing a shared-owner edit until collateral occurrences are explicitly validated."
             )
-        updates.append({'pom': str(owner.relative_to(root)), 'property': property_name,
-                        'previous_version': target['current'], 'candidate_version': version,
-                        'selected_modules': sorted(target['modules']), 'property_definitions': consumers,
-                        '_owner_path': owner, '_property_name': property_name})
+        updates.append({
+            'pom': str(owner.relative_to(root)), 'property': property_name,
+            'previous_version': target['current'], 'candidate_version': version,
+            'selected_modules': sorted(target['modules']),
+            'property_definitions': consumers,
+            'maven_declaration_trace': {
+                'dependency_declarations': [
+                    {'pom': str(path.relative_to(root)), 'version_expression': item.get('version'),
+                     'scope': item.get('scope'), 'type': item.get('type'),
+                     'classifier': item.get('classifier')}
+                    for path, item in declarations
+                ],
+                'parent_inheritance_chain': [str(path.relative_to(root)) for path in chain],
+                'properties': [{'name': property_name, 'owner_pom': str(owner.relative_to(root)),
+                                'effective_value': target['current']}],
+                'imported_boms': [
+                    {'pom': str(path.relative_to(root)), 'group_id': fields.get('groupId'),
+                     'artifact_id': fields.get('artifactId'), 'version_expression': fields.get('version')}
+                    for path in chain for dependency in ET.parse(path).getroot().iter()
+                    if _xml_local(dependency) == 'dependency'
+                    for fields in [{_xml_local(item): (item.text or '').strip() for item in dependency}]
+                    if fields.get('type') == 'pom' and fields.get('scope') == 'import'
+                ],
+                'actual_version_owner': {'pom': str(owner.relative_to(root)),
+                                         'property': property_name, 'version': target['current']},
+                'affected_consumers': consumers,
+                'external_consumers': external_consumers,
+                'consumer_assessment': 'complete_no_external_consumers' if not external_consumers else 'blocked_external_consumers',
+            },
+            '_owner_path': owner, '_property_name': property_name
+        })
     # All owners and collateral consumers are proven before the first file is modified.
     for update in updates:
         if update.get('change_type') == 'module_scoped_dependency_management_override':
