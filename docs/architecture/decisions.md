@@ -192,3 +192,30 @@ The worker is the sole authority for compatibility gate decisions. The required 
 The worker writes one terminal `result.json`. A separate Actions step submits it to EOSA only after worker execution has reached a terminal state. Submission acceptance means the API accepted the evidence document, not that remediation passed. Actions then publishes the authoritative summary/artifact and enforces the conservative aggregate. Any missing, ambiguous, unsupported, inconclusive, not-run or not-configured required evidence is not a pass. A green workflow is not a remediation verdict.
 
 The worker must preserve completed checks/evidence if a later gate stops; unreached checks are explicitly `not_run`. Maven ownership and all collateral consumers must be preflighted before the first POM edit. Dependency paths show transitive presence but do not prove editable ownership. No blind `dependencyManagement` override is allowed. A technical pass is eligible for human review only; no automated merge, approval, risk acceptance or finding closure follows.
+
+
+## D-029 — Gate 3 compares equivalent effective Maven reactor graphs
+
+**Status:** Implemented in PRs #224–#226.
+
+The immutable assessment graph remains authoritative for package identity, source-commit binding, module associations, selected/omitted occurrence scope, and installed-version evidence. It is not a direct effective Maven dependency-tree baseline because it can retain conflict-loser versions and duplicate observations that Maven mediation omits.
+
+For the selected application module, capture a fresh pre-edit Maven reactor dependency tree and compare it with a post-edit tree generated using the same pinned plugin, root reactor POM, selected-project extraction, parser, and normalization. The pre-edit Maven target version must equal the selected occurrence's assessment-installed version. The candidate tree must resolve exactly to the requested candidate, with no unrelated effective graph changes. A baseline mismatch, failed resolution, or missing selected-project section is inconclusive and prevents edits or a pass.
+
+The Gate 3 evidence fields `expected_installed` and `expected_candidate` are scoped to the selected module/occurrence. The former comes from immutable selected occurrence evidence; the latter is the requested candidate. Actual pre-edit and candidate Maven resolution are recorded separately and must match those expectations.
+
+## D-030 — Selected-module reactor execution and conservative OSV batch handling
+
+**Status:** Implemented in PR #228; full multi-module remediation coverage remains incomplete.
+
+Maven build/test commands run from the pinned repository root with `-pl <selected-module> -am`. Reactor prerequisites are built from source, while the reported application build/test result and test reports are scoped to the selected application module.
+
+The current worker execution scope is the selected remediation module set; it does not claim that every canonical module association has independently passed build/test. Omitted/conflicting associations remain evidence and collateral-analysis scope. This limitation must be explicit in architecture and UI claims until additional associated modules are validated.
+
+Fresh OSV reassessment recursively bisects HTTP 400 rejected batches so malformed/unsupported PURLs can be isolated while valid components continue. Any rejected component or remaining transport/protocol failure makes reassessment inconclusive. Partial query success must never be represented as a clean security result.
+
+## D-031 — Remediation gate evidence must remain readable at responsive widths
+
+**Status:** Implemented in PRs #227 and #229.
+
+Nested gate evidence, long Maven coordinates, module paths, and diagnostic values must wrap within responsive gate cards without forcing horizontal overflow. Use two columns at intermediate widths with the third gate spanning the row, and a single-column stacked layout on narrow screens. This is a presentation invariant only; it does not change evidence requirements or verdict semantics.
