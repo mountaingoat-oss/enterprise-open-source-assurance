@@ -32,3 +32,8 @@ The workflow invokes NiFi's install lifecycle with tests skipped to populate the
 The output depends on Maven settings, mirrors, active profiles, properties, JDK, and command-line options. The first version uses the runner's default Maven settings and active profiles. The graph is a dependency-resolution artifact, not an applicability or exploitability verdict.
 
 Do not proceed to remediation based on an incomplete graph. Any module collection failure must be visible to the workflow and block downstream automated changes.
+
+
+## Current integration status — 2026-12-29
+
+This collector is part of the broader unified assessment architecture, but its outputs must be interpreted alongside canonical inventory and the normalized dependency graph. Occurrence-level selected/omitted resolution status is essential: inventory presence or a raw declared version is not proof of effective Maven resolution. For remediation, the worker now captures equivalent pre-edit and post-edit effective Maven dependency trees for the selected module using root-reactor `-pl <module> -am`; this is distinct from the assessment graph, which preserves inventory and occurrence evidence. Current execution does not independently build/test every canonical module association.
