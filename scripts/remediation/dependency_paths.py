@@ -375,3 +375,66 @@ def enumerate_all_package_occurrences(package_id: str, package_purl: str,
             "max_paths_per_occurrence": MAX_PATHS_PER_OCCURRENCE,
         },
     }
+
+
+def expand_occurrence_descendants(occurrences: list[dict[str, Any]],
+                                 graph_rows: list[tuple[str, str, dict[str, Any]]],
+                                 source_commit: str,
+                                 limit: int = MAX_PATHS_PER_OCCURRENCE) -> dict[str, list[dict[str, Any]]]:
+    """Return selected downstream dependency paths without inflating target occurrence counts."""
+    result: dict[str, list[dict[str, Any]]] = {}
+    for ecosystem, graph_commit, graph in graph_rows:
+        if str(graph_commit).lower() != source_commit.lower():
+            raise ValueError("Normalized dependency graph commit differs from assessment source commit")
+        nodes = {str(n.get("node_id")): n for n in graph.get("nodes", [])
+                 if isinstance(n, dict) and n.get("node_id")}
+        edges = [e for e in graph.get("edges", []) if isinstance(e, dict)]
+        modules = {str(m.get("module_path") or ""): m for m in graph.get("modules", [])
+                   if isinstance(m, dict)}
+        for occurrence in occurrences:
+            if str(occurrence.get("ecosystem") or "").lower() != str(ecosystem).lower():
+                continue
+            selector = str(occurrence.get("module_selector") or "")
+            if selector not in modules or not occurrence.get("nodes"):
+                continue
+            start = str(occurrence["nodes"][-1].get("node_id") or "")
+            if start not in nodes:
+                continue
+            adjacency: dict[str, list[dict[str, Any]]] = {}
+            for edge in edges:
+                attrs = edge.get("attributes") or {}
+                if str(attrs.get("module_selector") or selector) != selector:
+                    continue
+                status = str(edge.get("resolution_status") or attrs.get("resolution_status") or "selected")
+                if status != "selected":
+                    continue
+                src, dst = str(edge.get("from_node_id") or ""), str(edge.get("to_node_id") or "")
+                if src in nodes and dst in nodes:
+                    adjacency.setdefault(src, []).append(edge)
+            queue = deque([(start, [start])])
+            descendants = []
+            seen = set()
+            explored = 0
+            while queue and len(descendants) < limit:
+                current, path = queue.popleft()
+                explored += 1
+                if explored > MAX_PATH_STATES:
+                    break
+                for edge in sorted(adjacency.get(current, []), key=lambda e: str(e.get("to_node_id") or "")):
+                    child = str(edge.get("to_node_id") or "")
+                    if not child or child in path:
+                        continue
+                    next_path = path + [child]
+                    if tuple(next_path) in seen:
+                        continue
+                    seen.add(tuple(next_path))
+                    descendants.append({
+                        "nodes": [_node_evidence(nodes[nid]) for nid in next_path[1:]],
+                        "scope": (edge.get("attributes") or {}).get("scope"),
+                        "resolution_status": "selected",
+                        "edge_id": edge.get("edge_id"),
+                    })
+                    queue.append((child, next_path))
+            if descendants:
+                result[str(occurrence.get("occurrence_id") or "")] = descendants
+    return result
