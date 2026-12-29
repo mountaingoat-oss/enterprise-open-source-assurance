@@ -60,3 +60,8 @@ correlation against the graph until that validation succeeds.
 A full 720-module collection is not the next step. First establish correctness
 on a small, deliberately chosen set of modules with internal and external
 transitive dependencies.
+
+
+## Current downstream use — 2026-12-29
+
+The normalized Maven resolver evidence feeds canonical inventory, module association and dependency graph processing. For remediation validation, do not use the assessment graph as a substitute for the effective Maven before/after baseline: the worker captures a fresh pre-edit effective tree and compares it with the post-edit candidate tree for the selected module. Occurrence enumeration and omitted/conflicting paths remain separate evidence. Selected-module build/test scope and the remaining all-associated-module coverage gap are recorded in `compatibility-validation-v1.md`.
