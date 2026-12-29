@@ -398,3 +398,52 @@ The Remediation Intelligence gate layout now wraps nested evidence and long iden
 - PR #229 — Gate 3 evidence layout and overflow correction.
 
 The normative details and field definitions are in [Compatibility validation](compatibility-validation-v1.md). The corresponding architecture decisions are recorded in [decisions.md](decisions.md).
+
+
+## Authoritative runtime and implementation snapshot — 2026-12-29
+
+This section is the current-state correction for earlier diagrams or prose in this document that still show K3s worker dispatch as active. The API and dashboard run in K3s; compatibility execution is dispatched to central GitHub Actions. The K3s dispatcher in `eosa-workers` is inactive/rollback-only and must remain at zero replicas during normal operation.
+
+```mermaid
+flowchart LR
+  Reviewer["Reviewer / Dashboard"] --> API["EOSA FastAPI API on K3s"]
+  API <--> DB[("PostgreSQL in eosa-postgres")]
+  API -->|"GitHub App: workflow_dispatch with opaque job_id"| Actions["Central GitHub Actions"]
+  Actions --> Runner["GitHub-hosted runner"]
+  Runner --> Build["Build dashboard/worker.Dockerfile"]
+  Build --> Worker["Isolated compatibility worker container"]
+  Worker --> Source["Allowlisted source repository at pinned commit"]
+  Worker --> Maven["Maven / package registries"]
+  Worker --> OSV["OSV API"]
+  Worker --> Result["Terminal result.json"]
+  Result --> Submit["Separate authenticated result submission"]
+  Submit --> API
+  API --> UI["Persisted checks, evidence and job status"]
+  UI --> Reviewer
+```
+
+### Current compatibility execution contract
+
+The API persists immutable job context and dispatches only an opaque job ID. At workflow start, the runner retrieves that context from the API. Actions builds the worker image from the EOSA checkout; the active workflow does not depend on the published GHCR worker image for execution. The worker performs ordered advisory eligibility, dependency-owner/collateral preflight, candidate graph integrity, selected-module build/test and fresh security reassessment. It writes terminal `result.json`; a separate Actions step submits the result. API acceptance and green workflow completion do not equal remediation success. Missing or inconclusive required evidence is not a pass; human approval remains mandatory.
+
+### Current source and image baseline
+
+- Reviewed `main`: `8cafbefa16a0814899768df9c6ed173a77a552bb` (2026-12-28; PR #235).
+- PR #234 (`e5cb864c9280e1b07e5c9cb5dfd0765782f1ed5b`) fixed compatibility Maven toolchain and OSV finding evidence.
+- PR #235 (`8cafbefa16a0814899768df9c6ed173a77a552bb`) added Temurin Java 21 JDK to the worker image and verified `java`, `javac`, and Maven.
+- API and worker images are separate artifacts with separate publish workflows/tags. The Actions execution path builds the worker Dockerfile on the hosted runner; do not infer that a worker image publish is required for each validation run.
+
+### Current assessment and remediation boundaries
+
+- Unified NiFi assessment pins one source commit and combines Syft, Maven graph collection, supported npm lockfile graph collection, ecosystem discovery, canonical inventory reconciliation, direct OSV assessment, authenticated ingestion and graph persistence.
+- Maven and npm package-lock v2/v3 graph support are integrated at the levels described in the workflow contract. Python, Go, Rust, Yarn and pnpm are discovery-only; discovery is not graph resolution.
+- Maven impact is implemented; npm impact/compatibility parity is incomplete.
+- Canonical inventory is the package population for direct OSV assessment. Package/advisory match, installed-version applicability, selected dependency presence, reachability, exploitability and remediation verification are separate evidence dimensions.
+- Candidate discovery is not compatibility proof. Only advisory-eligible selected/effective occurrences with proven edit ownership can enter a permitted remediation edit. Omitted/conflicting occurrences remain evidence and collateral scope, not automatically actionable upgrades.
+- Current Maven worker execution is selected-module scoped. `-pl <selected-module> -am` builds required reactor prerequisites; the reported application build/test scope is the selected module. Do not claim every canonical module association has been independently built/tested.
+
+### Current known gaps and operational cautions
+
+Private source checkout, FQDN egress restrictions, GitHub OIDC callback verification, robust interrupted-job lease/retry recovery, full artifact retention, complete multi-module build/test coverage, npm remediation parity, additional ecosystem graph collectors, and production multi-tenant controls remain open. API memory/OOM behavior on Start Validation is a separate operational concern; a prior observed OOMKilled pod and live-vs-manifest resource drift must be resolved with measurements before changing limits.
+
+For the dated implementation chronology, see [`../STATUS.md`](../STATUS.md). For binding decisions, see [`decisions.md`](decisions.md).
