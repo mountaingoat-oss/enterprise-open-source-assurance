@@ -219,3 +219,40 @@ Fresh OSV reassessment recursively bisects HTTP 400 rejected batches so malforme
 **Status:** Implemented in PRs #227 and #229.
 
 Nested gate evidence, long Maven coordinates, module paths, and diagnostic values must wrap within responsive gate cards without forcing horizontal overflow. Use two columns at intermediate widths with the third gate spanning the row, and a single-column stacked layout on narrow screens. This is a presentation invariant only; it does not change evidence requirements or verdict semantics.
+
+
+## D-033 — GitHub Actions is the active compatibility execution plane (2026-12-29)
+
+**Status:** Accepted / implemented. **Supersedes:** K3s dispatcher as the normal compatibility execution mechanism.
+
+The EOSA API remains the durable job-control and evidence-persistence plane on K3s. It persists immutable job context and dispatches central `.github/workflows/compatibility-validation.yml` through a GitHub App using an opaque job ID. A GitHub-hosted runner retrieves the captured context, builds the worker from `dashboard/worker.Dockerfile`, runs the isolated worker, submits terminal evidence in a separate workflow step, and publishes/enforces the authoritative result. The legacy `eosa-worker-dispatcher` Deployment and K3s Job manifests are retained only for rollback/reference and must not be scaled up or used for normal validation.
+
+**Consequences:** API and worker images are separate release artifacts. The active Actions run builds the worker Dockerfile and does not pull the published GHCR worker image as its execution prerequisite. PostgreSQL is accessed only by the API. A green workflow or successful result submission is not a remediation pass; missing/inconclusive checks block approval and human review remains mandatory.
+
+## D-034 — Compatibility evidence is occurrence- and advisory-scoped (2026-12-29)
+
+**Status:** Accepted / implemented in the current validation contract.
+
+Canonical inventory establishes package identity/version and module associations. The dependency graph enriches those associations with exact occurrences, paths, scopes and selected/omitted resolution state. Candidate version discovery is not an instruction to upgrade. Compatibility edits require an affected installed version for the bound advisory, a candidate supported as not affected for all bound advisories, a selected/effective occurrence, proven declaration/property ownership, and understood collateral scope. Omitted/conflicting occurrences are retained as evidence but are not ordinary active dependency targets. If no selected path exists, job creation is rejected before GitHub dispatch; do not weaken that guard to force workflow execution.
+
+**Consequences:** A declared version, inventory presence, conflict metadata or newer registry release alone does not establish the effective resolved version or justify an upgrade. Establish Maven's effective dependency tree and exact mediation result first.
+
+## D-035 — Selected-module Maven validation scope must be stated explicitly (2026-12-29)
+
+**Status:** Accepted / current implementation boundary.
+
+The worker captures equivalent pre-edit and post-edit effective Maven reactor dependency trees for the selected application module, using the repository root and `-pl <selected-module> -am`. Reactor prerequisites may be built, but build/test results are scoped to the selected application module. Other canonical module associations, including omitted/conflicting occurrences, remain relevant to ownership and collateral analysis; the current worker does not claim to independently build and test every associated module.
+
+**Consequence:** Documentation and UI must not claim complete multi-module validation until per-module execution and evidence exist for every required association.
+
+## D-036 — Java 21 is part of the compatibility worker toolchain (2026-12-29)
+
+**Status:** Implemented in PR #235 (`8cafbefa16a0814899768df9c6ed173a77a552bb`).
+
+The worker image uses a Python 3.12 runtime with a Temurin Java 21 JDK copied into the runtime image, exposes `JAVA_HOME` and `PATH`, and verifies `java`, `javac` and Maven. This is a worker-runtime requirement; it does not mean the EOSA API container requires Java.
+
+## D-037 — API Start Validation memory failures are separate from validation preconditions (2026-12-29)
+
+**Status:** Operational investigation open.
+
+An observed API pod termination with `OOMKilled` (exit 137) occurred during Start Validation use, and live resource settings differed from the repository deployment manifest. This must be investigated separately from deterministic request rejections such as HTTP 422 for an empty selected-path set. Do not lower the live memory limit by blindly applying a stale manifest. Capture request-scoped memory behavior, inspect previous container logs and reconcile deployment configuration before changing resources.
