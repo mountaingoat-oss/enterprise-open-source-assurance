@@ -133,3 +133,8 @@ Use the generated run artifacts as the baseline for that assessment.
 - Fresh-assessment bootstrap instructions now target the existing service.
 - EOSA API deployment, secure HTTPS ingress, workflow endpoint configuration
   and end-to-end assessment validation remain outstanding.
+
+
+## Current deployment status correction — 2026-12-29
+
+This runbook's original phases describing API deployment and secure ingress as outstanding are historical. The current EOSA API/dashboard runs in K3s namespace `eosa-api` and uses the existing PostgreSQL service/database in namespace `eosa-postgres` (database `eosa`). The API is the only component that connects to PostgreSQL. GitHub-hosted Actions runners call the API over HTTPS; they must never connect directly to PostgreSQL. Compatibility execution is not a K3s worker Job: the API dispatches central GitHub Actions, and the legacy `eosa-worker-dispatcher` in `eosa-workers` remains scaled to zero / rollback-only. Verify live deployment values before applying manifests; prior observations found live memory settings differed from repository YAML.
