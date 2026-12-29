@@ -85,3 +85,43 @@ Worker module discovery, candidate graph verification, builds and tests are limi
 ### GitHub Actions summary versus worker payload
 
 The GitHub Actions Remediation Context Summary must continue to render the complete immutable context returned by EOSA, including selected and omitted occurrences, competing package versions, dependency paths, module counts, advisory evidence and the execution plan. The worker container receives a separate `eosa.selected-module-remediation-context.v1` projection containing only explicitly selected remediation modules and their selected occurrence/path evidence. Do not use the worker projection as the source for the Actions Summary.
+
+
+## 2026-12-29 — Current implementation baseline (main `8cafbefa16a0814899768df9c6ed173a77a552bb`)
+
+This entry supersedes earlier status summaries where they describe the former K3s dispatcher as active or imply that compatibility validation has not yet been exercised end to end.
+
+### Chronological implementation milestones
+
+| Period / milestone | Implementation outcome | Current interpretation |
+|---|---|---|
+| Initial assessment slice | NiFi-focused GitHub Actions assessment using pinned scanners, SBOM generation, finding normalisation and evidence artifacts. | Historical foundation; now expanded into the unified assessment pipeline. |
+| Unified inventory and graph | Pinned-source Syft collection, Maven graph collection, ecosystem discovery, canonical inventory reconciliation, direct OSV assessment and authenticated dashboard ingestion. | Implemented for the supported workflow; graph/impact coverage remains ecosystem-asymmetric. |
+| Maven/npm graph and inventory | Maven and npm package-lock v2/v3 graph collection and canonical associations; Python/Go/Rust/Yarn/pnpm discovery only. | Do not describe discovery as graph-resolution support. |
+| Dashboard and remediation intelligence | PostgreSQL-backed assessment, inventory, advisory, graph and remediation views; candidate discovery separated from compatibility execution. | Prototype platform; not a production multi-tenant assurance service. |
+| Compatibility job orchestration — PR #184 | API persists immutable job context and dispatches central GitHub Actions using a GitHub App; hosted runner builds/runs worker container. | Active path. K3s dispatcher is 0 replicas / rollback-only. |
+| Ordered worker gates — PRs #206–#207 | Worker-owned ordered gates, preservation of completed evidence on later stop, separate terminal-result submission and final workflow enforcement. | Active execution contract; green workflow/result acceptance is not automatically a remediation pass. |
+| Advisory-scoped remediation and Maven ownership | Gate 1 advisory eligibility; Gate 2 declaration/property provenance and collateral preflight; Gate 3 candidate graph integrity. | Fail closed when advisory scope, ownership, or impact cannot be proven. |
+| Maven resolver correctness — PRs #221–#226 | Resolve Maven built-in project/pom coordinates and imported BOM provenance; capture equivalent pre-edit/post-edit effective reactor trees; compare selected module's effective graph. | Selected-module scope; not yet full independent execution for every canonical association. |
+| Build/test and OSV hardening — PR #228 | Root-reactor `-pl <selected-module> -am` build/test; recursive bisection of rejected OSV batches; any rejected/failed component keeps reassessment inconclusive. | Implemented; selected application module reporting with reactor prerequisites. |
+| Evidence UI — PRs #227/#229 | Responsive gate evidence layout and wrapping of long coordinates/diagnostics. | Presentation-only; no change to gate semantics. |
+| Worker Java/Maven and OSV evidence — PR #234 | Compatibility worker Maven toolchain and OSV finding evidence fixes. | Merged; see PR #234 and associated workflow evidence. |
+| Java 21 worker toolchain — PR #235 | Worker Dockerfile installs Temurin Java 21 JDK and verifies `java`, `javac`, and Maven. | Merged; worker image published for merge SHA `8cafbefa16a0814899768df9c6ed173a77a552bb`. |
+
+### Latest observed compatibility validation
+
+GitHub Actions run [#52334579159](https://github.com/mountaingoat-oss/enterprise-open-source-assurance/actions/runs/52334579159) exercised the hosted-runner worker after the Java 21 toolchain fix. Dependency resolution, dependency-conflict checks, selected-module Maven build, and unit tests passed (3 reports, 15 tests). Fresh OSV reassessment did not pass: it found one advisory match for `com.google.guava:guava:33.7.1-jre` (GHSA-xxph-c9ww-hj94 / CVE-2026-102554). This run demonstrates worker execution and gate evidence, not a successful remediation. Do not infer a fixed version for a Maven variant from an OSV event for a different variant without verifying the advisory's affected-package semantics and registry evidence.
+
+### Current dependency-occurrence semantics
+
+Canonical inventory records package identity/version and module associations. The dependency graph adds occurrence-level paths, scope and resolution status. A package can be present in inventory while every associated occurrence is omitted by Maven mediation. Such occurrences remain useful remediation/collateral evidence but do not establish the effective dependency. Compatibility validation currently requires at least one selected path; a request with zero selected paths is rejected before a job is created or GitHub Actions is dispatched. Do not weaken this gate to make the button dispatch. First establish the effective Maven-resolved version and the reason each occurrence was omitted. A conflict field alone is not proof of the selected package version.
+
+### Current implementation position
+
+**Implemented:** unified NiFi assessment orchestration; canonical inventory; direct OSV package queries and version assessment; Maven and npm graph collection at the documented levels; PostgreSQL-backed dashboard/read models; finding/remediation lifecycle; candidate version intelligence; API-to-GitHub Actions compatibility dispatch; isolated worker execution; ordered gates; Maven ownership/provenance checks; selected-module Maven graph/build/test validation; fresh OSV reassessment; structured evidence submission and UI.
+
+**Partial / constrained:** Maven compatibility execution is selected-module scoped; additional associated modules and omitted occurrences remain in evidence/collateral analysis but are not all independently built/tested. Maven transitive declaration ownership and shared-owner collateral remain fail-closed where not proven. npm impact and compatibility parity is incomplete. Python, Go, Rust, Yarn and pnpm are discovery-only pending graph collectors. Customer-hosted/air-gapped execution, private source checkout, stronger callback identity, robust interrupted-job recovery, and production-grade multi-tenant controls remain outstanding.
+
+**Known operational issue:** the API has previously been observed OOMKilled during Start Validation requests, with live deployment resource settings differing from the repository manifest. Treat this as a separate API request/memory investigation; do not conflate it with a deterministic HTTP 422 selected-path rejection. Reconcile live configuration before applying resource manifests.
+
+See [`architecture/eosa-architecture.md`](architecture/eosa-architecture.md) for the authoritative topology and [`architecture/decisions.md`](architecture/decisions.md) for durable decisions and constraints.
