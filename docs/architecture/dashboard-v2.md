@@ -61,3 +61,8 @@ No new environment variables are required beyond existing dashboard configuratio
 5. Test shortest-path results against impact-analysis selected-edge traversal.
 6. Exercise OIDC, same-origin protections, duplicate upload, mismatched commit, incomplete graph rejection and the 100 MiB limit.
 7. Run browser QA on desktop and mobile before merging.
+
+
+## Current-state clarification — 2026-12-29
+
+The dashboard is the reviewer/control surface over assessment and remediation evidence. It does not execute Maven builds. Compatibility requests are validated and persisted by the API, then dispatched to central GitHub Actions; the hosted runner builds and executes the worker. A request with no selected dependency path is rejected before dispatch. The Graph Explorer retains omitted occurrences for diagnostics/remediation context, but selected-path traversal and compatibility eligibility must not treat omitted occurrences as effective dependencies. Candidate discovery is distinct from compatibility assessment and does not itself recommend an upgrade.
