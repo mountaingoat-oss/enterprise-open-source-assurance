@@ -172,3 +172,8 @@ This decision does not authorize:
 - package-name-only graph reconciliation;
 - executing arbitrary repository scripts during collection;
 - changing the current production workflow before compatibility tests pass.
+
+
+## Implementation status against this ADR — 2026-12-29
+
+The ecosystem-neutral architecture remains the target; implementation is deliberately partial. Maven and npm package-lock v2/v3 graph collection are integrated, while Python, Go, Rust, Yarn and pnpm are discovery-only. Direct OSV assessment consumes canonical inventory; Maven impact is implemented and npm impact parity remains incomplete. The compatibility worker's current remediation implementation is Maven-focused and selected-module scoped. See `eosa-architecture.md` and `../STATUS.md` for the current matrix. This ADR records architectural invariants, not a claim that all ecosystems or stages are complete.

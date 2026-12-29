@@ -176,3 +176,8 @@ sequenceDiagram
 ## Current runtime correction — 2026-12-26
 
 The compatibility execution diagram above represents the earlier K3s dispatcher model. PR #184 changed the active path: the API now dispatches a central GitHub Actions workflow via GitHub App; a GitHub-hosted runner builds and runs the existing worker container; the worker returns evidence using a job-scoped token. The K3s dispatcher is scaled to zero and retained only for rollback. See [consolidated architecture](eosa-architecture.md) and [compatibility validation contract](compatibility-validation-v1.md). End-to-end job completion is not yet verified.
+
+
+## Current deployment correction — 2026-12-29
+
+The earlier K3s dispatcher diagrams above are historical and are superseded for active compatibility execution. The API/dashboard and PostgreSQL remain on K3s; the API dispatches an opaque job ID to central GitHub Actions using a GitHub App. A GitHub-hosted runner builds the isolated worker from `dashboard/worker.Dockerfile`, executes ordered checks, and submits terminal evidence separately to the API. The legacy K3s dispatcher is inactive/rollback-only. See `eosa-architecture.md` and `compatibility-validation-v1.md` for the normative topology. Current implementation baseline is main `8cafbefa16a0814899768df9c6ed173a77a552bb`.

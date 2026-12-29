@@ -39,3 +39,8 @@ The workflow's Stage 4 is dashboard ingestion, graph persistence, manifest gener
 - Dashboard ingestion uses authenticated API endpoints; GitHub Actions never connects directly to PostgreSQL.
 
 See [Consolidated EOSA Architecture](eosa-architecture.md) and [Architecture Decision Register](decisions.md) for the full system context, diagrams, current-state matrix, and accepted decisions.
+
+
+## Current implementation boundary — 2026-12-29
+
+The unified assessment pipeline is the source of canonical inventory, direct OSV assessment and immutable graph evidence used by Remediation Intelligence. Compatibility validation is a separate workflow dispatched by the API to central GitHub Actions; it is not a stage in the unified assessment workflow. Maven and npm graph support remain asymmetric; Python, Go, Rust, Yarn and pnpm are discovery-only. Do not interpret a package in the canonical inventory as proof that a particular occurrence is selected/effective.

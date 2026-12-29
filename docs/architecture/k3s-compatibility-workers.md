@@ -159,3 +159,14 @@ The worker image/Dockerfile and worker implementation remain in use by the GitHu
 - Private source repository checkout is not supported.
 - Workflow reruns for a job already bound to a run/attempt need explicit handling.
 - Retire/remove legacy K3s dispatcher resources only after end-to-end acceptance and rollback review.
+
+
+## Superseded execution model — current status 2026-12-29
+
+<blockquote>
+**Historical / rollback-only. Do not use for normal compatibility execution.**
+</blockquote>
+
+This page documents the former K3s dispatcher/Job architecture. PR #184 moved active orchestration to central GitHub Actions. The API dispatches a workflow through a GitHub App; a GitHub-hosted runner builds `dashboard/worker.Dockerfile` and executes the worker container. The live `eosa-worker-dispatcher` Deployment in namespace `eosa-workers` is intentionally scaled to zero. Do not apply the legacy dispatcher manifest or scale it up for routine validation. The worker implementation and Dockerfile remain active through the GitHub Actions workflow.
+
+See [`compatibility-validation-v1.md`](compatibility-validation-v1.md), [`eosa-architecture.md`](eosa-architecture.md), and decision D-033 for the current contract.

@@ -41,3 +41,8 @@ The current remediation implementation is further specified by PRs #223–#229:
 - Gate evidence uses responsive layouts and wraps long/nested values.
 
 See [Compatibility validation](compatibility-validation-v1.md), [Consolidated EOSA system architecture](eosa-architecture.md), and [Architecture decision register](decisions.md). The current worker's selected-module execution boundary and remaining multi-module coverage gap are explicitly documented there.
+
+
+## Authoritative current-state pointers (2026-12-29)
+
+Use [`eosa-architecture.md`](eosa-architecture.md) for the active runtime topology and implementation boundaries, [`../STATUS.md`](../STATUS.md) for the chronological implementation ledger and current gaps, and [`decisions.md`](decisions.md) for D-033–D-037. The active compatibility path is central GitHub Actions with a hosted runner building the worker container; `k3s-compatibility-workers.md` is historical/rollback-only. Current `main` baseline: `8cafbefa16a0814899768df9c6ed173a77a552bb` (PR #235).

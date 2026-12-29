@@ -81,3 +81,8 @@ The initial implementation will not create cloud resources or operate a provider
 ## Decision consequences
 
 This design favours customer trust, limited data transfer, and simpler initial delivery. It also means customers must provide and maintain the execution environment, and the initial service cannot promise centralised visibility into all customer assessments.
+
+
+## Prototype execution reality — 2026-12-29
+
+Customer-controlled execution remains the product trust-boundary direction, but the current compatibility prototype uses central GitHub Actions and a GitHub-hosted runner. The API/dashboard and PostgreSQL are deployed on K3s; the API dispatches an opaque job ID and the hosted runner builds/runs the isolated worker container. This is not customer-hosted or air-gapped execution and must not be marketed as such. Customer-owned CI execution, private repository credentials, and customer-controlled evidence retention remain future deployment capabilities.

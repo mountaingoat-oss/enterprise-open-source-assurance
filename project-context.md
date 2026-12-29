@@ -269,3 +269,16 @@ Remediation gate cards and nested evidence now wrap long values within responsiv
 - PR #229 merge: `e4b8a0fe57be3d49935e3f6f6ad829de6ba7dbc2`
 
 The normative implementation contract is maintained in `docs/architecture/compatibility-validation-v1.md`, with the system-level summary in `docs/architecture/eosa-architecture.md` and decisions D-029–D-031 in `docs/architecture/decisions.md`.
+
+
+## 2026-12-29 — Authoritative current architecture and implementation state
+
+Reviewed against `main` commit `8cafbefa16a0814899768df9c6ed173a77a552bb` (PR #235). The active compatibility execution path is API → GitHub App workflow dispatch (opaque job ID) → central GitHub Actions → GitHub-hosted runner → build `dashboard/worker.Dockerfile` → isolated worker → terminal `result.json` → separate authenticated API result submission. The API on K3s owns durable job state and PostgreSQL access; the hosted runner/worker does not connect to PostgreSQL. The K3s `eosa-worker-dispatcher` is inactive/rollback-only.
+
+PR #234 fixed compatibility Maven toolchain and OSV finding evidence. PR #235 installed Temurin Java 21 JDK in the worker runtime and verified `java`, `javac`, and Maven. The latest observed validation run `52334579159` passed dependency resolution, conflict checks, selected-module Maven build and 15 unit tests across 3 reports, but fresh OSV reassessment found one advisory for `com.google.guava:guava:33.7.1-jre` (GHSA-xxph-c9ww-hj94 / CVE-2026-102554). This is evidence that the hosted worker executed; it is not a remediation pass.
+
+Maven validation currently captures pre-edit and post-edit effective dependency trees for the selected module using root-reactor `-pl <module> -am`; build/test reporting is selected-module scoped. It does not independently build/test every canonical module association. Maven transitive declaration ownership and shared-owner collateral remain fail-closed when unproven. npm impact/compatibility parity is incomplete; Python, Go, Rust, Yarn and pnpm are discovery-only pending graph collectors.
+
+Occurrence semantics: canonical inventory presence does not establish effective resolution. The graph carries selected/omitted occurrence evidence. A compatibility job requires at least one selected path; an empty selected-path set is rejected before job creation/dispatch. Do not weaken this requirement. For a Kafka-like case where all occurrences are omitted, first inspect the effective Maven dependency tree and mediation evidence; a conflict metadata value is not proof of the selected version.
+
+Operational issue: API OOMKilled behavior during Start Validation and live-vs-manifest memory drift remain a separate investigation. Do not conflate this with HTTP 422 selected-path rejection or blindly apply a manifest that may lower the live limit. See `docs/STATUS.md`, `docs/architecture/eosa-architecture.md`, and decisions D-033–D-037.

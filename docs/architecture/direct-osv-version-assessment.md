@@ -53,3 +53,8 @@ Remaining limitations and follow-up:
 - Continue unit, integration, workflow, and dashboard contract validation as the evaluator and ingestion schema evolve.
 
 For the current end-to-end architecture, see [Consolidated EOSA Architecture](eosa-architecture.md) and [Architecture Decision Register](decisions.md).
+
+
+## Current-state clarification — 2026-12-29
+
+Direct OSV assessment remains bound to the canonical inventory and exact installed package identity/version. It is upstream evidence consumed by Remediation Intelligence and compatibility Gate 1; it does not itself authorize a dependency edit. Candidate versions must be assessed against every bound advisory, and variant-specific OSV fixed events must not be generalized to another Maven classifier/variant without verifying package identity and registry publication. The latest observed compatibility run found one OSV advisory match for `com.google.guava:guava:33.7.1-jre`; that result was not a clean reassessment.

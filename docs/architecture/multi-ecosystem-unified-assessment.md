@@ -38,3 +38,8 @@ Missing identity, unsupported ecosystem, failed query, partial advisory retrieva
 - Cross-stage finalization must continue to validate source identity, package/query coverage, graph references, completeness, dashboard persistence, and manifest integrity.
 
 See [ADR-0001](adr-0001-multi-ecosystem-assessment-architecture.md), [Consolidated EOSA Architecture](eosa-architecture.md), and [Architecture Decision Register](decisions.md).
+
+
+## Current implementation correction — 2026-12-29
+
+Maven and supported npm package-lock v2/v3 graph collection are integrated at the documented levels. Python, Go, Rust, Yarn and pnpm are repository-discovery evidence only; do not describe them as graph-resolved ecosystems. Maven module impact is implemented; npm impact/compatibility parity remains incomplete. Compatibility worker execution is currently Maven selected-module scoped, not complete cross-ecosystem remediation. See `eosa-architecture.md` and `../STATUS.md` for the authoritative matrix.

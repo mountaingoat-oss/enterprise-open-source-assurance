@@ -57,3 +57,8 @@ Each new assessment run generates a fresh initial queue from that run's findings
 ## Non-goals
 
 This module does not automatically determine exploitability, reachability, severity policy, risk acceptance authority, or whether a remediation is sufficient. It does not alter OSV scanner output or claim that a package is safe.
+
+
+## Current platform relationship — 2026-12-29
+
+This document describes the earlier local finding-triage ledger and its state model. The current platform also has assessment-scoped PostgreSQL read models and a separate disposition/remediation lifecycle in the dashboard. Do not conflate scanner observations, advisory version applicability, reviewer disposition, remediation progress, compatibility validation, and verified remediation. Compatibility worker evidence is an input to human review; it does not automatically transition a finding to remediated or verified.

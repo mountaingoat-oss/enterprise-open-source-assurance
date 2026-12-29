@@ -37,3 +37,8 @@ Compatibility-job creation reuses the Dependency Graph Explorer module resolver 
 ## Deferred
 
 Applicability/reachability analysis, SAST, exploitability scoring, container assessment, deployment policy, and runtime validation are deliberately deferred to later milestones.
+
+
+## Current remediation contract — 2026-12-29
+
+Remediation is advisory-driven, not a general upgrade bot. An upgrade candidate is not actionable merely because it is newer or appears in registry discovery. Eligibility requires affected installed-version evidence for the bound advisory, candidate not-affected evidence, a selected/effective dependency occurrence, proven editable declaration/property ownership and bounded collateral scope. Omitted/conflicting occurrences remain evidence and must not be treated as active dependency targets. Compatibility execution now runs through central GitHub Actions; the K3s dispatcher model is superseded. Maven validation remains selected-module scoped, with additional associated-module execution still a gap.

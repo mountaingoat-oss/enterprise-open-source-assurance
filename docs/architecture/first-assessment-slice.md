@@ -53,3 +53,8 @@ The assessment artifact includes raw scanner outputs, the CycloneDX SBOM, packag
 Run **Actions → NiFi Assurance Assessment → Run workflow**. Supply a repository in `owner/name` form and a branch, tag, or commit. Download the `nifi-assessment-<run-id>` artifact to inspect the raw reports and manifest.
 
 Do not run this prototype against private repositories or customer source until the authentication model, evidence handling, runner isolation, and retention model have been reviewed.
+
+
+## Historical milestone status — 2026-12-29
+
+This page documents the initial NiFi assessment slice and is retained as a historical milestone. Its limitations have since been partly addressed by the unified assessment workflow, canonical inventory, direct OSV assessment, graph persistence, dashboard and remediation intelligence. It is not the complete current product specification. Use `unified-nifi-assessment.md`, `eosa-architecture.md`, and `../STATUS.md` for current behavior and remaining gaps.
