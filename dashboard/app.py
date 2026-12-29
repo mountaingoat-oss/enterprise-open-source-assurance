@@ -1624,6 +1624,11 @@ def assessment_package_dependency_paths(assessment_id: str, package_id: str,
 
     # Enumerated graph occurrences are authoritative for the result. Associations
     # are retained as reconciliation evidence and must not hide unassociated edges.
+    # Expand selected downstream edges for display; keep reconciliation counts target-only.
+    from scripts.remediation.dependency_paths import expand_occurrence_descendants
+    descendant_paths = expand_occurrence_descendants(
+        enumeration.get("occurrences", []), graph_inputs, source_commit
+    )
     module_map = {}
     for occurrence in enumeration.get("occurrences", []):
         selector = str(occurrence.get("module_selector") or "")
@@ -1654,6 +1659,7 @@ def assessment_package_dependency_paths(assessment_id: str, package_id: str,
             "occurrence_index": occurrence.get("occurrence_index"),
             "path_complete": bool(occurrence.get("path_complete", True)),
             "association_match": bool(occurrence.get("association_match")),
+            "descendants": descendant_paths.get(str(occurrence.get("occurrence_id") or ""), []),
         })
         if status == "omitted":
             module["status"] = "omitted"
