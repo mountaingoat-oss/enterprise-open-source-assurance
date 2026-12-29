@@ -267,3 +267,14 @@ Fresh OSV reassessment batches versioned SBOM PURLs. If an OSV batch is rejected
 ### Remediation evidence presentation (PRs #227 and #229)
 
 Gate evidence cards use responsive, shrinkable grid tracks. Long Maven coordinates, module paths, nested fields, and diagnostic lists must wrap within their cards without horizontal overflow. The three gate cards use two columns at intermediate widths, with the final card spanning the row, and stack on narrow screens. Presentation changes do not alter gate semantics or make missing evidence pass.
+
+
+## Current implementation status — 2026-12-29
+
+The active runtime is central GitHub Actions, not the legacy K3s dispatcher. The API stores immutable job context and dispatches an opaque job ID through a GitHub App. The hosted runner retrieves the context, builds `dashboard/worker.Dockerfile`, runs the isolated worker, and submits terminal `result.json` to the API in a separate step. The API alone accesses PostgreSQL. The K3s dispatcher remains zero-replica and rollback-only.
+
+The worker includes the Java 21 JDK toolchain merged in PR #235. PR #234 fixed compatibility Maven toolchain and OSV finding evidence. The latest observed run `52334579159` passed dependency resolution, conflict checks, selected-module Maven build and unit tests (3 reports / 15 tests), but failed the fresh security reassessment because one OSV advisory matched `com.google.guava:guava:33.7.1-jre` (GHSA-xxph-c9ww-hj94 / CVE-2026-102554). This is a successful execution with a security gate finding, not a successful remediation.
+
+Current Maven execution scope is selected-module only: pre-edit and candidate effective Maven trees are compared using the same root-reactor command; `-am` builds prerequisites, while application build/test reporting is scoped to the selected module. Other module associations remain evidence/collateral scope but are not all independently built/tested. Do not claim full multi-module validation.
+
+A compatibility request with zero selected dependency paths is rejected by the API before job creation and GitHub dispatch. Omitted/conflicting occurrences remain evidence; inventory presence or a conflict field does not prove effective resolution. Determine the effective Maven tree and advisory relevance before proposing an upgrade. Do not weaken the selected-path guard.
