@@ -34,3 +34,8 @@ Both files are included in the evidence manifest and hashed alongside the raw sc
 3. Inspect parent/child Maven POM relationships and duplicate source-file appearances.
 4. Add ecosystem-aware canonicalisation only with fixture-based tests and documented rules.
 5. Keep unresolved differences visible; do not collapse them into a single coverage percentage.
+
+
+## Current downstream contract — 2026-12-29
+
+Inventory reconciliation now feeds the canonical package population used by direct OSV assessment and dashboard inventory views. Exact PURL identity and source provenance remain important; do not infer effective Maven resolution from inventory membership. A canonical package may have multiple module associations and selected/omitted occurrences. Effective dependency state must be established from graph occurrence and Maven resolution evidence, not by selecting the largest-looking version or interpreting a conflict annotation alone.
