@@ -101,3 +101,8 @@ This writes an adjacent Markdown snapshot.
 The register can contain sensitive vulnerability and remediation information. Keep it in customer-controlled storage with access controls and backups. Do not commit customer registers to this public repository or upload them to the public EOSA assessment workflow.
 
 This prototype uses a local JSON file. It does not provide concurrent-write locking, authenticated reviewer identities, role-based approvals, evidence-reference resolution, cryptographic event signing, or tamper-proof storage. Use a controlled single-writer workflow and protect the register with customer-managed storage and versioned backups. A database-backed service is a later deployment option, not a requirement for the prototype.
+
+
+## Current platform relationship — 2026-12-29
+
+This JSON register CLI is a historical/customer-controlled workflow and is not the persistence implementation for the active K3s dashboard. The current dashboard/API stores assessment, inventory, advisory, graph and remediation evidence in PostgreSQL. Preserve the semantic invariants documented here: absence from a later assessment does not close a finding; disposition and remediation are separate; version correlation is not proof of a fix; only explicit retest evidence can verify remediation. See `eosa-architecture.md` for the active data plane.
