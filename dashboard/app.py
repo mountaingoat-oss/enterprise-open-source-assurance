@@ -1880,6 +1880,7 @@ class CompatibilityResultRequest(BaseModel):
     source_commit: str = Field(min_length=40, max_length=64)
     checks: dict[str, Any]
     evidence: dict[str, Any] = Field(default_factory=dict)
+    remediation_patch: str = Field(default="", max_length=4 * 1024 * 1024)
 
 
 class CompatibilityWorkflowStartRequest(BaseModel):
@@ -2611,11 +2612,23 @@ def submit_worker_result(job_id: str, request: CompatibilityResultRequest, http_
             raise HTTPException(409, "Candidate or source commit does not match the claimed job")
         if len(json.dumps(request.evidence)) > 2_000_000:
             raise HTTPException(413, "Evidence metadata exceeds 2 MiB")
+        patch_bytes = request.remediation_patch.encode("utf-8")
+        if len(patch_bytes) > 4 * 1024 * 1024:
+            raise HTTPException(413, "Validated remediation patch exceeds 4 MiB")
         try:
             result = evaluate_compatibility(request.checks, source_commit=row[1], candidate_version=row[0])
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
         result["evidence"] = request.evidence
+        required_passed = all((result.get("checks", {}).get(name) or {}).get("status") == "passed"
+                              for name in ("advisory_eligibility", "ownership", "execution_integrity",
+                                           "dependency_resolution", "dependency_conflicts", "build", "unit_tests"))
+        if required_passed and patch_bytes:
+            result["remediation_patch"] = request.remediation_patch
+            result["remediation_patch_sha256"] = hashlib.sha256(patch_bytes).hexdigest()
+            result["remediation_patch_bytes"] = len(patch_bytes)
+        elif request.remediation_patch:
+            raise HTTPException(422, "A remediation patch is accepted only when every required compatibility check passed")
         result["worker_execution"] = {"authenticated":True,"source_commit_verified":True}
         # Preserve central workflow traceability when the worker result becomes terminal.
         for key in ("execution_provider", "workflow_run_id", "workflow_run_attempt",
