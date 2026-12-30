@@ -376,8 +376,14 @@ def refresh_dashboard_inventory_read_model(conn, assessment_id: str, array_field
 
 
 
-def rebuild_dependency_path_read_model(conn, assessment_id: str) -> dict:
-    """Atomically rebuild package paths from all currently published graph ecosystems."""
+def rebuild_dependency_path_read_model(
+    conn, assessment_id: str, progress_callback=None
+) -> dict:
+    """Atomically rebuild package paths from all currently published graph ecosystems.
+
+    An optional callback receives structured progress events. The API ingestion
+    path leaves it unset; the backfill CLI uses it for operational logging.
+    """
     if not IS_POSTGRES:
         return {"packages": 0, "graphs": 0}
     inventory = conn.execute(text(
@@ -395,8 +401,6 @@ def rebuild_dependency_path_read_model(conn, assessment_id: str) -> dict:
     generation = hashlib.sha256("|".join(
         f"{eco}:{commit}:{graph.get('schema_version','')}" for eco, commit, graph in graphs
     ).encode()).hexdigest()
-    conn.execute(text("DELETE FROM dependency_path_read_model WHERE assessment_id=:id"),
-                 {"id": assessment_id})
     packages = conn.execute(text("""
         SELECT package_id,package_document FROM dashboard_inventory_packages
         WHERE assessment_id=:id ORDER BY package_id
@@ -405,8 +409,6 @@ def rebuild_dependency_path_read_model(conn, assessment_id: str) -> dict:
     from scripts.remediation.dependency_paths import (
         enumerate_all_package_occurrences, expand_occurrence_descendants,
     )
-    # Fetch all associations in one ordered scan. The previous per-package query
-    # issued thousands of round trips for large inventories.
     association_rows = conn.execute(text("""
         SELECT package_id,module_selector,record_document
         FROM dashboard_inventory_associations
@@ -419,15 +421,45 @@ def rebuild_dependency_path_read_model(conn, assessment_id: str) -> dict:
         associations_by_package[str(associated_package_id)].append({
             "module_selector": str(selector or ""), "record": record,
         })
-    for package_id, raw_package in packages:
+
+    graph_nodes = sum(len(graph.get("nodes", [])) for _, _, graph in graphs)
+    graph_edges = sum(len(graph.get("edges", [])) for _, _, graph in graphs)
+    package_total = len(packages)
+    if progress_callback:
+        progress_callback({
+            "event": "start", "assessment_id": assessment_id,
+            "packages_total": package_total, "associations": len(association_rows),
+            "graphs": len(graphs), "graph_nodes": graph_nodes, "graph_edges": graph_edges,
+        })
+
+    conn.execute(text("DELETE FROM dependency_path_read_model WHERE assessment_id=:id"),
+                 {"id": assessment_id})
+    started = time.perf_counter()
+    enumeration_seconds = 0.0
+    descendant_seconds = 0.0
+    persistence_seconds = 0.0
+    total_occurrences = 0
+    total_descendants = 0
+
+    for package_number, (package_id, raw_package) in enumerate(packages, start=1):
+        package_started = time.perf_counter()
         package = raw_package if isinstance(raw_package, dict) else json.loads(raw_package)
         purl = str(package.get("purl") or "").strip()
         associations = associations_by_package.get(str(package_id), [])
         if graphs:
+            stage_started = time.perf_counter()
             enum = enumerate_all_package_occurrences(str(package_id), purl, associations,
                                                       graphs, source_commit)
+            enumeration_elapsed = time.perf_counter() - stage_started
+            enumeration_seconds += enumeration_elapsed
+
+            stage_started = time.perf_counter()
             descendants = expand_occurrence_descendants(enum["occurrences"], graphs, source_commit)
+            descendant_elapsed = time.perf_counter() - stage_started
+            descendant_seconds += descendant_elapsed
         else:
+            enumeration_elapsed = 0.0
+            descendant_elapsed = 0.0
             enum = {"occurrences": [], "graph_sources": [], "reconciliation": {
                 "complete": False, "truncated": False, "occurrence_count": 0,
                 "direct_count": 0, "transitive_count": 0, "matched_associations": 0,
@@ -435,6 +467,7 @@ def rebuild_dependency_path_read_model(conn, assessment_id: str) -> dict:
                 "unmatched_association_indexes": list(range(len(associations))),
                 "max_occurrences": 500, "max_paths_per_occurrence": 25}}
             descendants = {}
+
         module_map = {}
         for occurrence in enum["occurrences"]:
             selector = str(occurrence.get("module_selector") or "")
@@ -474,6 +507,8 @@ def rebuild_dependency_path_read_model(conn, assessment_id: str) -> dict:
                    "complete": bool(reconciliation.get("complete")),
                    "occurrence_reconciliation": reconciliation,
                    "graph_sources": enum.get("graph_sources", []), "modules": modules}
+
+        stage_started = time.perf_counter()
         conn.execute(text("""INSERT INTO dependency_path_read_model
             (assessment_id,package_id,source_commit,graph_generation,payload,built_at)
             VALUES (:assessment,:package,:commit,:generation,CAST(:payload AS jsonb),CURRENT_TIMESTAMP)
@@ -482,7 +517,46 @@ def rebuild_dependency_path_read_model(conn, assessment_id: str) -> dict:
               payload=EXCLUDED.payload, built_at=CURRENT_TIMESTAMP"""), {
             "assessment": assessment_id, "package": str(package_id), "commit": source_commit,
             "generation": generation, "payload": json.dumps(payload, separators=(",", ":"))})
-    return {"packages": len(packages), "graphs": len(graphs), "generation": generation}
+        persistence_elapsed = time.perf_counter() - stage_started
+        persistence_seconds += persistence_elapsed
+
+        occurrence_count = len(enum["occurrences"])
+        descendant_count = sum(len(item.get("descendants", []))
+                               for module in modules for item in module["paths"])
+        total_occurrences += occurrence_count
+        total_descendants += descendant_count
+        package_elapsed = time.perf_counter() - package_started
+        if progress_callback and package_elapsed >= 2.0:
+            progress_callback({
+                "event": "slow_package", "package_number": package_number,
+                "packages_total": package_total, "package_id": str(package_id),
+                "elapsed_seconds": round(package_elapsed, 3),
+                "enumeration_seconds": round(enumeration_elapsed, 3),
+                "descendant_seconds": round(descendant_elapsed, 3),
+                "persistence_seconds": round(persistence_elapsed, 3),
+            })
+        if progress_callback and (package_number % 25 == 0 or package_number == package_total):
+            elapsed = time.perf_counter() - started
+            progress_callback({
+                "event": "progress", "packages_processed": package_number,
+                "packages_total": package_total, "elapsed_seconds": round(elapsed, 2),
+                "packages_per_second": round(package_number / elapsed, 2) if elapsed else 0,
+                "occurrences": total_occurrences, "descendants": total_descendants,
+            })
+
+    result = {
+        "packages": package_total, "graphs": len(graphs), "generation": generation,
+        "associations": len(association_rows), "graph_nodes": graph_nodes,
+        "graph_edges": graph_edges, "occurrences": total_occurrences,
+        "descendants": total_descendants,
+        "enumeration_seconds": round(enumeration_seconds, 3),
+        "descendant_seconds": round(descendant_seconds, 3),
+        "persistence_seconds": round(persistence_seconds, 3),
+        "elapsed_seconds": round(time.perf_counter() - started, 3),
+    }
+    if progress_callback:
+        progress_callback({"event": "complete", **result})
+    return result
 
 
 def current_user(request:Request):
