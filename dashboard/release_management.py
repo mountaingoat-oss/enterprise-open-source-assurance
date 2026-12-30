@@ -221,19 +221,27 @@ def build_release_router(database: Callable, current_user: Callable, create_bran
                 raise HTTPException(409, "Compatibility job package does not match the selected finding")
             if finding["advisory_id"] and finding["advisory_id"] not in advisory_ids:
                 raise HTTPException(409, "Compatibility job does not contain matching advisory evidence for the selected finding")
-            existing = conn.execute(text("""SELECT assignment_id FROM release_remediations
+            existing = conn.execute(text("""SELECT assignment_id,status FROM release_remediations
                 WHERE release_id=:release AND finding_id=:finding"""),
                 {"release": release_id, "finding": payload.finding_id}).first()
+            if existing and existing[1] != "failed":
+                raise HTTPException(409, "This remediation is already assigned or integrating in the release")
+            assignment_id = existing[0] if existing else str(uuid.uuid4())
             if existing:
-                raise HTTPException(409, "This remediation is already assigned to the release")
-            assignment_id = str(uuid.uuid4())
-            conn.execute(text("""INSERT INTO release_remediations
-                (assignment_id,release_id,finding_id,status,rationale,assigned_by,
-                 compatibility_job_id,candidate_version,validated_source_commit)
-                VALUES(:assignment,:release,:finding,'integrating',:rationale,:user,:job,:candidate,:commit)"""),
-                {"assignment": assignment_id, "release": release_id, "finding": payload.finding_id,
-                 "rationale": payload.rationale.strip(), "user": user, "job": payload.compatibility_job_id,
-                 "candidate": candidate, "commit": source_commit})
+                conn.execute(text("""UPDATE release_remediations SET status='integrating',rationale=:rationale,
+                    assigned_by=:user,compatibility_job_id=:job,candidate_version=:candidate,
+                    validated_source_commit=:commit,integrated_commit_sha=NULL,integration_url=NULL,
+                    integration_error=NULL,assigned_at=CURRENT_TIMESTAMP WHERE assignment_id=:assignment"""),
+                    {"assignment": assignment_id, "rationale": payload.rationale.strip(), "user": user,
+                     "job": payload.compatibility_job_id, "candidate": candidate, "commit": source_commit})
+            else:
+                conn.execute(text("""INSERT INTO release_remediations
+                    (assignment_id,release_id,finding_id,status,rationale,assigned_by,
+                     compatibility_job_id,candidate_version,validated_source_commit)
+                    VALUES(:assignment,:release,:finding,'integrating',:rationale,:user,:job,:candidate,:commit)"""),
+                    {"assignment": assignment_id, "release": release_id, "finding": payload.finding_id,
+                     "rationale": payload.rationale.strip(), "user": user, "job": payload.compatibility_job_id,
+                     "candidate": candidate, "commit": source_commit})
         try:
             integration = integrate_patch_fn(str(release["repository"]), str(release["target_branch"]),
                                              str(source_commit), str(patch), str(patch_digest),
