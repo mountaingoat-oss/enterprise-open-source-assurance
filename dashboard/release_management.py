@@ -157,6 +157,32 @@ def build_release_router(database: Callable, current_user: Callable, create_bran
             items.append(item)
         return {"release": dict(release), "assignments": items}
 
+    @router.get("/validated-compatibility-jobs")
+    def validated_compatibility_jobs(finding_id: str, user: str = Depends(current_user)):
+        with database() as conn:
+            finding = conn.execute(text("SELECT package_name,advisory_id FROM finding_records WHERE finding_id=:id"),
+                                   {"id": finding_id}).mappings().first()
+            if not finding:
+                raise HTTPException(404, "Finding/remediation record not found")
+            rows = conn.execute(text("""SELECT job_id,candidate_version,source_commit,result_document
+                FROM compatibility_jobs WHERE status='passed' ORDER BY created_at DESC LIMIT 500""")).all()
+        matches = []
+        for job_id, candidate, source_commit, document in rows:
+            result = json.loads(document)
+            package = result.get("package") or {}
+            package_name = str(package.get("name") or package.get("package_name") or package.get("artifact_id") or "")
+            advisory_ids = {str(item.get("id") or item.get("advisory_id") or "")
+                            for item in (result.get("advisory_evidence") or []) if isinstance(item, dict)}
+            if package_name and package_name.lower() not in str(finding["package_name"] or "").lower():
+                continue
+            if finding["advisory_id"] and advisory_ids and finding["advisory_id"] not in advisory_ids:
+                continue
+            if not result.get("remediation_patch") or not result.get("remediation_patch_sha256"):
+                continue
+            matches.append({"job_id": job_id, "candidate_version": candidate,
+                            "source_commit": source_commit, "status": "passed"})
+        return {"finding_id": finding_id, "jobs": matches}
+
     @router.post("/{release_id}/assignments", status_code=201)
     def assign_remediation(release_id: str, payload: ReleaseAssignmentCreate,
                            user: str = Depends(current_user)):
