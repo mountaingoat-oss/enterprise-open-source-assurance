@@ -32,6 +32,11 @@ def main() -> int:
                 event["assessment_id"], event["packages_total"], event["associations"],
                 event["graphs"], event["graph_nodes"], event["graph_edges"],
             )
+        elif event_type == "package_started":
+            logging.info(
+                "Starting package %s/%s: package_id=%s",
+                event["package_number"], event["packages_total"], event["package_id"],
+            )
         elif event_type == "progress":
             logging.info(
                 "Backfill progress: %s/%s packages (%.1f%%), %.2f packages/sec, "
