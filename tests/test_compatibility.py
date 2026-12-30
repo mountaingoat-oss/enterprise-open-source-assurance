@@ -39,6 +39,7 @@ class CompatibilityEvaluationTests(unittest.TestCase):
         self.assertFalse(result["recommendation_eligible"])
 
     def test_optional_missing_check_is_warning(self):
+        self.checks["integration_tests"] = {"status": "not_run"}
         result = evaluate_compatibility(self.checks, source_commit=self.commit, candidate_version="1.2.3")
         self.assertEqual(result["status"], "passed_with_warnings")
         self.assertFalse(result["recommendation_eligible"])
