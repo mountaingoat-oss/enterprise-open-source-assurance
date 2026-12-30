@@ -204,3 +204,27 @@ def test_duplicate_repository_branch_is_rejected(tmp_path):
     }
     assert client.post("/api/releases", json=payload).status_code == 201
     assert client.post("/api/releases", json={**payload, "name": "Another name"}).status_code == 409
+
+def test_mixed_case_advisory_ids_match_in_selector_and_assignment(tmp_path):
+    client = make_client(tmp_path)
+    release = create_release(client)
+    # Database findings may retain lowercase IDs while validation evidence is uppercase.
+    from sqlalchemy import create_engine
+    engine = create_engine(f"sqlite:///{tmp_path / 'release-test.sqlite3'}")
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE finding_records SET advisory_id=lower(advisory_id)"))
+
+    jobs = client.get("/api/releases/validated-compatibility-jobs?finding_id=finding-1")
+    assert jobs.status_code == 200
+    assert len(jobs.json()["jobs"]) == 1
+    assert jobs.json()["jobs"][0]["job_id"] == "11111111-1111-4111-8111-111111111111"
+
+    assigned = client.post(f"/api/releases/{release['release_id']}/assignments", json={
+        "finding_id": "finding-1",
+        "compatibility_job_id": "11111111-1111-4111-8111-111111111111",
+        "candidate_version": "3.8.7",
+        "rationale": "Advisory IDs are case-insensitive identifiers",
+    })
+    assert assigned.status_code == 201
+    assert assigned.json()["status"] == "integrated"
+

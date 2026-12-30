@@ -229,7 +229,7 @@ def build_release_router(database: Callable, current_user: Callable, create_bran
                 WHERE lower(package_name)=lower(:package) AND package_version=:version
                   AND COALESCE(advisory_id,'') <> ''"""),
                 {"package": finding["package_name"], "version": finding["package_version"]}).all()
-            required_advisories = {str(row[0]) for row in package_findings}
+            required_advisories = {str(row[0]).strip().upper() for row in package_findings if row[0] and str(row[0]).strip()}
             rows = conn.execute(text("""SELECT job_id,candidate_version,source_commit,status,result_document
                 FROM compatibility_jobs WHERE status IN ('passed','passed_with_warnings') ORDER BY created_at DESC LIMIT 500""")).all()
         matches = []
@@ -317,7 +317,7 @@ def build_release_router(database: Callable, current_user: Callable, create_bran
                 WHERE lower(package_name)=lower(:package) AND package_version=:version
                   AND COALESCE(advisory_id,'') <> ''"""),
                 {"package": finding["package_name"], "version": package_version}).all()
-            required_advisories = {str(row[0]) for row in package_advisories}
+            required_advisories = {str(row[0]).strip().upper() for row in package_advisories if row[0] and str(row[0]).strip()}
             if not required_advisories.issubset(advisory_ids):
                 raise HTTPException(409, "Compatibility job does not contain evidence for every advisory associated with this package version")
             existing = conn.execute(text("""SELECT assignment_id,status FROM release_remediations
