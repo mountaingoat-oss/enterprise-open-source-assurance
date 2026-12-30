@@ -64,6 +64,42 @@ class CompatibilityWorkerUnitTests(unittest.TestCase):
         self.assertEqual(len(diff["module"]["added"]), 1)
         self.assertEqual(len(diff["module"]["removed"]), 1)
 
+    def test_patch_capture_runs_against_live_checkout_and_records_digest(self):
+        import hashlib
+        import subprocess
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True)
+            subprocess.run(["git", "config", "user.name", "EOSA test"], cwd=root, check=True)
+            source = root / "pom.xml"
+            source.write_text("<project><version>1.0.0</version></project>\\n")
+            subprocess.run(["git", "add", "pom.xml"], cwd=root, check=True)
+            subprocess.run(["git", "commit", "-qm", "baseline"], cwd=root, check=True)
+            source_commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+            source.write_text("<project><version>1.1.0</version></project>\\n")
+            checks = {name: {"status": "passed"} for name in (
+                "advisory_eligibility", "ownership", "execution_integrity",
+                "dependency_resolution", "dependency_conflicts", "build", "unit_tests"
+            )}
+            evidence = {}
+            patch_text = worker._capture_remediation_patch(root, source_commit, checks, evidence)
+            self.assertIn("1.1.0", patch_text)
+            self.assertEqual(evidence["remediation_patch"]["sha256"],
+                             hashlib.sha256(patch_text.encode("utf-8")).hexdigest())
+            self.assertEqual(evidence["remediation_patch"]["scope"], "selected_modules_only")
+
+    def test_patch_capture_is_skipped_when_required_gate_did_not_pass(self):
+        checks = {name: {"status": "passed"} for name in (
+            "advisory_eligibility", "ownership", "execution_integrity",
+            "dependency_resolution", "dependency_conflicts", "build", "unit_tests"
+        )}
+        checks["unit_tests"]["status"] = "not_run"
+        evidence = {}
+        with patch.object(worker, "_run", side_effect=AssertionError("diff must not run")):
+            self.assertEqual(worker._capture_remediation_patch(Path("."), "a" * 40, checks, evidence), "")
+        self.assertNotIn("remediation_patch", evidence)
+
     def test_repository_must_be_allowlisted(self):
         with patch.dict(os.environ, {"EOSA_ALLOWED_SOURCE_REPOSITORIES": "mountaingoat-oss/nifi"}):
             self.assertEqual(worker._safe_repo("mountaingoat-oss/nifi"), "mountaingoat-oss/nifi")
