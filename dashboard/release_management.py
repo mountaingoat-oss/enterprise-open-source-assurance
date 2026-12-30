@@ -31,7 +31,7 @@ class ReleaseAssignmentCreate(BaseModel):
     rationale: str = Field(default="", max_length=2000)
 
 
-def build_release_router(database: Callable, current_user: Callable) -> APIRouter:
+def build_release_router(database: Callable, current_user: Callable, create_branch_fn: Callable = create_release_branch) -> APIRouter:
     router = APIRouter(prefix="/api/releases", tags=["release-management"])
 
     with database() as conn:
@@ -92,7 +92,7 @@ def build_release_router(database: Callable, current_user: Callable) -> APIRoute
             if existing:
                 raise HTTPException(409, "A release already exists for this repository and target branch. Open the existing release instead.")
         try:
-            branch_result = create_release_branch(repository, branch, base_commit)
+            branch_result = create_branch_fn(repository, branch, base_commit)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
         except Exception as exc:
