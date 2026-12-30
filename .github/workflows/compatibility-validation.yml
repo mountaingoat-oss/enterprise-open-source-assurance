@@ -306,7 +306,6 @@ jobs:
               "| Remediation | Apply candidate only within proven eligible scope | Pending worker execution |",
               "| Graph comparison | Compare original and candidate dependency graphs | Pending worker execution |",
               "| Compatibility | Build and test associated application modules | Pending worker execution |",
-              "| Security reassessment | Generate fresh SBOM and reassess vulnerabilities | Pending worker execution |",
               "| Result submission | Submit structured evidence to EOSA API | Pending worker execution |",
               "",
               "_This summary is generated before the worker runs. The execution-stage states above are not validation results._",
