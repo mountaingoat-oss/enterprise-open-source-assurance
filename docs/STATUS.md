@@ -146,3 +146,12 @@ PRs #237–#242 established the dependency-path read model and improved backfill
 **Code-path caveat:** this documentation decision does not change application code. Existing calls to `rebuild_dependency_path_read_model` in inventory and normalized-graph finalization remain in place. The manual Job is therefore an operator-controlled rebuild path, not yet a replacement for all synchronous finalization behavior. A future implementation must remove/replace those synchronous calls and add durable, idempotent Job orchestration only after graph-input completion is defined.
 
 See [Dependency-path read-model rebuild Job](DEPENDENCY_PATH_BACKFILL.md).
+
+
+### Release management module — initial implementation
+
+The Release Management workspace introduces a release portfolio in EOSA. A release records a product, source repository, target branch, baseline commit, description, status, and creator. Existing finding/remediation records can be assigned to a release without duplicating the underlying finding record.
+
+Initial scope is deliberately limited to release registration and remediation assignment. It does not write to source repositories, create GitHub pull requests, dispatch compatibility validation, or initiate release reassessment. Those integrations require separate evidence and approval boundaries and are not implied by an assignment.
+
+The first intended release is Apache NiFi Release 1 in `mountaingoat-oss/nifi`, targeting `eosa/release-1`, based on source commit `052c642584c4762ef88ea272d8fbafab3f61fabe`. Assignment status is distinct from validation and integration status; an assigned remediation is not considered validated or merged.
