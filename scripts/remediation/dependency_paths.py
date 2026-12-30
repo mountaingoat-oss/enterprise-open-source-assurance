@@ -241,8 +241,13 @@ def build_occurrence_enumeration_index(
                 continue
             attrs = edge.get("attributes") or {}
             selector = str(attrs.get("module_selector") or "")
-            if edge.get("resolution_status") == "selected" and selector in adjacency_by_module:
-                adjacency_by_module[selector].setdefault(source_id, []).append(target_id)
+            if edge.get("resolution_status") == "selected":
+                # An edge without a module selector historically participates in
+                # each module's selected-path adjacency.
+                target_selectors = [selector] if selector else list(adjacency_by_module)
+                for module_selector in target_selectors:
+                    if module_selector in adjacency_by_module:
+                        adjacency_by_module[module_selector].setdefault(source_id, []).append(target_id)
             target = nodes[target_id]
             package_id = str(target.get("canonical_package_id") or "")
             purl = str(target.get("purl") or "")
