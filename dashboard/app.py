@@ -2971,6 +2971,36 @@ async def finalize_normalized_graph(request: Request):
         "edges": edge_count, "status": "persisted",
     }
 
+@app.post("/api/graphs/normalized/ingest/backfill")
+async def backfill_dependency_path_read_model(request: Request):
+    """Idempotently build dependency-path rows for one already-published assessment."""
+    _verify_graph_ingest_token(request)
+    body = await _read_bounded_json(request, 64 * 1024)
+    assessment_id = str(body.get("assessment_id") or "").strip()
+    if not assessment_id or len(assessment_id) > 120:
+        raise HTTPException(400, "A valid assessment_id is required")
+
+    with database() as conn:
+        assessment = conn.execute(text("""
+            SELECT source_commit FROM assessment_inventory WHERE assessment_id=:id
+        """), {"id": assessment_id}).first()
+        if assessment is None:
+            raise HTTPException(404, "Canonical inventory is unavailable for this assessment")
+        graph_count = conn.execute(text("""
+            SELECT COUNT(*) FROM normalized_graph_snapshots WHERE assessment_id=:id
+        """), {"id": assessment_id}).scalar_one()
+        if not graph_count:
+            raise HTTPException(409, "No normalized dependency graphs are published for this assessment")
+        result = rebuild_dependency_path_read_model(conn, assessment_id)
+
+    return {
+        "assessment_id": assessment_id,
+        "source_commit": str(assessment[0] or ""),
+        "status": "rebuilt",
+        **result,
+    }
+
+
 @app.get("/api/assessments/{assessment_id}/dependency-context/{package_id}")
 def normalized_package_context(assessment_id: str, package_id: str, user: str = Depends(current_user)):
     """Return module membership and selected dependency paths for a canonical package."""
