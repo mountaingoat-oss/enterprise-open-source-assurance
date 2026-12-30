@@ -254,8 +254,15 @@ def build_release_router(database: Callable, current_user: Callable, create_bran
                 raise HTTPException(409, "Compatibility job package does not match the selected finding")
             if str(result.get("source_repository") or "").lower() != str(release["repository"]).lower():
                 raise HTTPException(409, "Compatibility job source repository does not match the release repository")
-            if finding["advisory_id"] and finding["advisory_id"] not in advisory_ids:
-                raise HTTPException(409, "Compatibility job does not contain matching advisory evidence for the selected finding")
+            package_version = conn.execute(text("SELECT package_version FROM finding_records WHERE finding_id=:id"),
+                                           {"id": payload.finding_id}).scalar()
+            package_advisories = conn.execute(text("""SELECT advisory_id FROM finding_records
+                WHERE lower(package_name)=lower(:package) AND package_version=:version
+                  AND COALESCE(advisory_id,'') <> ''"""),
+                {"package": finding["package_name"], "version": package_version}).all()
+            required_advisories = {str(row[0]) for row in package_advisories}
+            if not required_advisories.issubset(advisory_ids):
+                raise HTTPException(409, "Compatibility job does not contain evidence for every advisory associated with this package version")
             existing = conn.execute(text("""SELECT assignment_id,status FROM release_remediations
                 WHERE release_id=:release AND finding_id=:finding"""),
                 {"release": release_id, "finding": payload.finding_id}).first()
