@@ -25,6 +25,10 @@ def make_client(tmp_path, integration_error=None):
             VALUES('finding-1','{}','HIGH','reactor-core','GHSA-example','3.7.18')
         """))
         conn.execute(text("""
+            INSERT INTO finding_records(finding_id,document,severity,package_name,advisory_id,package_version)
+            VALUES('finding-2','{}','MEDIUM','reactor-core','GHSA-example-2','3.7.18')
+        """))
+        conn.execute(text("""
             CREATE TABLE compatibility_jobs (
                 job_id VARCHAR(36) PRIMARY KEY, candidate_version VARCHAR(200),
                 source_commit VARCHAR(64), status VARCHAR(40), result_document TEXT,
@@ -35,7 +39,7 @@ def make_client(tmp_path, integration_error=None):
             "status": "passed",
             "source_repository": "mountaingoat-oss/nifi",
             "package": {"name": "reactor-core"},
-            "advisory_evidence": [{"id": "GHSA-example"}],
+            "advisory_evidence": [{"id": "GHSA-example"}, {"id": "GHSA-example-2"}],
             "remediation_patch": "diff --git a/pom.xml b/pom.xml\n",
             "remediation_patch_sha256": "a" * 64,
         }
@@ -94,6 +98,10 @@ def test_only_passed_compatibility_job_can_integrate(tmp_path):
     jobs = client.get("/api/releases/validated-compatibility-jobs?finding_id=finding-1")
     assert jobs.status_code == 200
     assert jobs.json()["jobs"][0]["candidate_version"] == "3.8.7"
+    packages = client.get("/api/releases/remediation-packages").json()["packages"]
+    reactor = next(item for item in packages if item["package_name"] == "reactor-core")
+    assert reactor["advisory_count"] == 2
+    assert {item["advisory_id"] for item in reactor["advisories"]} == {"GHSA-example", "GHSA-example-2"}
     assigned = client.post(f"/api/releases/{release['release_id']}/assignments", json={
         "finding_id": "finding-1",
         "compatibility_job_id": "11111111-1111-4111-8111-111111111111",
