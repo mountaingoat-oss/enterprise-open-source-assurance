@@ -72,3 +72,90 @@ def create_release_branch(repository: str, branch: str, base_commit: str) -> dic
         response.raise_for_status()
     return {"branch": branch, "sha": actual_sha,
             "url": f"https://github.com/{repository}/tree/{branch}", "created": True}
+
+def integrate_validated_patch(repository: str, branch: str, expected_head: str,
+                              patch: str, patch_sha256: str, candidate_version: str,
+                              assignment_id: str) -> dict[str, Any]:
+    """Apply a previously validated patch only to its exact source branch head.
+
+    The push is non-forced. If the branch moves after the initial check, Git
+    rejects the push rather than overwriting concurrent work.
+    """
+    import base64
+    import hashlib
+    import subprocess
+    import tempfile
+    from pathlib import Path
+
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
+        raise ValueError("Repository must be owner/name")
+    if not re.fullmatch(r"[A-Za-z0-9._/-]+", branch) or branch.startswith("/") or branch.endswith("/"):
+        raise ValueError("Invalid Git branch name")
+    if not re.fullmatch(r"[0-9a-fA-F]{40}", expected_head):
+        raise ValueError("Expected release head must be a full commit SHA")
+    if not patch or len(patch.encode("utf-8")) > 4 * 1024 * 1024:
+        raise ValueError("Validated patch is empty or exceeds the 4 MiB limit")
+    actual_digest = hashlib.sha256(patch.encode("utf-8")).hexdigest()
+    if not re.fullmatch(r"[0-9a-f]{64}", patch_sha256) or actual_digest != patch_sha256:
+        raise ValueError("Validated patch digest does not match its stored content")
+
+    with httpx.Client(timeout=30) as client:
+        token = _token(client)
+    auth = base64.b64encode(("x-access-token:" + token).encode()).decode()
+    git_env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    git_config = ["-c", "http.extraheader=AUTHORIZATION: basic " + auth]
+
+    def run(args: list[str], cwd: Path | None = None) -> str:
+        result = subprocess.run(["git", *git_config, *args], cwd=cwd, env=git_env,
+                                text=True, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, timeout=180, check=False)
+        if result.returncode:
+            raise RuntimeError("Git integration command failed: " + result.stdout[-3000:])
+        return result.stdout.strip()
+
+    with tempfile.TemporaryDirectory(prefix="eosa-release-integration-") as temporary:
+        root = Path(temporary) / "repo"
+        run(["clone", "--no-checkout", "https://github.com/" + repository + ".git", str(root)])
+        run(["fetch", "origin", "refs/heads/" + branch], root)
+        current = run(["rev-parse", "FETCH_HEAD"], root)
+        if current.lower() != expected_head.lower():
+            raise RuntimeError("Release branch moved since compatibility validation: expected "
+                               + expected_head + ", actual " + current + ". Revalidate against the current release head.")
+        run(["checkout", "--detach", current], root)
+        patch_file = Path(temporary) / "validated-remediation.patch"
+        patch_file.write_text(patch, encoding="utf-8")
+        run(["apply", "--check", "--whitespace=error", str(patch_file)], root)
+        run(["apply", "--whitespace=error", str(patch_file)], root)
+        changed = run(["diff", "--name-only"], root).splitlines()
+        if not changed:
+            raise RuntimeError("Validated patch did not change the release checkout")
+        run(["add", "--"] + changed, root)
+        staged = run(["diff", "--cached", "--name-only"], root).splitlines()
+        if staged != changed:
+            raise RuntimeError("Staged integration paths differ from the validated patch paths")
+        run(["-c", "user.name=EOSA Release Integration", "-c",
+             "user.email=eosa-release-integration@users.noreply.github.com",
+             "commit", "-m", "EOSA: remediate dependency to " + candidate_version,
+             "-m", "EOSA assignment: " + assignment_id,
+             "-m", "Validated source commit: " + expected_head], root)
+        commit_sha = run(["rev-parse", "HEAD"], root)
+        # Non-forced push: concurrent branch movement is rejected by GitHub.
+        run(["push", "origin", "HEAD:refs/heads/" + branch], root)
+    with httpx.Client(timeout=30) as client:
+        token = _token(client)
+        response = client.get(
+            f"{API}/repos/{repository}/git/ref/heads/{branch}",
+            headers={"Authorization": f"Bearer {token}",
+                     "Accept": "application/vnd.github+json",
+                     "X-GitHub-Api-Version": "2022-11-28"})
+        response.raise_for_status()
+        verified_head = str(response.json().get("object", {}).get("sha") or "")
+    if verified_head.lower() != commit_sha.lower():
+        raise RuntimeError("GitHub branch verification mismatch after push: expected "
+                           + commit_sha + ", actual " + verified_head)
+    return {"status": "integrated", "repository": repository, "branch": branch,
+            "previous_head_sha": expected_head, "integrated_commit_sha": commit_sha,
+            "verified_branch_head_sha": verified_head,
+            "changed_paths": changed, "patch_sha256": actual_digest,
+            "url": "https://github.com/" + repository + "/commit/" + commit_sha}
+
