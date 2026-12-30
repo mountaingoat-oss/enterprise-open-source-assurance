@@ -1,16 +1,11 @@
-"""Release portfolio and remediation assignment API.
-
-This first release-management slice records release targets and links existing
-finding/remediation records to releases. It deliberately does not write to source
-repositories or dispatch validation/integration workflows.
-"""
+"""Release portfolio and guarded compatibility-validated remediation integration API."""
 from __future__ import annotations
 
 import json
 import uuid
 from typing import Any, Callable
 
-from scripts.remediation.github_releases import create_release_branch
+from scripts.remediation.github_releases import create_release_branch, integrate_validated_patch
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -28,10 +23,12 @@ class ReleaseCreate(BaseModel):
 
 class ReleaseAssignmentCreate(BaseModel):
     finding_id: str = Field(min_length=3, max_length=128)
+    compatibility_job_id: str = Field(min_length=36, max_length=36)
+    candidate_version: str = Field(min_length=1, max_length=200)
     rationale: str = Field(default="", max_length=2000)
 
 
-def build_release_router(database: Callable, current_user: Callable, create_branch_fn: Callable = create_release_branch) -> APIRouter:
+def build_release_router(database: Callable, current_user: Callable, create_branch_fn: Callable = create_release_branch, integrate_patch_fn: Callable = integrate_validated_patch) -> APIRouter:
     router = APIRouter(prefix="/api/releases", tags=["release-management"])
 
     with database() as conn:
@@ -59,9 +56,28 @@ def build_release_router(database: Callable, current_user: Callable, create_bran
                 rationale TEXT NOT NULL DEFAULT '',
                 assigned_by VARCHAR(320) NOT NULL,
                 assigned_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                compatibility_job_id VARCHAR(36),
+                candidate_version VARCHAR(200),
+                validated_source_commit VARCHAR(64),
+                integrated_commit_sha VARCHAR(64),
+                integration_url TEXT,
+                integration_error TEXT,
                 UNIQUE(release_id, finding_id)
             )
         """))
+        columns = (("compatibility_job_id", "VARCHAR(36)"),
+                   ("candidate_version", "VARCHAR(200)"),
+                   ("validated_source_commit", "VARCHAR(64)"),
+                   ("integrated_commit_sha", "VARCHAR(64)"),
+                   ("integration_url", "TEXT"), ("integration_error", "TEXT"))
+        for column, definition in columns:
+            if conn.dialect.name == "postgresql":
+                conn.execute(text("ALTER TABLE release_remediations ADD COLUMN IF NOT EXISTS " + column + " " + definition))
+            else:
+                try:
+                    conn.execute(text("ALTER TABLE release_remediations ADD COLUMN " + column + " " + definition))
+                except Exception:
+                    pass
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_release_remediations_release ON release_remediations(release_id, assigned_at)"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_release_remediations_finding ON release_remediations(finding_id)"))
 
@@ -114,6 +130,33 @@ def build_release_router(database: Callable, current_user: Callable, create_bran
         result["github_branch_created"] = branch_result["created"]
         return {"release": result}
 
+    @router.get("/validated-compatibility-jobs")
+    def validated_compatibility_jobs(finding_id: str, user: str = Depends(current_user)):
+        with database() as conn:
+            finding = conn.execute(text("SELECT package_name,advisory_id FROM finding_records WHERE finding_id=:id"),
+                                   {"id": finding_id}).mappings().first()
+            if not finding:
+                raise HTTPException(404, "Finding/remediation record not found")
+            rows = conn.execute(text("""SELECT job_id,candidate_version,source_commit,result_document
+                FROM compatibility_jobs WHERE status='passed' ORDER BY created_at DESC LIMIT 500""")).all()
+        matches = []
+        for job_id, candidate, source_commit, document in rows:
+            result = json.loads(document)
+            package = result.get("package") or {}
+            package_name = str(package.get("name") or package.get("package_name") or package.get("artifact_id") or "")
+            advisory_ids = {str(item.get("id") or item.get("advisory_id") or "")
+                            for item in (result.get("advisory_evidence") or []) if isinstance(item, dict)}
+            finding_package = str(finding["package_name"] or "").rsplit(":", 1)[-1].strip().lower()
+            if not package_name or package_name.rsplit(":", 1)[-1].strip().lower() != finding_package:
+                continue
+            if finding["advisory_id"] and advisory_ids and finding["advisory_id"] not in advisory_ids:
+                continue
+            if not result.get("remediation_patch") or not result.get("remediation_patch_sha256"):
+                continue
+            matches.append({"job_id": job_id, "candidate_version": candidate,
+                            "source_commit": source_commit, "status": "passed"})
+        return {"finding_id": finding_id, "jobs": matches}
+
     @router.get("/{release_id}")
     def get_release(release_id: str, user: str = Depends(current_user)):
         with database() as conn:
@@ -122,6 +165,8 @@ def build_release_router(database: Callable, current_user: Callable, create_bran
                 raise HTTPException(404, "Release not found")
             assignments = conn.execute(text("""
                 SELECT a.assignment_id,a.finding_id,a.status,a.rationale,a.assigned_by,a.assigned_at,
+                       a.compatibility_job_id,a.candidate_version,a.validated_source_commit,
+                       a.integrated_commit_sha,a.integration_url,a.integration_error,
                        f.package_name,f.package_version,f.advisory_id,f.severity,f.remediation_status,
                        f.document
                 FROM release_remediations a JOIN finding_records f ON f.finding_id=a.finding_id
@@ -142,25 +187,80 @@ def build_release_router(database: Callable, current_user: Callable, create_bran
     def assign_remediation(release_id: str, payload: ReleaseAssignmentCreate,
                            user: str = Depends(current_user)):
         with database() as conn:
-            if not conn.execute(text("SELECT 1 FROM releases WHERE release_id=:id"), {"id": release_id}).first():
+            release = conn.execute(text("SELECT repository,target_branch FROM releases WHERE release_id=:id"),
+                                   {"id": release_id}).mappings().first()
+            if not release:
                 raise HTTPException(404, "Release not found")
-            finding = conn.execute(text("SELECT finding_id FROM finding_records WHERE finding_id=:id"),
-                                   {"id": payload.finding_id}).first()
+            finding = conn.execute(text("""SELECT finding_id,package_name,advisory_id
+                FROM finding_records WHERE finding_id=:id"""), {"id": payload.finding_id}).mappings().first()
             if not finding:
                 raise HTTPException(404, "Finding/remediation record not found")
-            existing = conn.execute(text("""
-                SELECT assignment_id FROM release_remediations
-                WHERE release_id=:release AND finding_id=:finding
-            """), {"release": release_id, "finding": payload.finding_id}).first()
+            job_row = conn.execute(text("""SELECT candidate_version,source_commit,status,result_document
+                FROM compatibility_jobs WHERE job_id=:job"""), {"job": payload.compatibility_job_id}).first()
+            if not job_row:
+                raise HTTPException(404, "Compatibility validation job not found")
+            candidate, source_commit, job_status, result_document = job_row
+            result = json.loads(result_document)
+            if candidate != payload.candidate_version:
+                raise HTTPException(409, "Candidate version does not match the selected compatibility job")
+            if job_status != "passed" or result.get("status") != "passed":
+                raise HTTPException(409, "Only a compatibility job with status passed can be integrated; current status is " + str(job_status))
+            patch = result.get("remediation_patch") or ""
+            patch_digest = result.get("remediation_patch_sha256") or ""
+            if not patch or not patch_digest:
+                raise HTTPException(409, "The compatibility job has no authenticated validated patch; rerun validation with the patch-capture worker")
+            package = result.get("package") or {}
+            package_name = str(package.get("name") or package.get("package_name") or package.get("artifact_id") or "")
+            advisory_ids = {str(item.get("id") or item.get("advisory_id") or "")
+                            for item in (result.get("advisory_evidence") or []) if isinstance(item, dict)}
+            finding_package = str(finding["package_name"] or "").rsplit(":", 1)[-1].strip().lower()
+            if not package_name or package_name.rsplit(":", 1)[-1].strip().lower() != finding_package:
+                raise HTTPException(409, "Compatibility job package does not match the selected finding")
+            if str(result.get("source_repository") or "").lower() != str(release["repository"]).lower():
+                raise HTTPException(409, "Compatibility job source repository does not match the release repository")
+            if finding["advisory_id"] and finding["advisory_id"] not in advisory_ids:
+                raise HTTPException(409, "Compatibility job does not contain matching advisory evidence for the selected finding")
+            existing = conn.execute(text("""SELECT assignment_id,status FROM release_remediations
+                WHERE release_id=:release AND finding_id=:finding"""),
+                {"release": release_id, "finding": payload.finding_id}).first()
+            if existing and existing[1] != "failed":
+                raise HTTPException(409, "This remediation is already assigned or integrating in the release")
+            assignment_id = existing[0] if existing else str(uuid.uuid4())
             if existing:
-                raise HTTPException(409, "This remediation is already assigned to the release")
-            assignment_id = str(uuid.uuid4())
-            conn.execute(text("""
-                INSERT INTO release_remediations(assignment_id,release_id,finding_id,rationale,assigned_by)
-                VALUES(:assignment,:release,:finding,:rationale,:user)
-            """), {"assignment": assignment_id, "release": release_id,
-                   "finding": payload.finding_id, "rationale": payload.rationale.strip(), "user": user})
+                conn.execute(text("""UPDATE release_remediations SET status='integrating',rationale=:rationale,
+                    assigned_by=:user,compatibility_job_id=:job,candidate_version=:candidate,
+                    validated_source_commit=:commit,integrated_commit_sha=NULL,integration_url=NULL,
+                    integration_error=NULL,assigned_at=CURRENT_TIMESTAMP WHERE assignment_id=:assignment"""),
+                    {"assignment": assignment_id, "rationale": payload.rationale.strip(), "user": user,
+                     "job": payload.compatibility_job_id, "candidate": candidate, "commit": source_commit})
+            else:
+                conn.execute(text("""INSERT INTO release_remediations
+                    (assignment_id,release_id,finding_id,status,rationale,assigned_by,
+                     compatibility_job_id,candidate_version,validated_source_commit)
+                    VALUES(:assignment,:release,:finding,'integrating',:rationale,:user,:job,:candidate,:commit)"""),
+                    {"assignment": assignment_id, "release": release_id, "finding": payload.finding_id,
+                     "rationale": payload.rationale.strip(), "user": user, "job": payload.compatibility_job_id,
+                     "candidate": candidate, "commit": source_commit})
+        try:
+            integration = integrate_patch_fn(str(release["repository"]), str(release["target_branch"]),
+                                             str(source_commit), str(patch), str(patch_digest),
+                                             str(candidate), assignment_id)
+        except Exception as exc:
+            with database() as conn:
+                conn.execute(text("""UPDATE release_remediations SET status='failed',integration_error=:error
+                    WHERE assignment_id=:id AND status='integrating'"""),
+                    {"id": assignment_id, "error": str(exc)[:2000]})
+            raise HTTPException(409, "Release integration failed safely: " + str(exc)[:1500]) from exc
+        with database() as conn:
+            conn.execute(text("""UPDATE release_remediations SET status='integrated',
+                integrated_commit_sha=:commit,integration_url=:url,integration_error=NULL
+                WHERE assignment_id=:id AND status='integrating'"""),
+                {"id": assignment_id, "commit": integration["integrated_commit_sha"],
+                 "url": integration["url"]})
         return {"assignment_id": assignment_id, "release_id": release_id,
-                "finding_id": payload.finding_id, "status": "assigned"}
+                "finding_id": payload.finding_id, "candidate_version": candidate,
+                "validated_source_commit": source_commit, "status": "integrated",
+                "integrated_commit_sha": integration["integrated_commit_sha"],
+                "integration_url": integration["url"], "changed_paths": integration["changed_paths"]}
 
     return router

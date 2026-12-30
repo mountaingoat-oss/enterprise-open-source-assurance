@@ -1717,8 +1717,29 @@ def execute(job: dict, state: dict | None = None) -> dict:
                                   else ("npm", ["npm", "--version"]))
         }
     _log("Step 7/7: compatibility checks completed; preparing structured evidence for EOSA.")
+    remediation_patch = ""
+    required = ("advisory_eligibility", "ownership", "execution_integrity",
+                "dependency_resolution", "dependency_conflicts", "build", "unit_tests")
+    if all((checks.get(name) or {}).get("status") == "passed" for name in required):
+        # Preserve the exact, binary-safe patch from the pinned validation checkout.
+        # It is only eligible for later integration when every required gate passed.
+        patch_result = _run(["git", "diff", "--binary", "--no-ext-diff", source_commit, "--"], root, 60, output_limit=None)
+        if patch_result["returncode"] != 0:
+            raise RuntimeError("Could not capture the validated remediation patch: " + patch_result["output"][-2000:])
+        remediation_patch = patch_result["output"]
+        if not remediation_patch.strip():
+            raise RuntimeError("Compatibility gates passed but the worker produced no remediation patch")
+        if len(remediation_patch.encode("utf-8")) > 4 * 1024 * 1024:
+            raise RuntimeError("Validated remediation patch exceeds the 4 MiB integration limit")
+        evidence["remediation_patch"] = {
+            "format": "git-diff-binary-v1",
+            "sha256": hashlib.sha256(remediation_patch.encode("utf-8")).hexdigest(),
+            "bytes": len(remediation_patch.encode("utf-8")),
+            "scope": "selected_modules_only",
+        }
     return {"candidate_version": candidate, "source_commit": source_commit,
-            "checks": checks, "evidence": evidence}
+            "checks": checks, "evidence": evidence,
+            "remediation_patch": remediation_patch}
 
 
 def main() -> int:

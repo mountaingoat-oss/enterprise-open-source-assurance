@@ -1,4 +1,5 @@
 from contextlib import contextmanager
+import json
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -7,98 +8,126 @@ from sqlalchemy import create_engine, text
 from dashboard.release_management import build_release_router
 
 
-def make_client(tmp_path):
+def make_client(tmp_path, integration_error=None):
     engine = create_engine(f"sqlite:///{tmp_path / 'release-test.sqlite3'}")
-
     with engine.begin() as conn:
         conn.execute(text("""
             CREATE TABLE finding_records (
-                finding_id VARCHAR(128) PRIMARY KEY,
-                document JSON,
-                severity VARCHAR(20) NOT NULL DEFAULT '',
-                disposition VARCHAR(40) NOT NULL DEFAULT '',
-                remediation_status VARCHAR(40) NOT NULL DEFAULT '',
-                impact_status VARCHAR(80) NOT NULL DEFAULT '',
-                latest_observation_status VARCHAR(80) NOT NULL DEFAULT '',
-                package_name TEXT NOT NULL DEFAULT '',
-                advisory_id TEXT NOT NULL DEFAULT '',
-                package_version TEXT NOT NULL DEFAULT ''
+                finding_id VARCHAR(128) PRIMARY KEY, document JSON,
+                severity VARCHAR(20) NOT NULL DEFAULT '', disposition VARCHAR(40) NOT NULL DEFAULT '',
+                remediation_status VARCHAR(40) NOT NULL DEFAULT '', impact_status VARCHAR(80) NOT NULL DEFAULT '',
+                latest_observation_status VARCHAR(80) NOT NULL DEFAULT '', package_name TEXT NOT NULL DEFAULT '',
+                advisory_id TEXT NOT NULL DEFAULT '', package_version TEXT NOT NULL DEFAULT ''
             )
         """))
         conn.execute(text("""
             INSERT INTO finding_records(finding_id,document,severity,package_name,advisory_id,package_version)
             VALUES('finding-1','{}','HIGH','reactor-core','GHSA-example','3.7.18')
         """))
+        conn.execute(text("""
+            CREATE TABLE compatibility_jobs (
+                job_id VARCHAR(36) PRIMARY KEY, candidate_version VARCHAR(200),
+                source_commit VARCHAR(64), status VARCHAR(40), result_document TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """))
+        result = {
+            "status": "passed",
+            "source_repository": "mountaingoat-oss/nifi",
+            "package": {"name": "reactor-core"},
+            "advisory_evidence": [{"id": "GHSA-example"}],
+            "remediation_patch": "diff --git a/pom.xml b/pom.xml\n",
+            "remediation_patch_sha256": "a" * 64,
+        }
+        conn.execute(text("""INSERT INTO compatibility_jobs
+            (job_id,candidate_version,source_commit,status,result_document)
+            VALUES(:job,'3.8.7',:commit,'passed',:document)"""),
+            {"job": "11111111-1111-4111-8111-111111111111",
+             "commit": "052c642584c4762ef88ea272d8fbafab3f61fabe",
+             "document": json.dumps(result)})
 
     @contextmanager
     def database():
         with engine.begin() as conn:
             yield conn
 
+    def create_branch(repository, branch, commit):
+        return {"branch": branch, "sha": commit,
+                "url": f"https://github.com/{repository}/tree/{branch}", "created": True}
+
+    def integrate(repository, branch, expected_head, patch, digest, candidate, assignment_id):
+        if integration_error:
+            raise RuntimeError(integration_error)
+        return {"status": "integrated", "integrated_commit_sha": "a" * 40,
+                "url": f"https://github.com/{repository}/commit/" + "a" * 40,
+                "changed_paths": ["pom.xml"]}
+
     app = FastAPI()
-    app.include_router(
-        build_release_router(
-            database,
-            lambda: "reviewer@example.com",
-            lambda repository, branch, commit: {
-                "branch": branch,
-                "sha": commit,
-                "url": f"https://github.com/{repository}/tree/{branch}",
-                "created": True,
-            },
-        )
-    )
+    app.include_router(build_release_router(database, lambda: "reviewer@example.com",
+                                             create_branch, integrate))
     return TestClient(app)
 
 
-def test_release_create_and_list(tmp_path):
-    client = make_client(tmp_path)
+def create_release(client):
     response = client.post("/api/releases", json={
-        "name": "NiFi Release 1",
-        "product": "Apache NiFi",
-        "repository": "mountaingoat-oss/nifi",
-        "target_branch": "eosa/release-1",
+        "name": "NiFi Release 1", "product": "Apache NiFi",
+        "repository": "mountaingoat-oss/nifi", "target_branch": "eosa/release-1",
         "base_commit": "052c642584c4762ef88ea272d8fbafab3f61fabe",
         "description": "Cumulative remediation release",
     })
     assert response.status_code == 201
-    release = response.json()["release"]
+    return response.json()["release"]
+
+
+def test_release_create_and_list(tmp_path):
+    client = make_client(tmp_path)
+    release = create_release(client)
     assert release["target_branch"] == "eosa/release-1"
     listed = client.get("/api/releases").json()["releases"]
     assert len(listed) == 1
     assert listed[0]["assignment_count"] == 0
 
 
-def test_assign_existing_remediation_to_release(tmp_path):
+def test_only_passed_compatibility_job_can_integrate(tmp_path):
     client = make_client(tmp_path)
-    release = client.post("/api/releases", json={
-        "name": "NiFi Release 1",
-        "product": "Apache NiFi",
-        "repository": "mountaingoat-oss/nifi",
-        "target_branch": "eosa/release-1",
-        "base_commit": "052c642584c4762ef88ea272d8fbafab3f61fabe",
-    }).json()["release"]
-    assigned = client.post(f"/api/releases/{release['release_id']}/assignments",
-                           json={"finding_id": "finding-1", "rationale": "Track in release"})
+    release = create_release(client)
+    jobs = client.get("/api/releases/validated-compatibility-jobs?finding_id=finding-1")
+    assert jobs.status_code == 200
+    assert jobs.json()["jobs"][0]["candidate_version"] == "3.8.7"
+    assigned = client.post(f"/api/releases/{release['release_id']}/assignments", json={
+        "finding_id": "finding-1",
+        "compatibility_job_id": "11111111-1111-4111-8111-111111111111",
+        "candidate_version": "3.8.7",
+        "rationale": "Validated candidate",
+    })
     assert assigned.status_code == 201
+    assert assigned.json()["status"] == "integrated"
+    assert assigned.json()["integrated_commit_sha"] == "a" * 40
     detail = client.get(f"/api/releases/{release['release_id']}").json()
-    assert len(detail["assignments"]) == 1
-    assert detail["assignments"][0]["advisory_id"] == "GHSA-example"
-    duplicate = client.post(f"/api/releases/{release['release_id']}/assignments",
-                            json={"finding_id": "finding-1"})
-    assert duplicate.status_code == 409
+    assert detail["assignments"][0]["status"] == "integrated"
+    assert detail["assignments"][0]["candidate_version"] == "3.8.7"
 
+
+def test_integration_failure_is_recorded_and_not_marked_integrated(tmp_path):
+    client = make_client(tmp_path, integration_error="Release branch moved")
+    release = create_release(client)
+    response = client.post(f"/api/releases/{release['release_id']}/assignments", json={
+        "finding_id": "finding-1",
+        "compatibility_job_id": "11111111-1111-4111-8111-111111111111",
+        "candidate_version": "3.8.7",
+    })
+    assert response.status_code == 409
+    detail = client.get(f"/api/releases/{release['release_id']}").json()
+    assert detail["assignments"][0]["status"] == "failed"
+    assert "Release branch moved" in detail["assignments"][0]["integration_error"]
 
 
 def test_duplicate_repository_branch_is_rejected(tmp_path):
     client = make_client(tmp_path)
     payload = {
-        "name": "NiFi Release 1",
-        "product": "Apache NiFi",
-        "repository": "mountaingoat-oss/nifi",
-        "target_branch": "eosa/release-1",
+        "name": "NiFi Release 1", "product": "Apache NiFi",
+        "repository": "mountaingoat-oss/nifi", "target_branch": "eosa/release-1",
         "base_commit": "052c642584c4762ef88ea272d8fbafab3f61fabe",
     }
     assert client.post("/api/releases", json=payload).status_code == 201
-    duplicate = client.post("/api/releases", json={**payload, "name": "Another name"})
-    assert duplicate.status_code == 409
+    assert client.post("/api/releases", json={**payload, "name": "Another name"}).status_code == 409

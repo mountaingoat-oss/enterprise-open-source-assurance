@@ -1880,6 +1880,7 @@ class CompatibilityResultRequest(BaseModel):
     source_commit: str = Field(min_length=40, max_length=64)
     checks: dict[str, Any]
     evidence: dict[str, Any] = Field(default_factory=dict)
+    remediation_patch: str = Field(default="", max_length=4 * 1024 * 1024)
 
 
 class CompatibilityWorkflowStartRequest(BaseModel):
@@ -2422,7 +2423,8 @@ def list_package_compatibility_jobs(assessment_id: str, package_id: str,
         """), {"assessment": assessment_id, "package": package_id}).all()
     return {"assessment_id": assessment_id, "package_id": package_id, "jobs": [
         {"job_id": row[0], "candidate_version": row[1], "source_commit": row[2],
-         "status": row[3], "result": {k:v for k,v in json.loads(row[4]).items() if k != "worker_token_hash"},
+         "status": row[3], "result": {k:v for k,v in json.loads(row[4]).items()
+                                      if k not in {"worker_token_hash", "remediation_patch"}},
          "created_at": str(row[5]), "updated_at": str(row[6])}
         for row in rows
     ]}
@@ -2438,7 +2440,9 @@ def get_compatibility_job(job_id: str, user: str = Depends(current_user)):
         raise HTTPException(404, "Compatibility job not found")
     return {"job_id": row[0], "assessment_id": row[1], "package_id": row[2],
             "candidate_version": row[3], "source_commit": row[4], "status": row[5],
-            "result": {k:v for k,v in json.loads(row[6]).items() if k != "worker_token_hash"}, "created_at": str(row[7]), "updated_at": str(row[8])}
+            "result": {k:v for k,v in json.loads(row[6]).items()
+                       if k not in {"worker_token_hash", "remediation_patch"}},
+            "created_at": str(row[7]), "updated_at": str(row[8])}
 
 
 @app.post("/api/compatibility/jobs/{job_id}/results")
@@ -2611,11 +2615,30 @@ def submit_worker_result(job_id: str, request: CompatibilityResultRequest, http_
             raise HTTPException(409, "Candidate or source commit does not match the claimed job")
         if len(json.dumps(request.evidence)) > 2_000_000:
             raise HTTPException(413, "Evidence metadata exceeds 2 MiB")
+        patch_bytes = request.remediation_patch.encode("utf-8")
+        if len(patch_bytes) > 4 * 1024 * 1024:
+            raise HTTPException(413, "Validated remediation patch exceeds 4 MiB")
         try:
             result = evaluate_compatibility(request.checks, source_commit=row[1], candidate_version=row[0])
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
         result["evidence"] = request.evidence
+        # Retain immutable job identity metadata needed to bind a later release assignment.
+        result["package"] = stored.get("package") or {}
+        result["advisory_evidence"] = stored.get("advisory_evidence") or []
+        result["source_repository"] = stored.get("source_repository")
+        result["assessment_id"] = stored.get("assessment_id")
+        result["package_id"] = stored.get("package_id")
+        result["dependency_context"] = stored.get("worker_dependency_context") or {}
+        required_passed = all((result.get("checks", {}).get(name) or {}).get("status") == "passed"
+                              for name in ("advisory_eligibility", "ownership", "execution_integrity",
+                                           "dependency_resolution", "dependency_conflicts", "build", "unit_tests"))
+        if required_passed and patch_bytes:
+            result["remediation_patch"] = request.remediation_patch
+            result["remediation_patch_sha256"] = hashlib.sha256(patch_bytes).hexdigest()
+            result["remediation_patch_bytes"] = len(patch_bytes)
+        elif request.remediation_patch:
+            raise HTTPException(422, "A remediation patch is accepted only when every required compatibility check passed")
         result["worker_execution"] = {"authenticated":True,"source_commit_verified":True}
         # Preserve central workflow traceability when the worker result becomes terminal.
         for key in ("execution_provider", "workflow_run_id", "workflow_run_attempt",
