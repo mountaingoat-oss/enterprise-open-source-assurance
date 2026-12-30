@@ -442,6 +442,11 @@ def rebuild_dependency_path_read_model(
     total_descendants = 0
 
     for package_number, (package_id, raw_package) in enumerate(packages, start=1):
+        if progress_callback and (package_number == 1 or package_number % 25 == 0):
+            progress_callback({
+                "event": "package_started", "package_number": package_number,
+                "packages_total": package_total, "package_id": str(package_id),
+            })
         package_started = time.perf_counter()
         package = raw_package if isinstance(raw_package, dict) else json.loads(raw_package)
         purl = str(package.get("purl") or "").strip()
