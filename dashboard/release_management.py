@@ -70,15 +70,19 @@ def build_release_router(database: Callable, current_user: Callable, create_bran
                 UNIQUE(release_id, finding_id)
             )
         """))
-        for column, definition in (("compatibility_job_id", "VARCHAR(36)"),
-                                   ("candidate_version", "VARCHAR(200)"),
-                                   ("validated_source_commit", "VARCHAR(64)"),
-                                   ("integrated_commit_sha", "VARCHAR(64)"),
-                                   ("integration_url", "TEXT"), ("integration_error", "TEXT")):
-            try:
-                conn.execute(text("ALTER TABLE release_remediations ADD COLUMN " + column + " " + definition))
-            except Exception:
-                pass
+        columns = (("compatibility_job_id", "VARCHAR(36)"),
+                   ("candidate_version", "VARCHAR(200)"),
+                   ("validated_source_commit", "VARCHAR(64)"),
+                   ("integrated_commit_sha", "VARCHAR(64)"),
+                   ("integration_url", "TEXT"), ("integration_error", "TEXT"))
+        for column, definition in columns:
+            if conn.dialect.name == "postgresql":
+                conn.execute(text("ALTER TABLE release_remediations ADD COLUMN IF NOT EXISTS " + column + " " + definition))
+            else:
+                try:
+                    conn.execute(text("ALTER TABLE release_remediations ADD COLUMN " + column + " " + definition))
+                except Exception:
+                    pass
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_release_remediations_release ON release_remediations(release_id, assigned_at)"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_release_remediations_finding ON release_remediations(finding_id)"))
 
@@ -131,32 +135,6 @@ def build_release_router(database: Callable, current_user: Callable, create_bran
         result["github_branch_created"] = branch_result["created"]
         return {"release": result}
 
-    @router.get("/{release_id}")
-    def get_release(release_id: str, user: str = Depends(current_user)):
-        with database() as conn:
-            release = conn.execute(text("SELECT * FROM releases WHERE release_id=:id"), {"id": release_id}).mappings().first()
-            if not release:
-                raise HTTPException(404, "Release not found")
-            assignments = conn.execute(text("""
-                SELECT a.assignment_id,a.finding_id,a.status,a.rationale,a.assigned_by,a.assigned_at,
-                       a.compatibility_job_id,a.candidate_version,a.validated_source_commit,
-                       a.integrated_commit_sha,a.integration_url,a.integration_error,
-                       f.package_name,f.package_version,f.advisory_id,f.severity,f.remediation_status,
-                       f.document
-                FROM release_remediations a JOIN finding_records f ON f.finding_id=a.finding_id
-                WHERE a.release_id=:id ORDER BY a.assigned_at DESC
-            """), {"id": release_id}).mappings().all()
-        items=[]
-        for row in assignments:
-            item=dict(row)
-            document=item.pop("document",None)
-            if isinstance(document,str):
-                try: document=json.loads(document)
-                except ValueError: document={}
-            item["finding"]=document or {}
-            items.append(item)
-        return {"release": dict(release), "assignments": items}
-
     @router.get("/validated-compatibility-jobs")
     def validated_compatibility_jobs(finding_id: str, user: str = Depends(current_user)):
         with database() as conn:
@@ -182,6 +160,32 @@ def build_release_router(database: Callable, current_user: Callable, create_bran
             matches.append({"job_id": job_id, "candidate_version": candidate,
                             "source_commit": source_commit, "status": "passed"})
         return {"finding_id": finding_id, "jobs": matches}
+
+    @router.get("/{release_id}")
+    def get_release(release_id: str, user: str = Depends(current_user)):
+        with database() as conn:
+            release = conn.execute(text("SELECT * FROM releases WHERE release_id=:id"), {"id": release_id}).mappings().first()
+            if not release:
+                raise HTTPException(404, "Release not found")
+            assignments = conn.execute(text("""
+                SELECT a.assignment_id,a.finding_id,a.status,a.rationale,a.assigned_by,a.assigned_at,
+                       a.compatibility_job_id,a.candidate_version,a.validated_source_commit,
+                       a.integrated_commit_sha,a.integration_url,a.integration_error,
+                       f.package_name,f.package_version,f.advisory_id,f.severity,f.remediation_status,
+                       f.document
+                FROM release_remediations a JOIN finding_records f ON f.finding_id=a.finding_id
+                WHERE a.release_id=:id ORDER BY a.assigned_at DESC
+            """), {"id": release_id}).mappings().all()
+        items=[]
+        for row in assignments:
+            item=dict(row)
+            document=item.pop("document",None)
+            if isinstance(document,str):
+                try: document=json.loads(document)
+                except ValueError: document={}
+            item["finding"]=document or {}
+            items.append(item)
+        return {"release": dict(release), "assignments": items}
 
     @router.post("/{release_id}/assignments", status_code=201)
     def assign_remediation(release_id: str, payload: ReleaseAssignmentCreate,
@@ -215,8 +219,8 @@ def build_release_router(database: Callable, current_user: Callable, create_bran
                             for item in (result.get("advisory_evidence") or []) if isinstance(item, dict)}
             if package_name and package_name.lower() not in str(finding["package_name"] or "").lower():
                 raise HTTPException(409, "Compatibility job package does not match the selected finding")
-            if finding["advisory_id"] and advisory_ids and finding["advisory_id"] not in advisory_ids:
-                raise HTTPException(409, "Compatibility job advisory evidence does not match the selected finding")
+            if finding["advisory_id"] and finding["advisory_id"] not in advisory_ids:
+                raise HTTPException(409, "Compatibility job does not contain matching advisory evidence for the selected finding")
             existing = conn.execute(text("""SELECT assignment_id FROM release_remediations
                 WHERE release_id=:release AND finding_id=:finding"""),
                 {"release": release_id, "finding": payload.finding_id}).first()
