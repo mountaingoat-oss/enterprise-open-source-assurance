@@ -102,3 +102,4 @@ def test_duplicate_repository_branch_is_rejected(tmp_path):
     assert client.post("/api/releases", json=payload).status_code == 201
     duplicate = client.post("/api/releases", json={**payload, "name": "Another name"})
     assert duplicate.status_code == 409
+    assert duplicate.json()["detail"]["release_id"] == client.get("/api/releases").json()["releases"][0]["release_id"]
