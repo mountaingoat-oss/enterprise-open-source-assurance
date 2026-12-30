@@ -208,10 +208,10 @@ def build_release_router(database: Callable, current_user: Callable, create_bran
                   AND COALESCE(advisory_id,'') <> ''"""),
                 {"package": finding["package_name"], "version": finding["package_version"]}).all()
             required_advisories = {str(row[0]) for row in package_findings}
-            rows = conn.execute(text("""SELECT job_id,candidate_version,source_commit,result_document
+            rows = conn.execute(text("""SELECT job_id,candidate_version,source_commit,status,result_document
                 FROM compatibility_jobs WHERE status IN ('passed','passed_with_warnings') ORDER BY created_at DESC LIMIT 500""")).all()
         matches = []
-        for job_id, candidate, source_commit, document in rows:
+        for job_id, candidate, source_commit, job_status, document in rows:
             result = json.loads(document)
             package = result.get("package") or {}
             package_name = str(package.get("name") or package.get("package_name") or package.get("artifact_id") or "")
@@ -222,7 +222,7 @@ def build_release_router(database: Callable, current_user: Callable, create_bran
                 continue
             if not required_advisories.issubset(advisory_ids):
                 continue
-            eligible, _reason = _validated_patch_eligibility(result, "passed_with_warnings" if result.get("status") == "passed_with_warnings" else "passed")
+            eligible, _reason = _validated_patch_eligibility(result, str(job_status))
             if not eligible:
                 continue
             matches.append({"job_id": job_id, "candidate_version": candidate,
