@@ -84,13 +84,13 @@ def build_release_router(database: Callable, current_user: Callable, create_bran
         base_commit = payload.base_commit.strip().lower()
         with database() as conn:
             existing = conn.execute(text("""
-                SELECT release_id FROM releases
+                SELECT release_id, name, repository, target_branch FROM releases
                 WHERE lower(repository)=lower(:repository)
                   AND target_branch=:branch
                 LIMIT 1
             """), {"repository": repository, "branch": branch}).first()
             if existing:
-                raise HTTPException(409, "A release already exists for this repository and target branch. Open the existing release instead.")
+                raise HTTPException(409, {"message": "A release already exists for this repository and target branch.", "release_id": existing.release_id, "release_name": existing.name, "repository": existing.repository, "target_branch": existing.target_branch})
         try:
             branch_result = create_branch_fn(repository, branch, base_commit)
         except ValueError as exc:
