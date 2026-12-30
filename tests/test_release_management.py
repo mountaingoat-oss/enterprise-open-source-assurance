@@ -36,7 +36,7 @@ def make_client(tmp_path):
             yield conn
 
     app = FastAPI()
-    app.include_router(build_release_router(database, lambda: "reviewer@example.com"))
+    app.include_router(build_release_router(database, lambda: "reviewer@example.com",\n        lambda repository, branch, commit: {"branch": branch, "sha": commit, "url": f"https://github.com/{repository}/tree/{branch}", "created": True}))
     return TestClient(app)
 
 
@@ -75,4 +75,19 @@ def test_assign_existing_remediation_to_release(tmp_path):
     assert detail["assignments"][0]["advisory_id"] == "GHSA-example"
     duplicate = client.post(f"/api/releases/{release['release_id']}/assignments",
                             json={"finding_id": "finding-1"})
+    assert duplicate.status_code == 409
+
+
+
+def test_duplicate_repository_branch_is_rejected(tmp_path):
+    client = make_client(tmp_path)
+    payload = {
+        "name": "NiFi Release 1",
+        "product": "Apache NiFi",
+        "repository": "mountaingoat-oss/nifi",
+        "target_branch": "eosa/release-1",
+        "base_commit": "052c642584c4762ef88ea272d8fbafab3f61fabe",
+    }
+    assert client.post("/api/releases", json=payload).status_code == 201
+    duplicate = client.post("/api/releases", json={**payload, "name": "Another name"})
     assert duplicate.status_code == 409
