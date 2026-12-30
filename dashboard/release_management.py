@@ -163,10 +163,15 @@ def build_release_router(database: Callable, current_user: Callable, create_bran
     @router.get("/validated-compatibility-jobs")
     def validated_compatibility_jobs(finding_id: str, user: str = Depends(current_user)):
         with database() as conn:
-            finding = conn.execute(text("SELECT package_name,advisory_id FROM finding_records WHERE finding_id=:id"),
+            finding = conn.execute(text("SELECT package_name,package_version FROM finding_records WHERE finding_id=:id"),
                                    {"id": finding_id}).mappings().first()
             if not finding:
                 raise HTTPException(404, "Finding/remediation record not found")
+            package_findings = conn.execute(text("""SELECT advisory_id FROM finding_records
+                WHERE lower(package_name)=lower(:package) AND package_version=:version
+                  AND COALESCE(advisory_id,'') <> ''"""),
+                {"package": finding["package_name"], "version": finding["package_version"]}).all()
+            required_advisories = {str(row[0]) for row in package_findings}
             rows = conn.execute(text("""SELECT job_id,candidate_version,source_commit,result_document
                 FROM compatibility_jobs WHERE status='passed' ORDER BY created_at DESC LIMIT 500""")).all()
         matches = []
@@ -178,6 +183,8 @@ def build_release_router(database: Callable, current_user: Callable, create_bran
                             for item in (result.get("advisory_evidence") or []) if isinstance(item, dict)}
             finding_package = str(finding["package_name"] or "").rsplit(":", 1)[-1].strip().lower()
             if not package_name or package_name.rsplit(":", 1)[-1].strip().lower() != finding_package:
+                continue
+            if not required_advisories.issubset(advisory_ids):
                 continue
             if not result.get("remediation_patch") or not result.get("remediation_patch_sha256"):
                 continue
