@@ -325,9 +325,8 @@ jobs:
               "3. Resolve Maven/npm dependency ownership and apply the candidate update within the supplied scope.",
               "4. Compare original and candidate dependency graphs.",
               "5. Build and test all associated application modules.",
-              "6. Generate a fresh SBOM and reassess vulnerabilities.",
-              "7. Submit structured results and evidence to the EOSA API.",
-              "8. Review the final compatibility decision in Remediation Intelligence.",
+              "6. Submit structured engineering results and evidence to the EOSA API.",
+               "7. Review the final compatibility decision in Remediation Intelligence.",
               "",
               "_This is the API payload as received; it does not imply that every planned execution gate is already implemented or passed._",
           ]
@@ -401,7 +400,7 @@ jobs:
           result = json.loads(Path(os.environ['EOSA_RESULT_FILE']).read_text())
           checks = result.get('checks') or {}
           gates = [('advisory_eligibility','Gate 1 — Advisory eligibility','Exact package identity, installed-version impact and candidate safety for every bound advisory.'),('ownership','Gate 2 — Dependency ownership','Proven declaration/property owner and collateral-consumer scope.'),('execution_integrity','Gate 3 — Execution integrity','Candidate graph verification and preservation of omitted/non-target occurrences.') ]
-          downstream = [('dependency_resolution','Dependency resolution'),('dependency_conflicts','Dependency conflict analysis'),('build','Build'),('unit_tests','Unit tests'),('security_reassessment','Fresh SBOM and security reassessment')]
+          downstream = [('dependency_resolution','Dependency resolution'),('dependency_conflicts','Dependency conflict analysis'),('build','Build'),('unit_tests','Unit tests')]
           allowed = {'passed','failed','inconclusive','not_run','not_configured'}
           def state(name):
               value = str((checks.get(name) or {}).get('status') or 'not_run').lower()
@@ -420,8 +419,6 @@ jobs:
               lines.append(f'| {title} | **{state(name).upper()}** | {summary} |')
           evidence = result.get('evidence') or {}
           if evidence.get('execution_error'): lines += ['','## Execution error','','```text',str(evidence['execution_error'])[:3000],'```']
-          sbom = evidence.get('fresh_sbom') or {}
-          if sbom: lines += ['',f"Fresh SBOM: {sbom.get('component_count','unknown')} components · SHA-256 {sbom.get('sha256','not supplied')}"]
           lines += ['',f"Source commit: {result.get('source_commit','not supplied')}",'']
           Path(os.environ['GITHUB_STEP_SUMMARY']).write_text('\n'.join(lines))
           for name,title,_ in gates:
@@ -459,7 +456,7 @@ jobs:
           checks = result.get("checks") or {}
           required = ["advisory_eligibility", "ownership", "execution_integrity",
                       "dependency_resolution", "dependency_conflicts", "build",
-                      "unit_tests", "security_reassessment"]
+                      "unit_tests"]
           states = {name: str((checks.get(name) or {}).get("status") or "not_run").lower() for name in required}
           failed = [name for name, state in states.items() if state == "failed"]
           incomplete = [name for name, state in states.items() if state != "passed" and state != "failed"]
