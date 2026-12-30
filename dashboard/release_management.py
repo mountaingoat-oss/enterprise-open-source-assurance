@@ -130,6 +130,36 @@ def build_release_router(database: Callable, current_user: Callable, create_bran
         result["github_branch_created"] = branch_result["created"]
         return {"release": result}
 
+    @router.get("/remediation-packages")
+    def remediation_packages(user: str = Depends(current_user)):
+        with database() as conn:
+            rows = conn.execute(text("""
+                SELECT finding_id,package_name,package_version,advisory_id,severity
+                FROM finding_records
+                WHERE COALESCE(package_name,'') <> ''
+                ORDER BY lower(package_name), package_version, advisory_id
+            """)).mappings().all()
+        groups = {}
+        for row in rows:
+            key = (str(row["package_name"]).strip().lower(), str(row["package_version"] or "").strip())
+            group = groups.setdefault(key, {
+                "package_name": row["package_name"], "installed_version": row["package_version"],
+                "finding_id": row["finding_id"], "finding_ids": [], "advisories": [], "severities": set()
+            })
+            group["finding_ids"].append(row["finding_id"])
+            if row["advisory_id"]:
+                group["advisories"].append({"finding_id": row["finding_id"],
+                    "advisory_id": row["advisory_id"], "severity": row["severity"]})
+            if row["severity"]:
+                group["severities"].add(row["severity"])
+        packages = []
+        for group in groups.values():
+            group["advisories"] = sorted(group["advisories"], key=lambda item: item["advisory_id"])
+            group["advisory_count"] = len(group["advisories"])
+            group["severities"] = sorted(group["severities"])
+            packages.append(group)
+        return {"packages": packages}
+
     @router.get("/validated-compatibility-jobs")
     def validated_compatibility_jobs(finding_id: str, user: str = Depends(current_user)):
         with database() as conn:
@@ -149,12 +179,11 @@ def build_release_router(database: Callable, current_user: Callable, create_bran
             finding_package = str(finding["package_name"] or "").rsplit(":", 1)[-1].strip().lower()
             if not package_name or package_name.rsplit(":", 1)[-1].strip().lower() != finding_package:
                 continue
-            if finding["advisory_id"] and advisory_ids and finding["advisory_id"] not in advisory_ids:
-                continue
             if not result.get("remediation_patch") or not result.get("remediation_patch_sha256"):
                 continue
             matches.append({"job_id": job_id, "candidate_version": candidate,
-                            "source_commit": source_commit, "status": "passed"})
+                            "source_commit": source_commit, "status": "passed",
+                            "advisory_ids": sorted(advisory_ids)})
         return {"finding_id": finding_id, "jobs": matches}
 
     @router.get("/{release_id}")
