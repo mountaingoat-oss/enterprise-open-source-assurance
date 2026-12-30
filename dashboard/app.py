@@ -407,7 +407,7 @@ def rebuild_dependency_path_read_model(
     """), {"id": assessment_id}).all()
     from collections import defaultdict
     from scripts.remediation.dependency_paths import (
-        enumerate_all_package_occurrences, expand_occurrence_descendants,
+        build_occurrence_enumeration_index, enumerate_all_package_occurrences, expand_occurrence_descendants,
     )
     association_rows = conn.execute(text("""
         SELECT package_id,module_selector,record_document
@@ -424,6 +424,7 @@ def rebuild_dependency_path_read_model(
 
     graph_nodes = sum(len(graph.get("nodes", [])) for _, _, graph in graphs)
     graph_edges = sum(len(graph.get("edges", [])) for _, _, graph in graphs)
+    occurrence_index = build_occurrence_enumeration_index(graphs, source_commit) if graphs else []
     package_total = len(packages)
     if progress_callback:
         progress_callback({
@@ -454,7 +455,7 @@ def rebuild_dependency_path_read_model(
         if graphs:
             stage_started = time.perf_counter()
             enum = enumerate_all_package_occurrences(str(package_id), purl, associations,
-                                                      graphs, source_commit)
+                                                      graphs, source_commit, occurrence_index)
             enumeration_elapsed = time.perf_counter() - stage_started
             enumeration_seconds += enumeration_elapsed
 
