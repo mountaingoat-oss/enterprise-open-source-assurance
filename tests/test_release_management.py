@@ -36,7 +36,18 @@ def make_client(tmp_path):
             yield conn
 
     app = FastAPI()
-    app.include_router(build_release_router(database, lambda: "reviewer@example.com",\n        lambda repository, branch, commit: {"branch": branch, "sha": commit, "url": f"https://github.com/{repository}/tree/{branch}", "created": True}))
+    app.include_router(
+        build_release_router(
+            database,
+            lambda: "reviewer@example.com",
+            lambda repository, branch, commit: {
+                "branch": branch,
+                "sha": commit,
+                "url": f"https://github.com/{repository}/tree/{branch}",
+                "created": True,
+            },
+        )
+    )
     return TestClient(app)
 
 
