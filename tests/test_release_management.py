@@ -52,7 +52,7 @@ def make_client(tmp_path, integration_error=None):
                 "advisory_ids": ["GHSA-example", "GHSA-example-2"],
             }],
             "remediation_patch": "diff --git a/pom.xml b/pom.xml\n",
-            "remediation_patch_sha256": "a" * 64,
+            "remediation_patch_sha256": hashlib.sha256("diff --git a/pom.xml b/pom.xml\\n".encode("utf-8")).hexdigest(),
         }
         conn.execute(text("""INSERT INTO compatibility_jobs
             (job_id,candidate_version,source_commit,status,result_document)
