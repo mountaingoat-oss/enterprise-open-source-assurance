@@ -125,3 +125,24 @@ Canonical inventory records package identity/version and module associations. Th
 **Known operational issue:** the API has previously been observed OOMKilled during Start Validation requests, with live deployment resource settings differing from the repository manifest. Treat this as a separate API request/memory investigation; do not conflate it with a deterministic HTTP 422 selected-path rejection. Reconcile live configuration before applying resource manifests.
 
 See [`architecture/eosa-architecture.md`](architecture/eosa-architecture.md) for the authoritative topology and [`architecture/decisions.md`](architecture/decisions.md) for durable decisions and constraints.
+
+
+## 2026-12-30 — Dependency-path read-model operation
+
+The dependency-path read model is now populated and queryable for assessment `51313050530`. The historical/manual Kubernetes Job completed successfully using API image `ec52a08002837e8a0c9d5e904bd189ab47c7e537`.
+
+Observed completed backfill:
+- 2,835 canonical packages and 181,449 package associations.
+- 2 normalized graph ecosystems, 7,088 graph nodes, and 186,954 graph edges.
+- 84,276 occurrences and 67,171 descendants persisted.
+- 1,097.1 seconds total computation (about 18 minutes 17 seconds), with 2.58 packages/second.
+- Computation timing: 94.5 seconds enumeration, 903.5 seconds descendant expansion, and 96.9 seconds persistence.
+- Kubernetes Job reached `Complete 1/1`; logs recorded transaction commit.
+
+PRs #237–#242 established the dependency-path read model and improved backfill execution. PR #242's reusable occurrence-enumeration index materially reduced the enumeration cost in this observed run. Descendant expansion remains the dominant cost (about 82% of measured computation time); do not assume the current duration will scale linearly to substantially larger graphs.
+
+**Operating decision:** use the explicit Kubernetes Job for assessments that need a dependency-path read-model rebuild. Run one assessment at a time, use a validated API image, and verify representative results. There is no automatic per-assessment Job creation or controller at this stage.
+
+**Code-path caveat:** this documentation decision does not change application code. Existing calls to `rebuild_dependency_path_read_model` in inventory and normalized-graph finalization remain in place. The manual Job is therefore an operator-controlled rebuild path, not yet a replacement for all synchronous finalization behavior. A future implementation must remove/replace those synchronous calls and add durable, idempotent Job orchestration only after graph-input completion is defined.
+
+See [Dependency-path read-model rebuild Job](DEPENDENCY_PATH_BACKFILL.md).
