@@ -1,6 +1,7 @@
 """Release portfolio and guarded compatibility-validated remediation integration API."""
 from __future__ import annotations
 
+import hashlib
 import json
 import uuid
 from typing import Any, Callable
@@ -10,6 +11,32 @@ from scripts.remediation.github_releases import create_release_branch, integrate
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import text
+
+
+REQUIRED_REMEDIATION_CHECKS = (
+    "advisory_eligibility", "ownership", "execution_integrity",
+    "dependency_resolution", "dependency_conflicts", "build", "unit_tests",
+)
+
+
+def _validated_patch_eligibility(result: dict[str, Any], job_status: str) -> tuple[bool, str]:
+    """Warnings are acceptable only when every required gate passed and patch integrity holds."""
+    status = str(result.get("status") or job_status or "").lower()
+    if status not in {"passed", "passed_with_warnings"} or job_status not in {"passed", "passed_with_warnings"}:
+        return False, "Validation must be passed or passed_with_warnings."
+    checks = result.get("checks") or {}
+    missing = [name for name in REQUIRED_REMEDIATION_CHECKS
+               if str((checks.get(name) or {}).get("status") or "").lower() != "passed"]
+    if missing:
+        return False, "Required checks are not all passed: " + ", ".join(missing)
+    patch = result.get("remediation_patch") or ""
+    digest = str(result.get("remediation_patch_sha256") or "").lower()
+    if not patch or not digest:
+        return False, "No authenticated validated remediation patch is available; rerun validation with the patch-capture worker."
+    actual = hashlib.sha256(patch.encode("utf-8")).hexdigest()
+    if actual != digest:
+        return False, "Stored remediation patch digest does not match its content."
+    return True, ""
 
 
 class ReleaseCreate(BaseModel):
@@ -181,10 +208,10 @@ def build_release_router(database: Callable, current_user: Callable, create_bran
                   AND COALESCE(advisory_id,'') <> ''"""),
                 {"package": finding["package_name"], "version": finding["package_version"]}).all()
             required_advisories = {str(row[0]) for row in package_findings}
-            rows = conn.execute(text("""SELECT job_id,candidate_version,source_commit,result_document
-                FROM compatibility_jobs WHERE status='passed' ORDER BY created_at DESC LIMIT 500""")).all()
+            rows = conn.execute(text("""SELECT job_id,candidate_version,source_commit,status,result_document
+                FROM compatibility_jobs WHERE status IN ('passed','passed_with_warnings') ORDER BY created_at DESC LIMIT 500""")).all()
         matches = []
-        for job_id, candidate, source_commit, document in rows:
+        for job_id, candidate, source_commit, job_status, document in rows:
             result = json.loads(document)
             package = result.get("package") or {}
             package_name = str(package.get("name") or package.get("package_name") or package.get("artifact_id") or "")
@@ -195,10 +222,12 @@ def build_release_router(database: Callable, current_user: Callable, create_bran
                 continue
             if not required_advisories.issubset(advisory_ids):
                 continue
-            if not result.get("remediation_patch") or not result.get("remediation_patch_sha256"):
+            eligible, _reason = _validated_patch_eligibility(result, str(job_status))
+            if not eligible:
                 continue
             matches.append({"job_id": job_id, "candidate_version": candidate,
-                            "source_commit": source_commit, "status": "passed",
+                            "source_commit": source_commit, "status": result.get("status"),
+                            "warnings": result.get("warnings") or [],
                             "advisory_ids": sorted(advisory_ids)})
         return {"finding_id": finding_id, "jobs": matches}
 
@@ -248,12 +277,11 @@ def build_release_router(database: Callable, current_user: Callable, create_bran
             result = json.loads(result_document)
             if candidate != payload.candidate_version:
                 raise HTTPException(409, "Candidate version does not match the selected compatibility job")
-            if job_status != "passed" or result.get("status") != "passed":
-                raise HTTPException(409, "Only a compatibility job with status passed can be integrated; current status is " + str(job_status))
+            eligible, eligibility_reason = _validated_patch_eligibility(result, str(job_status))
+            if not eligible:
+                raise HTTPException(409, eligibility_reason)
             patch = result.get("remediation_patch") or ""
             patch_digest = result.get("remediation_patch_sha256") or ""
-            if not patch or not patch_digest:
-                raise HTTPException(409, "The compatibility job has no authenticated validated patch; rerun validation with the patch-capture worker")
             package = result.get("package") or {}
             package_name = str(package.get("name") or package.get("package_name") or package.get("artifact_id") or "")
             advisory_ids = {str(item.get("id") or item.get("advisory_id") or "")

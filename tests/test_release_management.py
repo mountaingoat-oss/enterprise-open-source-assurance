@@ -1,4 +1,5 @@
 from contextlib import contextmanager
+import hashlib
 import json
 
 from fastapi import FastAPI
@@ -35,8 +36,13 @@ def make_client(tmp_path, integration_error=None):
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
         """))
+        patch = "diff --git a/pom.xml b/pom.xml\\n"
         result = {
             "status": "passed",
+            "checks": {name: {"status": "passed"} for name in (
+                "advisory_eligibility", "ownership", "execution_integrity",
+                "dependency_resolution", "dependency_conflicts", "build", "unit_tests"
+            )},
             "source_repository": "mountaingoat-oss/nifi",
             "package": {"name": "reactor-core"},
             "advisory_evidence": [{"id": "GHSA-example"}, {"id": "GHSA-example-2"}],
@@ -114,6 +120,60 @@ def test_only_passed_compatibility_job_can_integrate(tmp_path):
     detail = client.get(f"/api/releases/{release['release_id']}").json()
     assert detail["assignments"][0]["status"] == "integrated"
     assert detail["assignments"][0]["candidate_version"] == "3.8.7"
+
+
+def test_passed_with_warnings_is_eligible_when_all_required_checks_pass(tmp_path):
+    client = make_client(tmp_path)
+    release = create_release(client)
+    # Optional integration/API checks may be skipped; required checks must remain passed.
+    # Update both persisted job status and result document to the warning-bearing terminal state.
+    from sqlalchemy import create_engine
+    engine = create_engine(f"sqlite:///{tmp_path / 'release-test.sqlite3'}")
+    with engine.begin() as conn:
+        row = conn.execute(text("SELECT result_document FROM compatibility_jobs WHERE job_id=:id"),
+                           {"id": "11111111-1111-4111-8111-111111111111"}).scalar()
+        result = json.loads(row)
+        result["status"] = "passed_with_warnings"
+        result["warnings"] = ["integration_tests", "api_compatibility"]
+        conn.execute(text("UPDATE compatibility_jobs SET status='passed_with_warnings',result_document=:doc WHERE job_id=:id"),
+                     {"doc": json.dumps(result), "id": "11111111-1111-4111-8111-111111111111"})
+    jobs = client.get("/api/releases/validated-compatibility-jobs?finding_id=finding-1")
+    assert jobs.status_code == 200
+    assert jobs.json()["jobs"][0]["status"] == "passed_with_warnings"
+    assert jobs.json()["jobs"][0]["warnings"] == ["integration_tests", "api_compatibility"]
+    assigned = client.post(f"/api/releases/{release['release_id']}/assignments", json={
+        "finding_id": "finding-1",
+        "compatibility_job_id": "11111111-1111-4111-8111-111111111111",
+        "candidate_version": "3.8.7",
+        "rationale": "Required checks passed; optional checks not run",
+    })
+    assert assigned.status_code == 201
+    assert assigned.json()["status"] == "integrated"
+
+
+def test_passed_with_warnings_is_rejected_if_required_check_did_not_pass(tmp_path):
+    client = make_client(tmp_path)
+    release = create_release(client)
+    from sqlalchemy import create_engine
+    engine = create_engine(f"sqlite:///{tmp_path / 'release-test.sqlite3'}")
+    with engine.begin() as conn:
+        row = conn.execute(text("SELECT result_document FROM compatibility_jobs WHERE job_id=:id"),
+                           {"id": "11111111-1111-4111-8111-111111111111"}).scalar()
+        result = json.loads(row)
+        result["status"] = "passed_with_warnings"
+        result["checks"]["unit_tests"]["status"] = "not_run"
+        conn.execute(text("UPDATE compatibility_jobs SET status='passed_with_warnings',result_document=:doc WHERE job_id=:id"),
+                     {"doc": json.dumps(result), "id": "11111111-1111-4111-8111-111111111111"})
+    jobs = client.get("/api/releases/validated-compatibility-jobs?finding_id=finding-1")
+    assert jobs.status_code == 200
+    assert jobs.json()["jobs"] == []
+    assigned = client.post(f"/api/releases/{release['release_id']}/assignments", json={
+        "finding_id": "finding-1",
+        "compatibility_job_id": "11111111-1111-4111-8111-111111111111",
+        "candidate_version": "3.8.7",
+    })
+    assert assigned.status_code == 409
+    assert "unit_tests" in assigned.json()["detail"]
 
 
 def test_integration_failure_is_recorded_and_not_marked_integrated(tmp_path):
