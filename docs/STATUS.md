@@ -155,3 +155,10 @@ The Release Management workspace introduces a release portfolio in EOSA. A relea
 Initial scope is deliberately limited to release registration and remediation assignment. It does not write to source repositories, create GitHub pull requests, dispatch compatibility validation, or initiate release reassessment. Those integrations require separate evidence and approval boundaries and are not implied by an assignment.
 
 The first intended release is Apache NiFi Release 1 in `mountaingoat-oss/nifi`, targeting `eosa/release-1`, based on source commit `052c642584c4762ef88ea272d8fbafab3f61fabe`. Assignment status is distinct from validation and integration status; an assigned remediation is not considered validated or merged.
+
+
+## Release Management — GitHub branch creation
+
+The Release Management create operation now validates a full 40-character base commit against the specified application repository and creates the requested target branch at that exact commit through the EOSA GitHub App. The API rejects another release record for the same repository and target branch with HTTP 409. The UI links to the resulting GitHub branch. This creates a branch only; it does not push remediation changes, open a pull request, run compatibility validation, or create a GitHub Release/tag.
+
+Operational prerequisite: the EOSA GitHub App installation must include each target application repository and have repository **Contents: read and write** permission. The App's private key and installation ID continue to come from the existing EOSA GitHub App environment configuration. If the App lacks access, release creation fails rather than silently creating a database-only release.
