@@ -269,3 +269,10 @@ No automatic Job creation, controller, queue, or API Kubernetes RBAC is introduc
 **Explicit caveat:** existing synchronous calls to `rebuild_dependency_path_read_model` from inventory and normalized-graph finalization remain in application code. This decision and its documentation do not remove or replace those calls. The manual Job is an operational rebuild path, not yet the sole execution path. A future automation change must define graph-input completion, durable/idempotent scheduling, duplicate suppression, failure/retry behavior, and status visibility before moving all rebuilds out of ingestion finalization.
 
 See [Dependency-path Job runbook](../DEPENDENCY_PATH_BACKFILL.md).
+
+
+## D-039 — Separate compatibility validation from security reassessment
+
+**Status:** Implemented in the compatibility validation contract.
+
+Compatibility validation establishes advisory-specific candidate eligibility, declaration ownership, execution integrity, dependency resolution/conflict behavior, and selected-module build/unit-test results. It does not generate a candidate SBOM or query OSV. Security posture remains independently assessed through the repository/release SBOM and OSV assessment path. Findings from those assessments must be ingested into Remediation Intelligence with assessment and source-commit provenance. A successful compatibility result must never be represented as a security-clean release.
