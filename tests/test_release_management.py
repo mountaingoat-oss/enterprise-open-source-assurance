@@ -228,3 +228,37 @@ def test_mixed_case_advisory_ids_match_in_selector_and_assignment(tmp_path):
     assert assigned.status_code == 201
     assert assigned.json()["status"] == "integrated"
 
+def test_release_branch_migration_preserves_release_and_uses_latest_integrated_commit(tmp_path):
+    client = make_client(tmp_path)
+    release = create_release(client)
+    assigned = client.post(f"/api/releases/{release['release_id']}/assignments", json={
+        "finding_id": "finding-1",
+        "compatibility_job_id": "11111111-1111-4111-8111-111111111111",
+        "candidate_version": "3.8.7",
+    })
+    assert assigned.status_code == 201
+
+    response = client.put(f"/api/releases/{release['release_id']}/branch", json={
+        "target_branch": "eosa/release/2.14.0/eosa-001",
+    })
+    assert response.status_code == 200
+    body = response.json()
+    assert body["previous_branch"] == "eosa/release-1"
+    assert body["target_branch"] == "eosa/release/2.14.0/eosa-001"
+    assert body["source_commit"] == "a" * 40
+    assert body["changed"] is True
+
+    detail = client.get(f"/api/releases/{release['release_id']}").json()
+    assert detail["release"]["target_branch"] == "eosa/release/2.14.0/eosa-001"
+    assert detail["assignments"][0]["status"] == "integrated"
+    assert detail["assignments"][0]["integrated_commit_sha"] == "a" * 40
+
+
+def test_release_branch_migration_rejects_nonstandard_name(tmp_path):
+    client = make_client(tmp_path)
+    release = create_release(client)
+    response = client.put(f"/api/releases/{release['release_id']}/branch", json={
+        "target_branch": "release-2",
+    })
+    assert response.status_code == 422
+
