@@ -14,13 +14,16 @@ class CompatibilityEvaluationTests(unittest.TestCase):
             "dependency_conflicts": {"status": "passed"},
             "build": {"status": "passed"},
             "unit_tests": {"status": "passed"},
-            "security_reassessment": {"status": "passed"},
+            "integration_tests": {"status": "passed"},
+            "api_compatibility": {"status": "passed"},
         }
 
     def test_all_required_checks_pass(self):
         result = evaluate_compatibility(self.checks, source_commit=self.commit, candidate_version="1.2.3")
-        self.assertEqual(result["status"], "passed_with_warnings")
-        self.assertFalse(result["recommendation_eligible"])
+        self.assertEqual(result["status"], "passed")
+        self.assertTrue(result["recommendation_eligible"])
+        self.assertNotIn("security_reassessment", result["required_checks"])
+        self.assertNotIn("security_reassessment", result["checks"])
         self.assertIsNone(result["recommendation"])
 
     def test_failed_required_check_fails(self):
@@ -36,6 +39,7 @@ class CompatibilityEvaluationTests(unittest.TestCase):
         self.assertFalse(result["recommendation_eligible"])
 
     def test_optional_missing_check_is_warning(self):
+        self.checks["integration_tests"] = {"status": "not_run"}
         result = evaluate_compatibility(self.checks, source_commit=self.commit, candidate_version="1.2.3")
         self.assertEqual(result["status"], "passed_with_warnings")
         self.assertFalse(result["recommendation_eligible"])

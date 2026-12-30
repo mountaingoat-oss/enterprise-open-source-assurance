@@ -16,7 +16,6 @@ REQUIRED_CHECKS = (
     "dependency_conflicts",
     "build",
     "unit_tests",
-    "security_reassessment",
 )
 OPTIONAL_CHECKS = ("integration_tests", "api_compatibility")
 ALLOWED_RESULTS = {"passed", "failed", "not_run", "not_configured", "inconclusive"}

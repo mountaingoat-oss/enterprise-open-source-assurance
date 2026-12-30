@@ -2,7 +2,8 @@
 
 Runs in an isolated Docker container on a GitHub Actions hosted runner. It checks
 out a pinned source revision, enforces remediation gates, applies and verifies a
-candidate update, builds/tests the project, reassesses security, and submits evidence.
+candidate update, builds/tests the project, and submits engineering evidence.
+Security assessment is performed separately from compatibility validation.
 """
 from __future__ import annotations
 
@@ -1708,33 +1709,14 @@ def execute(job: dict, state: dict | None = None) -> dict:
         else:
             raise RuntimeError(f"Unsupported package ecosystem: {ecosystem}")
 
-        _log("Step 6/7: generating the selected-module candidate SBOM and reassessing its dependency closure against OSV.")
-        sbom_path = Path(temporary) / "candidate-sbom.cdx.json"
-        if ecosystem in {"maven", "mvn"} or str(package.get("purl") or "").startswith("pkg:maven/"):
-            selected_scope_components = _selected_module_sbom_components(candidate_graph, selected_modules)
-            sbom, sbom_meta = _fresh_sbom(root, sbom_path, extra_components=selected_scope_components)
-            evidence["security_reassessment_scope"] = {
-                "mode": "selected_remediation_modules_only",
-                "selected_modules": [item["module_path"] for item in selected_modules],
-                "associated_omitted_conflicting_modules_excluded": [
-                    item["module_path"] for item in associated_modules
-                    if item["module_path"] not in {selected["module_path"] for selected in selected_modules}
-                ],
-                "component_count": len(sbom.get("components") or []),
-            }
-        else:
-            sbom, sbom_meta = _fresh_sbom(root, sbom_path, extra_components=resolved_components or None)
-        osv_report, security_check = _osv_reassess(sbom.get("components") or [])
-        checks["security_reassessment"] = security_check
-        evidence["fresh_sbom"] = sbom_meta
-        evidence["osv_reassessment"] = osv_report
+        _log("Step 6/6: compatibility checks completed; preparing structured engineering evidence for EOSA.")
         evidence["tool_versions"] = {
             name: _run(command, root, 30)["output"].strip()[:500]
-            for name, command in (("git", ["git", "--version"]), ("syft", ["syft", "version"]),
+            for name, command in (("git", ["git", "--version"]),
                                   ("maven", ["mvn", "-version"]) if ecosystem.startswith("maven")
                                   else ("npm", ["npm", "--version"]))
         }
-    _log("Step 7/7: compatibility checks and security reassessment completed; preparing structured evidence for EOSA.")
+    _log("Step 7/7: compatibility checks completed; preparing structured evidence for EOSA.")
     return {"candidate_version": candidate, "source_commit": source_commit,
             "checks": checks, "evidence": evidence}
 
@@ -1757,7 +1739,6 @@ def main() -> int:
             "dependency_conflicts": _check("not_run", "Conflict analysis did not run."),
             "build": _check("not_run", "Build did not run."),
             "unit_tests": _check("not_run", "Tests did not run."),
-            "security_reassessment": _check("not_run", "Fresh SBOM/security reassessment did not run."),
         }
         for name, value in defaults.items():
             checks.setdefault(name, value)

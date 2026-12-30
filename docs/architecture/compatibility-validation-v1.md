@@ -54,7 +54,7 @@ Preparation and reporting are orchestration concerns. The worker owns the actual
 4. **Gate 2 — dependency ownership and collateral scope.** Resolve the actual declaration/property owner for every selected, affected occurrence. Identify all modules/paths/occurrences controlled by each owner, including omitted or advisory-unaffected consumers. Preflight every owner and collateral impact before the first source edit. If any selected occurrence lacks a proven owner, or collateral impact cannot be bounded and accepted, stop without partial edits.
 5. **Apply candidate and Gate 3 — execution integrity.** Apply only the proven owner change(s). Resolve the candidate dependency graph and verify the intended version in every target occurrence. Preserve omitted, unaffected and context-only occurrences; explain expected changes separately from unintended conflicts. A dependency path proves presence, not edit ownership.
 6. **Build and test.** Build all affected modules and run meaningful tests. Missing, skipped, or non-representative test evidence is not a pass.
-7. **Fresh security reassessment.** Generate a fresh candidate SBOM and reassess it against current security data/policy. Preserve baseline and candidate evidence and distinguish fixed, remaining, newly introduced and unassessed findings.
+7. **Separate security assessment.** Compatibility validation does not run a fresh SBOM/OSV assessment. Security posture is assessed through the repository/release assessment workflow and its findings are surfaced independently in Remediation Intelligence.
 8. **Write terminal result.** Worker writes one structured `result.json` containing per-check status, summaries and supporting evidence. If execution stops early, completed gate outcomes/evidence remain intact; only checks not reached are `not_run`. Exceptions must not reset prior results.
 9. **Submit after execution.** A separate GitHub Actions step submits the terminal JSON to the authenticated EOSA result endpoint. The worker itself does not call the API. Submission success means EOSA accepted the result document; it does not mean the remediation passed.
 10. **Publish and enforce.** Actions publishes the authoritative result summary and downloadable evidence artifact, then enforces the aggregate. A failed check fails; any missing, not-run, not-configured, unknown or inconclusive required check means inconclusive/not approved. All required checks passing means eligible for human review only.
@@ -123,7 +123,6 @@ The terminal result must carry, at minimum:
 - Candidate edit/diff evidence and before/after resolved graph evidence.
 - Dependency resolution and conflict analysis, including expected vs unexpected changes.
 - Build/test commands, exit outcomes, module coverage and meaningful test evidence.
-- Fresh candidate SBOM identity/digest and security reassessment outcome.
 - Per-check status/summary, execution stop point, timestamps/tool versions where available.
 
 Evidence integrity (hashes/signatures) does not by itself prove evidence correctness or coverage.
@@ -143,7 +142,7 @@ Evidence integrity (hashes/signatures) does not by itself prove evidence correct
 - Resolve Maven transitive ownership and shared-property collateral analysis for the NiFi reference case.
 - Expand equivalent occurrence-aware ownership and validation to npm and other ecosystems only after collectors and evidence contracts support them.
 - Harden callback authentication (GitHub OIDC verification), private-repository access, egress restrictions, interrupted-run recovery and artifact retention.
-- Add meaningful module-level tests and fresh SBOM/security reassessment; do not treat a successful workflow, build or dependency update as proof of compatibility.
+- Add meaningful module-level tests. Security assessment remains separate; a successful compatibility workflow is not proof that the release is security-clean.
 - Preserve human approval; EOSA must never auto-merge, accept risk or close findings solely from automated checks.
 
 
@@ -209,16 +208,10 @@ This is a selected-module baseline capture, not a rediscovery of remediation tar
 The Remediation Intelligence gate cards use responsive, shrinkable grid tracks. Evidence key/value rows, nested lists and long Maven coordinates/module paths must wrap within the available card width; descendants must not impose intrinsic minimum widths that cause horizontal overflow. At intermediate widths, render two gate columns with the third card spanning the row; on narrow viewports, render one column and stack evidence labels above values. Keep evidence readable and selectable rather than clipping it in a horizontally scrolling inner region.
 
 
-#### Selected-module build/test reactor scope and OSV batch isolation
+#### Selected-module build/test reactor scope
 
-For Maven remediation, build and unit-test validation must use the pinned repository root POM with `-pl <selected-module> -am`. Invoking Maven against the nested module POM with `-am` does not select the repository reactor and can cause sibling SNAPSHOT dependencies to be looked up in the local/remote repository rather than built from source. The reactor build may compile required prerequisite modules, while the reported build/test result and Surefire reports are scoped to the selected application module.
+Compatibility validation is limited to advisory eligibility, ownership, execution integrity, dependency resolution/conflicts, selected-module build and unit-test evidence. It does not generate a candidate SBOM or query OSV. Fresh security assessments are performed independently and their results are ingested into Remediation Intelligence.
 
-Fresh OSV reassessment batches versioned SBOM PURLs. If a batch is rejected with HTTP 400, EOSA recursively bisects that batch to isolate malformed or unsupported individual PURLs, while continuing queries for valid components. Individual rejected PURLs are recorded with version and response detail; any rejected component or remaining transport/protocol error keeps security reassessment inconclusive. A partial set of successful queries must never be reported as a clean security pass.
-
-
-## 2026-12-28 implementation update — Maven Gate 2/3 correctness and execution scope
-
-This section records the implementation merged through PRs #223–#228. It supersedes any earlier wording that implies the assessment graph itself is the effective Maven before/after comparison baseline, or that every associated application module is currently built and tested by the worker.
 
 ### Gate 2 — distinguish upstream version provenance from the consumer edit point (PR #223)
 
@@ -258,11 +251,10 @@ The current worker contract requires its Maven execution scope to equal the sele
 
 Other canonical module associations, including omitted/conflicting occurrences, remain important immutable assessment evidence and must not be discarded from the remediation workbench. However, the current worker does **not** yet claim that every associated application module is independently rebuilt and tested. Shared-owner collateral analysis and explicit validation of additional affected modules remain required before EOSA can claim complete multi-module remediation coverage. This is a known limitation, not a pass.
 
-### Build/test and fresh OSV reassessment hardening (PR #228)
+### Build/test hardening (PR #228)
 
-Maven build and unit-test commands use the repository root POM and `-pl <selected-module> -am`; invoking a nested module POM in isolation can cause sibling reactor SNAPSHOT dependencies to be resolved from a repository rather than built from source. Prerequisite reactor projects may be compiled, but the reported application build/test result is scoped to the selected module.
+Selected-module Maven builds and tests are part of compatibility validation. Fresh OSV reassessment is a separate assessment activity and is not part of the compatibility job.
 
-Fresh OSV reassessment batches versioned SBOM PURLs. If an OSV batch is rejected with HTTP 400, EOSA recursively bisects it to isolate invalid/unsupported individual PURLs while continuing to query valid components. Rejected components and remaining transport/protocol failures are recorded and keep reassessment inconclusive. Partial successful queries must never be represented as a clean security pass.
 
 ### Remediation evidence presentation (PRs #227 and #229)
 
