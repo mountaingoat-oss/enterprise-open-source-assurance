@@ -1,9 +1,4 @@
-"""Release portfolio and remediation assignment API.
-
-This first release-management slice records release targets and links existing
-finding/remediation records to releases. It deliberately does not write to source
-repositories or dispatch validation/integration workflows.
-"""
+"""Release portfolio and guarded compatibility-validated remediation integration API."""
 from __future__ import annotations
 
 import json
