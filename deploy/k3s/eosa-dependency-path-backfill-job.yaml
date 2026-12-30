@@ -1,0 +1,66 @@
+# One-off historical dependency-path backfill.
+# Render with envsubst after exporting API_IMAGE and ASSESSMENT_ID.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: eosa-dependency-path-backfill
+  namespace: eosa-api
+  labels:
+    app.kubernetes.io/name: eosa-dependency-path-backfill
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 21600
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: eosa-dependency-path-backfill
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: backfill
+          image: ${API_IMAGE}
+          imagePullPolicy: IfNotPresent
+          command:
+            - python
+            - -m
+            - scripts.remediation.dependency_path_backfill
+            - --assessment-id
+            - ${ASSESSMENT_ID}
+          env:
+            # The CLI imports the shared application module for its DB engine
+            # and canonical rebuild function; it does not start an HTTP server.
+            - name: AUTH_DISABLED
+              value: "true"
+            - name: DB_HOST
+              value: eosa-postgres.eosa-postgres.svc.cluster.local
+            - name: DB_PORT
+              value: "5432"
+            - name: DB_NAME
+              valueFrom:
+                secretKeyRef:
+                  name: eosa-postgres-secret
+                  key: POSTGRES_DB
+            - name: DB_USER
+              valueFrom:
+                secretKeyRef:
+                  name: eosa-postgres-secret
+                  key: POSTGRES_USER
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: eosa-postgres-secret
+                  key: POSTGRES_PASSWORD
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "1"
+              memory: 3Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            runAsUser: 10001
+            capabilities:
+              drop: ["ALL"]
