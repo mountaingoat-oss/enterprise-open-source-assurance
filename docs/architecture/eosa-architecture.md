@@ -106,6 +106,16 @@ dashboard/app.py is the FastAPI application. It serves static dashboard workspac
 
 dashboard/inventory_read_model.py provides relational package/advisory read paths. The PostgreSQL read model has package, module-association, observation, finding, query-outcome, and metadata tables. It is populated from retained assessment documents by a separate bounded backfill process. Backfill must preserve source assessment documents and reconcile row counts before processing additional assessments.
 
+### Dependency-path read-model rebuild — current operating model
+
+The dependency-path read model is derived from the assessment's canonical inventory associations and normalized graph snapshots. The API endpoint `POST /api/graphs/normalized/ingest/backfill` returns HTTP 410; a long-running rebuild must not be initiated through that synchronous HTTP endpoint.
+
+For now, operators can run `deploy/k3s/eosa-dependency-path-backfill-job.yaml` for one assessment using a validated API image. The Job runs the canonical CLI/rebuild implementation in a separate pod, uses the existing PostgreSQL secret, processes one assessment in one transaction, and is manually re-created for each assessment by deleting the prior Job with the stable name. There is no automatic Job controller or API-to-Kubernetes dispatch for dependency-path rebuilds.
+
+**Important implementation boundary:** the current application still invokes `rebuild_dependency_path_read_model` from inventory and normalized-graph finalization. Those synchronous calls have not yet been removed. The manual Job is therefore an available operator-controlled rebuild path; it does not yet make all normal ingestion finalization asynchronous. Moving all rebuilds to Jobs requires a separate code change covering durable/idempotent scheduling and detection that all expected graph inputs for an assessment have arrived.
+
+The observed rebuild for assessment `51313050530` processed 2,835 packages, 181,449 associations, 84,276 occurrences and 67,171 descendants in about 18 minutes 17 seconds. Descendant expansion accounted for about 82% of computation time. This is one observed NiFi assessment, not a universal performance guarantee. See [the Job runbook](../DEPENDENCY_PATH_BACKFILL.md) and the 2026-12-30 entry in [project status](../STATUS.md).
+
 ### Finding disposition and remediation lifecycle — platform domain workflow
 
 Scanner/OSV observations are separate from reviewer disposition and remediation progress.
