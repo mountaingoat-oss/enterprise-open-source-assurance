@@ -19,6 +19,28 @@ REQUIRED_REMEDIATION_CHECKS = (
 )
 
 
+def _advisory_ids_from_evidence(evidence: Any) -> set[str]:
+    """Collect every advisory identifier retained in canonical package evidence."""
+    identifiers: set[str] = set()
+    if not isinstance(evidence, list):
+        return identifiers
+    for item in evidence:
+        if not isinstance(item, dict):
+            continue
+        for key in ("id", "advisory_id"):
+            value = item.get(key)
+            if isinstance(value, str) and value.strip():
+                identifiers.add(value.strip().upper())
+        values = item.get("advisory_ids") or []
+        if isinstance(values, (list, tuple, set)):
+            for value in values:
+                if isinstance(value, dict):
+                    value = value.get("id") or value.get("advisory_id")
+                if isinstance(value, str) and value.strip():
+                    identifiers.add(value.strip().upper())
+    return identifiers
+
+
 def _validated_patch_eligibility(result: dict[str, Any], job_status: str) -> tuple[bool, str]:
     """Warnings are acceptable only when every required gate passed and patch integrity holds."""
     status = str(result.get("status") or job_status or "").lower()
@@ -215,8 +237,7 @@ def build_release_router(database: Callable, current_user: Callable, create_bran
             result = json.loads(document)
             package = result.get("package") or {}
             package_name = str(package.get("name") or package.get("package_name") or package.get("artifact_id") or "")
-            advisory_ids = {str(item.get("id") or item.get("advisory_id") or "")
-                            for item in (result.get("advisory_evidence") or []) if isinstance(item, dict)}
+            advisory_ids = _advisory_ids_from_evidence(result.get("advisory_evidence"))
             finding_package = str(finding["package_name"] or "").rsplit(":", 1)[-1].strip().lower()
             if not package_name or package_name.rsplit(":", 1)[-1].strip().lower() != finding_package:
                 continue
@@ -284,8 +305,7 @@ def build_release_router(database: Callable, current_user: Callable, create_bran
             patch_digest = result.get("remediation_patch_sha256") or ""
             package = result.get("package") or {}
             package_name = str(package.get("name") or package.get("package_name") or package.get("artifact_id") or "")
-            advisory_ids = {str(item.get("id") or item.get("advisory_id") or "")
-                            for item in (result.get("advisory_evidence") or []) if isinstance(item, dict)}
+            advisory_ids = _advisory_ids_from_evidence(result.get("advisory_evidence"))
             finding_package = str(finding["package_name"] or "").rsplit(":", 1)[-1].strip().lower()
             if not package_name or package_name.rsplit(":", 1)[-1].strip().lower() != finding_package:
                 raise HTTPException(409, "Compatibility job package does not match the selected finding")
