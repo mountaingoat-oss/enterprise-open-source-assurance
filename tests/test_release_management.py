@@ -33,6 +33,7 @@ def make_client(tmp_path, integration_error=None):
         """))
         result = {
             "status": "passed",
+            "source_repository": "mountaingoat-oss/nifi",
             "package": {"name": "reactor-core"},
             "advisory_evidence": [{"id": "GHSA-example"}],
             "remediation_patch": "diff --git a/pom.xml b/pom.xml\n",
