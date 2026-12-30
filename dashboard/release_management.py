@@ -10,6 +10,8 @@ import json
 import uuid
 from typing import Any, Callable
 
+from scripts.remediation.github_releases import create_release_branch
+
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import text
@@ -77,6 +79,25 @@ def build_release_router(database: Callable, current_user: Callable) -> APIRoute
 
     @router.post("", status_code=201)
     def create_release(payload: ReleaseCreate, user: str = Depends(current_user)):
+        repository = payload.repository.strip()
+        branch = payload.target_branch.strip()
+        base_commit = payload.base_commit.strip().lower()
+        with database() as conn:
+            existing = conn.execute(text("""
+                SELECT release_id FROM releases
+                WHERE lower(repository)=lower(:repository)
+                  AND target_branch=:branch
+                LIMIT 1
+            """), {"repository": repository, "branch": branch}).first()
+            if existing:
+                raise HTTPException(409, "A release already exists for this repository and target branch. Open the existing release instead.")
+        try:
+            branch_result = create_release_branch(repository, branch, base_commit)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(502, f"GitHub branch creation failed: {exc}") from exc
+
         release_id = str(uuid.uuid4())
         with database() as conn:
             conn.execute(text("""
@@ -84,11 +105,14 @@ def build_release_router(database: Callable, current_user: Callable) -> APIRoute
                     base_commit,description,created_by)
                 VALUES(:id,:name,:product,:repository,:branch,:commit,:description,:user)
             """), {"id": release_id, "name": payload.name.strip(), "product": payload.product.strip(),
-                   "repository": payload.repository.strip(), "branch": payload.target_branch.strip(),
-                   "commit": payload.base_commit.strip(), "description": payload.description.strip(),
+                   "repository": repository, "branch": branch,
+                   "commit": base_commit, "description": payload.description.strip(),
                    "user": user})
             row = conn.execute(text("SELECT * FROM releases WHERE release_id=:id"), {"id": release_id}).mappings().one()
-        return {"release": dict(row)}
+        result = dict(row)
+        result["github_branch_url"] = branch_result["url"]
+        result["github_branch_created"] = branch_result["created"]
+        return {"release": result}
 
     @router.get("/{release_id}")
     def get_release(release_id: str, user: str = Depends(current_user)):
