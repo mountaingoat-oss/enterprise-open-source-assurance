@@ -18,6 +18,7 @@ from scripts.finding_register import new_register, ingest_observations, stable_f
 from dashboard.inventory_read_model import inventory_page, advisory_page
 from scripts.remediation.compatibility import evaluate_compatibility
 from scripts.remediation.github_actions import dispatch_compatibility_workflow
+from dashboard.release_management import build_release_router
 
 STATIC_DIR=Path(__file__).parent/"static"
 DATABASE_URL=os.environ.get("DATABASE_URL","")
@@ -570,6 +571,8 @@ def current_user(request:Request):
     email=request.session.get("user_email")
     if not email: raise HTTPException(401,"Authentication required")
     return str(email)
+
+app.include_router(build_release_router(database, current_user))
 
 @app.get("/login",response_class=HTMLResponse)
 async def login():
