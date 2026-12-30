@@ -130,13 +130,57 @@ def build_release_router(database: Callable, current_user: Callable, create_bran
         result["github_branch_created"] = branch_result["created"]
         return {"release": result}
 
+    @router.get("/remediation-packages")
+    def remediation_packages(release_id: str | None = None, user: str = Depends(current_user)):
+        with database() as conn:
+            rows = conn.execute(text("""
+                SELECT finding_id,package_name,package_version,advisory_id,severity
+                FROM finding_records
+                WHERE COALESCE(package_name,'') <> ''
+                ORDER BY lower(package_name), package_version, advisory_id
+            """)).mappings().all()
+        groups = {}
+        for row in rows:
+            key = (str(row["package_name"]).strip().lower(), str(row["package_version"] or "").strip())
+            group = groups.setdefault(key, {
+                "package_name": row["package_name"], "installed_version": row["package_version"],
+                "finding_id": row["finding_id"], "finding_ids": [], "advisories": [], "severities": set()
+            })
+            group["finding_ids"].append(row["finding_id"])
+            if row["advisory_id"]:
+                group["advisories"].append({"finding_id": row["finding_id"],
+                    "advisory_id": row["advisory_id"], "severity": row["severity"]})
+            if row["severity"]:
+                group["severities"].add(row["severity"])
+        assigned_keys = set()
+        if release_id:
+            with database() as conn:
+                assigned_rows = conn.execute(text("""SELECT f.package_name,f.package_version
+                    FROM release_remediations a JOIN finding_records f ON f.finding_id=a.finding_id
+                    WHERE a.release_id=:release AND a.status IN ('integrating','integrated')"""),
+                    {"release": release_id}).all()
+            assigned_keys = {(str(row[0]).strip().lower(), str(row[1] or "").strip()) for row in assigned_rows}
+        packages = []
+        for key, group in groups.items():
+            group["advisories"] = sorted(group["advisories"], key=lambda item: item["advisory_id"])
+            group["advisory_count"] = len(group["advisories"])
+            group["severities"] = sorted(group["severities"])
+            group["assigned"] = key in assigned_keys
+            packages.append(group)
+        return {"packages": packages}
+
     @router.get("/validated-compatibility-jobs")
     def validated_compatibility_jobs(finding_id: str, user: str = Depends(current_user)):
         with database() as conn:
-            finding = conn.execute(text("SELECT package_name,advisory_id FROM finding_records WHERE finding_id=:id"),
+            finding = conn.execute(text("SELECT package_name,package_version FROM finding_records WHERE finding_id=:id"),
                                    {"id": finding_id}).mappings().first()
             if not finding:
                 raise HTTPException(404, "Finding/remediation record not found")
+            package_findings = conn.execute(text("""SELECT advisory_id FROM finding_records
+                WHERE lower(package_name)=lower(:package) AND package_version=:version
+                  AND COALESCE(advisory_id,'') <> ''"""),
+                {"package": finding["package_name"], "version": finding["package_version"]}).all()
+            required_advisories = {str(row[0]) for row in package_findings}
             rows = conn.execute(text("""SELECT job_id,candidate_version,source_commit,result_document
                 FROM compatibility_jobs WHERE status='passed' ORDER BY created_at DESC LIMIT 500""")).all()
         matches = []
@@ -149,12 +193,13 @@ def build_release_router(database: Callable, current_user: Callable, create_bran
             finding_package = str(finding["package_name"] or "").rsplit(":", 1)[-1].strip().lower()
             if not package_name or package_name.rsplit(":", 1)[-1].strip().lower() != finding_package:
                 continue
-            if finding["advisory_id"] and advisory_ids and finding["advisory_id"] not in advisory_ids:
+            if not required_advisories.issubset(advisory_ids):
                 continue
             if not result.get("remediation_patch") or not result.get("remediation_patch_sha256"):
                 continue
             matches.append({"job_id": job_id, "candidate_version": candidate,
-                            "source_commit": source_commit, "status": "passed"})
+                            "source_commit": source_commit, "status": "passed",
+                            "advisory_ids": sorted(advisory_ids)})
         return {"finding_id": finding_id, "jobs": matches}
 
     @router.get("/{release_id}")
@@ -218,8 +263,15 @@ def build_release_router(database: Callable, current_user: Callable, create_bran
                 raise HTTPException(409, "Compatibility job package does not match the selected finding")
             if str(result.get("source_repository") or "").lower() != str(release["repository"]).lower():
                 raise HTTPException(409, "Compatibility job source repository does not match the release repository")
-            if finding["advisory_id"] and finding["advisory_id"] not in advisory_ids:
-                raise HTTPException(409, "Compatibility job does not contain matching advisory evidence for the selected finding")
+            package_version = conn.execute(text("SELECT package_version FROM finding_records WHERE finding_id=:id"),
+                                           {"id": payload.finding_id}).scalar()
+            package_advisories = conn.execute(text("""SELECT advisory_id FROM finding_records
+                WHERE lower(package_name)=lower(:package) AND package_version=:version
+                  AND COALESCE(advisory_id,'') <> ''"""),
+                {"package": finding["package_name"], "version": package_version}).all()
+            required_advisories = {str(row[0]) for row in package_advisories}
+            if not required_advisories.issubset(advisory_ids):
+                raise HTTPException(409, "Compatibility job does not contain evidence for every advisory associated with this package version")
             existing = conn.execute(text("""SELECT assignment_id,status FROM release_remediations
                 WHERE release_id=:release AND finding_id=:finding"""),
                 {"release": release_id, "finding": payload.finding_id}).first()
