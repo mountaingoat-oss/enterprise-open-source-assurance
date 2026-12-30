@@ -151,7 +151,8 @@ def build_release_router(database: Callable, current_user: Callable, create_bran
             package_name = str(package.get("name") or package.get("package_name") or package.get("artifact_id") or "")
             advisory_ids = {str(item.get("id") or item.get("advisory_id") or "")
                             for item in (result.get("advisory_evidence") or []) if isinstance(item, dict)}
-            if package_name and package_name.lower() not in str(finding["package_name"] or "").lower():
+            finding_package = str(finding["package_name"] or "").rsplit(":", 1)[-1].strip().lower()
+            if not package_name or package_name.rsplit(":", 1)[-1].strip().lower() != finding_package:
                 continue
             if finding["advisory_id"] and advisory_ids and finding["advisory_id"] not in advisory_ids:
                 continue
@@ -217,8 +218,11 @@ def build_release_router(database: Callable, current_user: Callable, create_bran
             package_name = str(package.get("name") or package.get("package_name") or package.get("artifact_id") or "")
             advisory_ids = {str(item.get("id") or item.get("advisory_id") or "")
                             for item in (result.get("advisory_evidence") or []) if isinstance(item, dict)}
-            if package_name and package_name.lower() not in str(finding["package_name"] or "").lower():
+            finding_package = str(finding["package_name"] or "").rsplit(":", 1)[-1].strip().lower()
+            if not package_name or package_name.rsplit(":", 1)[-1].strip().lower() != finding_package:
                 raise HTTPException(409, "Compatibility job package does not match the selected finding")
+            if str(result.get("source_repository") or "").lower() != str(release["repository"]).lower():
+                raise HTTPException(409, "Compatibility job source repository does not match the release repository")
             if finding["advisory_id"] and finding["advisory_id"] not in advisory_ids:
                 raise HTTPException(409, "Compatibility job does not contain matching advisory evidence for the selected finding")
             existing = conn.execute(text("""SELECT assignment_id,status FROM release_remediations
