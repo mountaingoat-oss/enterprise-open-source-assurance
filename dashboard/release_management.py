@@ -1,0 +1,142 @@
+"""Release portfolio and remediation assignment API.
+
+This first release-management slice records release targets and links existing
+finding/remediation records to releases. It deliberately does not write to source
+repositories or dispatch validation/integration workflows.
+"""
+from __future__ import annotations
+
+import json
+import uuid
+from typing import Any, Callable
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy import text
+
+
+class ReleaseCreate(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+    product: str = Field(min_length=2, max_length=200)
+    repository: str = Field(min_length=3, max_length=300)
+    target_branch: str = Field(min_length=1, max_length=200)
+    base_commit: str = Field(min_length=7, max_length=64)
+    description: str = Field(default="", max_length=4000)
+
+
+class ReleaseAssignmentCreate(BaseModel):
+    finding_id: str = Field(min_length=3, max_length=128)
+    rationale: str = Field(default="", max_length=2000)
+
+
+def build_release_router(database: Callable, current_user: Callable) -> APIRouter:
+    router = APIRouter(prefix="/api/releases", tags=["release-management"])
+
+    with database() as conn:
+        conn.execute(text("""
+            CREATE TABLE IF NOT EXISTS releases (
+                release_id VARCHAR(36) PRIMARY KEY,
+                name VARCHAR(120) NOT NULL,
+                product VARCHAR(200) NOT NULL,
+                repository VARCHAR(300) NOT NULL,
+                target_branch VARCHAR(200) NOT NULL,
+                base_commit VARCHAR(64) NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                status VARCHAR(40) NOT NULL DEFAULT 'planning',
+                created_by VARCHAR(320) NOT NULL,
+                created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+        """))
+        conn.execute(text("""
+            CREATE TABLE IF NOT EXISTS release_remediations (
+                assignment_id VARCHAR(36) PRIMARY KEY,
+                release_id VARCHAR(36) NOT NULL REFERENCES releases(release_id) ON DELETE CASCADE,
+                finding_id VARCHAR(128) NOT NULL REFERENCES finding_records(finding_id) ON DELETE CASCADE,
+                status VARCHAR(40) NOT NULL DEFAULT 'assigned',
+                rationale TEXT NOT NULL DEFAULT '',
+                assigned_by VARCHAR(320) NOT NULL,
+                assigned_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(release_id, finding_id)
+            )
+        """))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_release_remediations_release ON release_remediations(release_id, assigned_at)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_release_remediations_finding ON release_remediations(finding_id)"))
+
+    @router.get("")
+    def list_releases(user: str = Depends(current_user)):
+        with database() as conn:
+            rows = conn.execute(text("""
+                SELECT r.release_id, r.name, r.product, r.repository, r.target_branch,
+                       r.base_commit, r.description, r.status, r.created_by, r.created_at,
+                       COUNT(a.assignment_id) AS assignment_count
+                FROM releases r LEFT JOIN release_remediations a ON a.release_id=r.release_id
+                GROUP BY r.release_id ORDER BY r.created_at DESC
+            """)).mappings().all()
+        return {"releases": [dict(row) for row in rows]}
+
+    @router.post("", status_code=201)
+    def create_release(payload: ReleaseCreate, user: str = Depends(current_user)):
+        release_id = str(uuid.uuid4())
+        with database() as conn:
+            conn.execute(text("""
+                INSERT INTO releases(release_id,name,product,repository,target_branch,
+                    base_commit,description,created_by)
+                VALUES(:id,:name,:product,:repository,:branch,:commit,:description,:user)
+            """), {"id": release_id, "name": payload.name.strip(), "product": payload.product.strip(),
+                   "repository": payload.repository.strip(), "branch": payload.target_branch.strip(),
+                   "commit": payload.base_commit.strip(), "description": payload.description.strip(),
+                   "user": user})
+            row = conn.execute(text("SELECT * FROM releases WHERE release_id=:id"), {"id": release_id}).mappings().one()
+        return {"release": dict(row)}
+
+    @router.get("/{release_id}")
+    def get_release(release_id: str, user: str = Depends(current_user)):
+        with database() as conn:
+            release = conn.execute(text("SELECT * FROM releases WHERE release_id=:id"), {"id": release_id}).mappings().first()
+            if not release:
+                raise HTTPException(404, "Release not found")
+            assignments = conn.execute(text("""
+                SELECT a.assignment_id,a.finding_id,a.status,a.rationale,a.assigned_by,a.assigned_at,
+                       f.package_name,f.package_version,f.advisory_id,f.severity,f.remediation_status,
+                       f.document
+                FROM release_remediations a JOIN finding_records f ON f.finding_id=a.finding_id
+                WHERE a.release_id=:id ORDER BY a.assigned_at DESC
+            """), {"id": release_id}).mappings().all()
+        items=[]
+        for row in assignments:
+            item=dict(row)
+            document=item.pop("document",None)
+            if isinstance(document,str):
+                try: document=json.loads(document)
+                except ValueError: document={}
+            item["finding"]=document or {}
+            items.append(item)
+        return {"release": dict(release), "assignments": items}
+
+    @router.post("/{release_id}/assignments", status_code=201)
+    def assign_remediation(release_id: str, payload: ReleaseAssignmentCreate,
+                           user: str = Depends(current_user)):
+        with database() as conn:
+            if not conn.execute(text("SELECT 1 FROM releases WHERE release_id=:id"), {"id": release_id}).first():
+                raise HTTPException(404, "Release not found")
+            finding = conn.execute(text("SELECT finding_id FROM finding_records WHERE finding_id=:id"),
+                                   {"id": payload.finding_id}).first()
+            if not finding:
+                raise HTTPException(404, "Finding/remediation record not found")
+            existing = conn.execute(text("""
+                SELECT assignment_id FROM release_remediations
+                WHERE release_id=:release AND finding_id=:finding
+            """), {"release": release_id, "finding": payload.finding_id}).first()
+            if existing:
+                raise HTTPException(409, "This remediation is already assigned to the release")
+            assignment_id = str(uuid.uuid4())
+            conn.execute(text("""
+                INSERT INTO release_remediations(assignment_id,release_id,finding_id,rationale,assigned_by)
+                VALUES(:assignment,:release,:finding,:rationale,:user)
+            """), {"assignment": assignment_id, "release": release_id,
+                   "finding": payload.finding_id, "rationale": payload.rationale.strip(), "user": user})
+        return {"assignment_id": assignment_id, "release_id": release_id,
+                "finding_id": payload.finding_id, "status": "assigned"}
+
+    return router
