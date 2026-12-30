@@ -381,16 +381,36 @@ def expand_occurrence_descendants(occurrences: list[dict[str, Any]],
                                  graph_rows: list[tuple[str, str, dict[str, Any]]],
                                  source_commit: str,
                                  limit: int = MAX_PATHS_PER_OCCURRENCE) -> dict[str, list[dict[str, Any]]]:
-    """Return selected downstream dependency paths without inflating target occurrence counts."""
+    """Return selected downstream paths using one adjacency index per module.
+
+    Descendant results are memoized by ecosystem/module/start node so repeated
+    occurrences sharing a dependency node do not repeat the same graph traversal.
+    """
     result: dict[str, list[dict[str, Any]]] = {}
     for ecosystem, graph_commit, graph in graph_rows:
         if str(graph_commit).lower() != source_commit.lower():
             raise ValueError("Normalized dependency graph commit differs from assessment source commit")
         nodes = {str(n.get("node_id")): n for n in graph.get("nodes", [])
                  if isinstance(n, dict) and n.get("node_id")}
-        edges = [e for e in graph.get("edges", []) if isinstance(e, dict)]
         modules = {str(m.get("module_path") or ""): m for m in graph.get("modules", [])
                    if isinstance(m, dict)}
+        adjacency_by_module: dict[str, dict[str, list[dict[str, Any]]]] = {}
+        for edge in graph.get("edges", []):
+            if not isinstance(edge, dict):
+                continue
+            attrs = edge.get("attributes") or {}
+            selector = str(attrs.get("module_selector") or "")
+            status = str(edge.get("resolution_status") or attrs.get("resolution_status") or "selected")
+            src = str(edge.get("from_node_id") or "")
+            dst = str(edge.get("to_node_id") or "")
+            if status != "selected" or src not in nodes or dst not in nodes:
+                continue
+            adjacency_by_module.setdefault(selector, {}).setdefault(src, []).append(edge)
+        for adjacency in adjacency_by_module.values():
+            for outgoing in adjacency.values():
+                outgoing.sort(key=lambda edge: str(edge.get("to_node_id") or ""))
+
+        cache: dict[tuple[str, str], list[dict[str, Any]]] = {}
         for occurrence in occurrences:
             if str(occurrence.get("ecosystem") or "").lower() != str(ecosystem).lower():
                 continue
@@ -400,41 +420,37 @@ def expand_occurrence_descendants(occurrences: list[dict[str, Any]],
             start = str(occurrence["nodes"][-1].get("node_id") or "")
             if start not in nodes:
                 continue
-            adjacency: dict[str, list[dict[str, Any]]] = {}
-            for edge in edges:
-                attrs = edge.get("attributes") or {}
-                if str(attrs.get("module_selector") or selector) != selector:
-                    continue
-                status = str(edge.get("resolution_status") or attrs.get("resolution_status") or "selected")
-                if status != "selected":
-                    continue
-                src, dst = str(edge.get("from_node_id") or ""), str(edge.get("to_node_id") or "")
-                if src in nodes and dst in nodes:
-                    adjacency.setdefault(src, []).append(edge)
-            queue = deque([(start, [start])])
-            descendants = []
-            seen = set()
-            explored = 0
-            while queue and len(descendants) < limit:
-                current, path = queue.popleft()
-                explored += 1
-                if explored > MAX_PATH_STATES:
-                    break
-                for edge in sorted(adjacency.get(current, []), key=lambda e: str(e.get("to_node_id") or "")):
-                    child = str(edge.get("to_node_id") or "")
-                    if not child or child in path:
-                        continue
-                    next_path = path + [child]
-                    if tuple(next_path) in seen:
-                        continue
-                    seen.add(tuple(next_path))
-                    descendants.append({
-                        "nodes": [_node_evidence(nodes[nid]) for nid in next_path[1:]],
-                        "scope": (edge.get("attributes") or {}).get("scope"),
-                        "resolution_status": "selected",
-                        "edge_id": edge.get("edge_id"),
-                    })
-                    queue.append((child, next_path))
-            if descendants:
-                result[str(occurrence.get("occurrence_id") or "")] = descendants
+            key = (selector, start)
+            if key not in cache:
+                adjacency = adjacency_by_module.get(selector, {})
+                queue = deque([(start, [start])])
+                descendants = []
+                seen = set()
+                explored = 0
+                while queue and len(descendants) < limit:
+                    current, path = queue.popleft()
+                    explored += 1
+                    if explored > MAX_PATH_STATES:
+                        break
+                    for edge in adjacency.get(current, []):
+                        child = str(edge.get("to_node_id") or "")
+                        if not child or child in path:
+                            continue
+                        next_path = path + [child]
+                        path_key = tuple(next_path)
+                        if path_key in seen:
+                            continue
+                        seen.add(path_key)
+                        descendants.append({
+                            "nodes": [_node_evidence(nodes[nid]) for nid in next_path[1:]],
+                            "scope": (edge.get("attributes") or {}).get("scope"),
+                            "resolution_status": "selected",
+                            "edge_id": edge.get("edge_id"),
+                        })
+                        queue.append((child, next_path))
+                        if len(descendants) >= limit:
+                            break
+                cache[key] = descendants
+            if cache[key]:
+                result[str(occurrence.get("occurrence_id") or "")] = cache[key]
     return result
