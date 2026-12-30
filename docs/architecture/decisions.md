@@ -187,7 +187,7 @@ Scope is an occurrence/edge property, not a property inferred from a package or 
 ## D-028 — Ordered remediation gates and one terminal evidence submission
 **Status:** Implemented in PRs #206 and #207; real-job end-to-end acceptance remains in progress.
 
-The worker is the sole authority for compatibility gate decisions. The required sequence is advisory eligibility; dependency ownership and collateral-consumer preflight; candidate edit and resolved-graph integrity; dependency resolution/conflict analysis; affected-module builds and meaningful tests; fresh SBOM and security reassessment. GitHub Actions orchestrates preparation and reporting but must not present post-hoc JSON readers as gate execution.
+The worker is the sole authority for compatibility gate decisions. The required sequence is advisory eligibility; dependency ownership and collateral-consumer preflight; candidate edit and resolved-graph integrity; dependency resolution/conflict analysis; and selected-module builds and meaningful tests. Fresh SBOM generation and OSV security reassessment are separate security-posture workflows, not compatibility gates. GitHub Actions orchestrates preparation and reporting but must not present post-hoc JSON readers as gate execution.
 
 The worker writes one terminal `result.json`. A separate Actions step submits it to EOSA only after worker execution has reached a terminal state. Submission acceptance means the API accepted the evidence document, not that remediation passed. Actions then publishes the authoritative summary/artifact and enforces the conservative aggregate. Any missing, ambiguous, unsupported, inconclusive, not-run or not-configured required evidence is not a pass. A green workflow is not a remediation verdict.
 
