@@ -256,3 +256,16 @@ The worker image uses a Python 3.12 runtime with a Temurin Java 21 JDK copied in
 **Status:** Operational investigation open.
 
 An observed API pod termination with `OOMKilled` (exit 137) occurred during Start Validation use, and live resource settings differed from the repository deployment manifest. This must be investigated separately from deterministic request rejections such as HTTP 422 for an empty selected-path set. Do not lower the live memory limit by blindly applying a stale manifest. Capture request-scoped memory behavior, inspect previous container logs and reconcile deployment configuration before changing resources.
+
+
+## D-038 — Operate dependency-path read-model rebuilds through an explicit Kubernetes Job for now
+
+**Status:** Accepted operating decision; manual Job path implemented. Automatic orchestration is deferred.
+
+The dependency-path read model is derived data and can be expensive to rebuild. For now, an operator explicitly runs `deploy/k3s/eosa-dependency-path-backfill-job.yaml` for one assessment at a time, using a validated API image. The Job uses the canonical rebuild CLI, the existing PostgreSQL secret, and a single-assessment transaction. The stable Job must be deleted before another assessment is run. Operators inspect logs/status and verify representative dependency paths after completion.
+
+No automatic Job creation, controller, queue, or API Kubernetes RBAC is introduced by this decision. The API backfill endpoint remains HTTP 410. The observed run for assessment `51313050530` completed in about 18 minutes 17 seconds for 2,835 packages.
+
+**Explicit caveat:** existing synchronous calls to `rebuild_dependency_path_read_model` from inventory and normalized-graph finalization remain in application code. This decision and its documentation do not remove or replace those calls. The manual Job is an operational rebuild path, not yet the sole execution path. A future automation change must define graph-input completion, durable/idempotent scheduling, duplicate suppression, failure/retry behavior, and status visibility before moving all rebuilds out of ingestion finalization.
+
+See [Dependency-path Job runbook](../DEPENDENCY_PATH_BACKFILL.md).

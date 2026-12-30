@@ -282,3 +282,20 @@ Maven validation currently captures pre-edit and post-edit effective dependency 
 Occurrence semantics: canonical inventory presence does not establish effective resolution. The graph carries selected/omitted occurrence evidence. A compatibility job requires at least one selected path; an empty selected-path set is rejected before job creation/dispatch. Do not weaken this requirement. For a Kafka-like case where all occurrences are omitted, first inspect the effective Maven dependency tree and mediation evidence; a conflict metadata value is not proof of the selected version.
 
 Operational issue: API OOMKilled behavior during Start Validation and live-vs-manifest memory drift remain a separate investigation. Do not conflate this with HTTP 422 selected-path rejection or blindly apply a manifest that may lower the live limit. See `docs/STATUS.md`, `docs/architecture/eosa-architecture.md`, and decisions D-033–D-037.
+
+
+### 2026-12-30 — Dependency-path read-model rebuild is manually operated through a Kubernetes Job
+
+**Decision**
+
+For now, run the dependency-path read-model rebuild explicitly as a Kubernetes Job, one assessment at a time. Do not add automatic API Job creation, a queue/controller, or Kubernetes Job RBAC to the API as part of this operating decision. Use a validated API image and the existing PostgreSQL secret. Because the manifest uses a stable Job name, delete the prior completed Job before starting the next assessment.
+
+**Observed validation**
+
+Assessment `51313050530` completed successfully: 2,835 packages, 181,449 associations, 84,276 occurrences and 67,171 descendants in 1,097.1 seconds. Descendant expansion accounted for 903.5 seconds. The Job reached `Complete 1/1` and logged transaction commit.
+
+**Code-path caveat**
+
+This is a documentation/operating decision only. Existing synchronous calls to `rebuild_dependency_path_read_model` from inventory and normalized-graph finalization remain in the API code. Do not claim that normal ingestion has been converted to asynchronous Job execution. Any future move to Job-only execution requires a separate implementation covering completion of expected graph inputs, durable/idempotent scheduling, duplicate suppression, retries/failure reporting, and status visibility.
+
+See [Dependency-path Job runbook](docs/DEPENDENCY_PATH_BACKFILL.md), [consolidated architecture](docs/architecture/eosa-architecture.md), and [decision D-038](docs/architecture/decisions.md).
