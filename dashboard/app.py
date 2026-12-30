@@ -2620,6 +2620,13 @@ def submit_worker_result(job_id: str, request: CompatibilityResultRequest, http_
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
         result["evidence"] = request.evidence
+        # Retain immutable job identity metadata needed to bind a later release assignment.
+        result["package"] = stored.get("package") or {}
+        result["advisory_evidence"] = stored.get("advisory_evidence") or []
+        result["source_repository"] = stored.get("source_repository")
+        result["assessment_id"] = stored.get("assessment_id")
+        result["package_id"] = stored.get("package_id")
+        result["dependency_context"] = stored.get("worker_dependency_context") or {}
         required_passed = all((result.get("checks", {}).get(name) or {}).get("status") == "passed"
                               for name in ("advisory_eligibility", "ownership", "execution_integrity",
                                            "dependency_resolution", "dependency_conflicts", "build", "unit_tests"))
