@@ -194,6 +194,14 @@ with database() as conn:
         PRIMARY KEY (assessment_id, module_selector)
     )"""))
     conn.execute(text("CREATE INDEX IF NOT EXISTS ix_graph_module_order ON graph_module_snapshots(assessment_id, module_order)"))
+    if IS_POSTGRES:
+        conn.execute(text("""CREATE TABLE IF NOT EXISTS dependency_path_read_model (
+            assessment_id VARCHAR(120) NOT NULL, package_id TEXT NOT NULL,
+            source_commit VARCHAR(64) NOT NULL, graph_generation TEXT NOT NULL,
+            payload JSONB NOT NULL, built_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (assessment_id, package_id)
+        )"""))
+
     conn.execute(text("""CREATE TABLE IF NOT EXISTS register_metadata (
         id INTEGER PRIMARY KEY, product VARCHAR(200) NOT NULL,
         updated_at VARCHAR(80), assessment_history JSONB NOT NULL
@@ -365,6 +373,107 @@ def refresh_dashboard_inventory_read_model(conn, assessment_id: str, array_field
     })
 
 
+
+
+
+def rebuild_dependency_path_read_model(conn, assessment_id: str) -> dict:
+    """Atomically rebuild package paths from all currently published graph ecosystems."""
+    if not IS_POSTGRES:
+        return {"packages": 0, "graphs": 0}
+    inventory = conn.execute(text(
+        "SELECT source_commit FROM assessment_inventory WHERE assessment_id=:id"
+    ), {"id": assessment_id}).first()
+    if inventory is None:
+        return {"packages": 0, "graphs": 0}
+    source_commit = str(inventory[0] or "")
+    graph_rows = conn.execute(text("""
+        SELECT ecosystem,source_commit,graph_document FROM normalized_graph_snapshots
+        WHERE assessment_id=:id ORDER BY ecosystem
+    """), {"id": assessment_id}).all()
+    graphs = [(str(eco), str(commit), raw if isinstance(raw, dict) else json.loads(raw))
+              for eco, commit, raw in graph_rows]
+    generation = hashlib.sha256("|".join(
+        f"{eco}:{commit}:{graph.get('schema_version','')}" for eco, commit, graph in graphs
+    ).encode()).hexdigest()
+    conn.execute(text("DELETE FROM dependency_path_read_model WHERE assessment_id=:id"),
+                 {"id": assessment_id})
+    packages = conn.execute(text("""
+        SELECT package_id,package_document FROM dashboard_inventory_packages
+        WHERE assessment_id=:id ORDER BY package_id
+    """), {"id": assessment_id}).all()
+    from scripts.remediation.dependency_paths import (
+        enumerate_all_package_occurrences, expand_occurrence_descendants,
+    )
+    for package_id, raw_package in packages:
+        package = raw_package if isinstance(raw_package, dict) else json.loads(raw_package)
+        purl = str(package.get("purl") or "").strip()
+        rows = conn.execute(text("""
+            SELECT module_selector,record_document FROM dashboard_inventory_associations
+            WHERE assessment_id=:assessment AND package_id=:package ORDER BY module_selector
+        """), {"assessment": assessment_id, "package": package_id}).all()
+        associations = [{"module_selector": str(selector or ""),
+                         "record": raw if isinstance(raw, dict) else json.loads(raw)}
+                        for selector, raw in rows]
+        if graphs:
+            enum = enumerate_all_package_occurrences(str(package_id), purl, associations,
+                                                      graphs, source_commit)
+            descendants = expand_occurrence_descendants(enum["occurrences"], graphs, source_commit)
+        else:
+            enum = {"occurrences": [], "graph_sources": [], "reconciliation": {
+                "complete": False, "truncated": False, "occurrence_count": 0,
+                "direct_count": 0, "transitive_count": 0, "matched_associations": 0,
+                "unmatched_associations": len(associations),
+                "unmatched_association_indexes": list(range(len(associations))),
+                "max_occurrences": 500, "max_paths_per_occurrence": 25}}
+            descendants = {}
+        module_map = {}
+        for occurrence in enum["occurrences"]:
+            selector = str(occurrence.get("module_selector") or "")
+            if not selector:
+                continue
+            module = module_map.setdefault(selector, {
+                "module_selector": selector, "module": str(occurrence.get("module_name") or selector),
+                "paths": [], "status": "resolved", "occurrence_count": 0, "_ids": set()})
+            labels = []
+            for node in occurrence.get("nodes", []):
+                name = str(node.get("package_name") or node.get("node_id") or "unknown")
+                version = str(node.get("version") or "")
+                labels.append(name + ("@" + version if version else ""))
+            status = str(occurrence.get("resolution_status") or "unknown").lower()
+            occurrence_id = str(occurrence.get("occurrence_id") or "")
+            module["paths"].append({
+                "occurrence_id": occurrence_id, "nodes": labels,
+                "occurrence_type": occurrence.get("occurrence_type") or "unknown",
+                "resolution_status": status, "scope": occurrence.get("scope"),
+                "parent_dependency": occurrence.get("parent_dependency"),
+                "omission_reason": occurrence.get("omission_reason"),
+                "occurrence_index": occurrence.get("occurrence_index"),
+                "path_complete": bool(occurrence.get("path_complete", True)),
+                "association_match": bool(occurrence.get("association_match")),
+                "descendants": descendants.get(occurrence_id, [])})
+            if status == "omitted":
+                module["status"] = "omitted"
+            module["_ids"].add(occurrence_id)
+            module["occurrence_count"] = len(module["_ids"])
+        modules = sorted(module_map.values(), key=lambda x: x["module_selector"].casefold())
+        for module in modules:
+            module.pop("_ids", None)
+            module["paths"].sort(key=lambda x: (str(x.get("occurrence_index") or ""),
+                str(x.get("occurrence_id") or ""), " -> ".join(x.get("nodes") or [])))
+        reconciliation = enum.get("reconciliation", {})
+        payload = {"assessment_id": assessment_id, "package_id": str(package_id), "purl": purl,
+                   "complete": bool(reconciliation.get("complete")),
+                   "occurrence_reconciliation": reconciliation,
+                   "graph_sources": enum.get("graph_sources", []), "modules": modules}
+        conn.execute(text("""INSERT INTO dependency_path_read_model
+            (assessment_id,package_id,source_commit,graph_generation,payload,built_at)
+            VALUES (:assessment,:package,:commit,:generation,CAST(:payload AS jsonb),CURRENT_TIMESTAMP)
+            ON CONFLICT (assessment_id,package_id) DO UPDATE SET
+              source_commit=EXCLUDED.source_commit, graph_generation=EXCLUDED.graph_generation,
+              payload=EXCLUDED.payload, built_at=CURRENT_TIMESTAMP"""), {
+            "assessment": assessment_id, "package": str(package_id), "commit": source_commit,
+            "generation": generation, "payload": json.dumps(payload, separators=(",", ":"))})
+    return {"packages": len(packages), "graphs": len(graphs), "generation": generation}
 
 
 def current_user(request:Request):
@@ -1010,6 +1119,7 @@ async def finalize_assessment_upload(request: Request):
             {"id": assessment_id, "commit": source_commit, "product": product,
              "inventory": inventory_json, "vulnerabilities": assessment_json})
         refresh_dashboard_inventory_read_model(conn, assessment_id, array_fields, inv_meta, assess_meta)
+        rebuild_dependency_path_read_model(conn, assessment_id)
         conn.execute(text("DELETE FROM assessment_upload_chunks WHERE assessment_id=:id"), {"id": assessment_id})
 
     return {
@@ -1569,120 +1679,32 @@ def assessment_advisory_details(assessment_id: str, package_ids: str,
 @app.get("/api/assessments/{assessment_id}/packages/{package_id}/dependency-paths")
 def assessment_package_dependency_paths(assessment_id: str, package_id: str,
                                         user: str = Depends(current_user)):
-    """Resolve package paths from the normalized, commit-pinned dependency graph."""
+    """Return precomputed, commit-pinned dependency-path evidence."""
+    if not IS_POSTGRES:
+        raise HTTPException(503, "Dependency-path read model requires PostgreSQL.")
     with database() as conn:
-        inventory_row = conn.execute(text("""
-            SELECT source_commit, inventory_document
-            FROM assessment_inventory WHERE assessment_id=:id
-        """), {"id": assessment_id}).first()
-        if inventory_row is None:
-            raise HTTPException(404, "Canonical inventory is unavailable for this assessment")
-        source_commit = str(inventory_row[0] or "")
-        inventory = json.loads(inventory_row[1]) if isinstance(inventory_row[1], str) else inventory_row[1]
-        package = next((item for item in inventory.get("canonical_packages", [])
-                        if isinstance(item, dict)
-                        and str(item.get("package_id") or item.get("id") or "") == package_id), None)
-        if package is None:
-            raise HTTPException(404, "Package identity was not found in this assessment inventory")
-        package_purl = str(package.get("purl") or "").strip()
-
-        association_rows = conn.execute(text("""
-            SELECT module_selector, record_document
-            FROM dashboard_inventory_associations
-            WHERE assessment_id=:assessment AND package_id=:package
-            ORDER BY module_selector
-        """), {"assessment": assessment_id, "package": package_id}).all()
-        associations = []
-        for selector, raw_record in association_rows:
-            record = json.loads(raw_record) if isinstance(raw_record, str) else (raw_record or {})
-            associations.append({"module_selector": str(selector or ""), "record": record})
-
-        graph_rows = conn.execute(text("""
-            SELECT ecosystem, source_commit, graph_document
-            FROM normalized_graph_snapshots
-            WHERE assessment_id=:assessment
-            ORDER BY ecosystem
-        """), {"assessment": assessment_id}).all()
-        graph_inputs = [
-            (str(ecosystem), str(graph_commit),
-             json.loads(raw_graph) if isinstance(raw_graph, str) else raw_graph)
-            for ecosystem, graph_commit, raw_graph in graph_rows
-        ]
-
-    if not graph_inputs:
-        return {"assessment_id": assessment_id, "package_id": package_id,
-                "purl": package_purl, "complete": False, "modules": [],
-                "message": "No normalized dependency graph is stored for this assessment."}
-
-    from scripts.remediation.dependency_paths import enumerate_all_package_occurrences
-    try:
-        enumeration = enumerate_all_package_occurrences(
-            package_id, package_purl, associations, graph_inputs, source_commit
-        )
-    except ValueError as exc:
-        raise HTTPException(409, str(exc)) from exc
-
-    # Enumerated graph occurrences are authoritative for the result. Associations
-    # are retained as reconciliation evidence and must not hide unassociated edges.
-    # Expand selected downstream edges for display; keep reconciliation counts target-only.
-    from scripts.remediation.dependency_paths import expand_occurrence_descendants
-    descendant_paths = expand_occurrence_descendants(
-        enumeration.get("occurrences", []), graph_inputs, source_commit
-    )
-    module_map = {}
-    for occurrence in enumeration.get("occurrences", []):
-        selector = str(occurrence.get("module_selector") or "")
-        if not selector:
-            continue
-        module = module_map.setdefault(selector, {
-            "module_selector": selector,
-            "module": str(occurrence.get("module_name") or selector),
-            "paths": [],
-            "status": "resolved",
-            "occurrence_count": 0,
-            "_occurrence_ids": set(),
-        })
-        labels = []
-        for node in occurrence.get("nodes", []):
-            name = str(node.get("package_name") or node.get("node_id") or "unknown")
-            version = str(node.get("version") or "")
-            labels.append(name + ("@" + version if version else ""))
-        status = str(occurrence.get("resolution_status") or "unknown").lower()
-        module["paths"].append({
-            "occurrence_id": occurrence.get("occurrence_id"),
-            "nodes": labels,
-            "occurrence_type": occurrence.get("occurrence_type") or "unknown",
-            "resolution_status": status,
-            "scope": occurrence.get("scope") or record.get("scope") or (record.get("attributes") or {}).get("scope"),
-            "parent_dependency": occurrence.get("parent_dependency"),
-            "omission_reason": occurrence.get("omission_reason"),
-            "occurrence_index": occurrence.get("occurrence_index"),
-            "path_complete": bool(occurrence.get("path_complete", True)),
-            "association_match": bool(occurrence.get("association_match")),
-            "descendants": descendant_paths.get(str(occurrence.get("occurrence_id") or ""), []),
-        })
-        if status == "omitted":
-            module["status"] = "omitted"
-        module["_occurrence_ids"].add(str(occurrence.get("occurrence_id") or ""))
-        module["occurrence_count"] = len(module["_occurrence_ids"])
-
-    modules = sorted(module_map.values(), key=lambda item: item["module_selector"].casefold())
-    for module in modules:
-        module.pop("_occurrence_ids", None)
-        module["paths"].sort(key=lambda path: (
-            str(path.get("occurrence_index") or ""),
-            str(path.get("occurrence_id") or ""),
-            " -> ".join(path.get("nodes") or []),
-        ))
-    reconciliation = enumeration.get("reconciliation", {})
-    return {
-        "assessment_id": assessment_id, "package_id": package_id,
-        "purl": package_purl,
-        "complete": bool(reconciliation.get("complete")),
-        "occurrence_reconciliation": reconciliation,
-        "graph_sources": enumeration.get("graph_sources", []),
-        "modules": modules,
-    }
+        row = conn.execute(text("""
+            SELECT p.source_commit,p.payload,a.source_commit
+            FROM dependency_path_read_model p
+            JOIN assessment_inventory a USING (assessment_id)
+            WHERE p.assessment_id=:assessment AND p.package_id=:package
+        """), {"assessment": assessment_id, "package": package_id}).first()
+        if row is None:
+            exists = conn.execute(text("""
+                SELECT 1 FROM dashboard_inventory_packages
+                WHERE assessment_id=:assessment AND package_id=:package
+            """), {"assessment": assessment_id, "package": package_id}).first()
+            if not exists:
+                assessment = conn.execute(text(
+                    "SELECT 1 FROM assessment_inventory WHERE assessment_id=:id"
+                ), {"id": assessment_id}).first()
+                if not assessment:
+                    raise HTTPException(404, "Canonical inventory is unavailable for this assessment")
+                raise HTTPException(404, "Package identity was not found in this assessment inventory")
+            raise HTTPException(503, "Dependency-path read model is not ready; graph publication may still be in progress.")
+        if str(row[0]).lower() != str(row[2]).lower():
+            raise HTTPException(409, "Dependency-path read model source commit differs from assessment inventory")
+        return row[1] if isinstance(row[1], dict) else json.loads(row[1])
 
 
 @app.get("/api/assessments/{assessment_id}/packages/{package_id}/version-intelligence")
@@ -2941,6 +2963,7 @@ async def finalize_normalized_graph(request: Request):
             DELETE FROM normalized_graph_upload_chunks
             WHERE assessment_id=:id AND ecosystem=:ecosystem
         """), {"id": assessment_id, "ecosystem": ecosystem})
+        rebuild_dependency_path_read_model(conn, assessment_id)
 
     return {
         "assessment_id": assessment_id, "ecosystem": ecosystem,
