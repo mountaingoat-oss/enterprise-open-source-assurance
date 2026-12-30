@@ -278,6 +278,9 @@ async function watchCompatibilityJob(jobId,note,button,version){
    const runLink=runUrl?"<br><a class='ri-link' href='"+esc(runUrl)+"' target='_blank' rel='noopener noreferrer'>Open GitHub Actions run ↗</a>":"";
    note.innerHTML="<b>Compatibility validation · "+esc(version)+"</b><br>Status: "+esc(job.status)+"<br>"+esc(workflowState(job))+"<br>Job: "+esc(jobId)+"<br>Source commit: "+esc(job.source_commit)+runLink+renderGatePanel(checks,result.evidence||{})+(checkRows?"<details class='ri-evidence-section'><summary>All validation checks</summary><ul>"+checkRows+"</ul></details>":"")+(result.evidence?.fresh_sbom?"<small>Fresh SBOM: "+esc(result.evidence.fresh_sbom.component_count)+" components · SHA-256 "+esc(result.evidence.fresh_sbom.sha256)+"</small>":"");
    if(terminal.has(job.status)){
+    const display=compatibilityDisplay(job);
+    const pill=button.closest(".ri-compatibility-cell")?.querySelector("[data-compatibility-version]");
+    if(pill){pill.className="ri-pill "+display.kind;pill.textContent=display.label;pill.title="Latest validation: "+job.status+" · "+(job.source_commit||"source commit unavailable");}
     button.textContent=job.status==="passed"?"Validation passed":job.status==="failed"?"Validation failed":job.status==="inconclusive"?"Needs review":"Passed with warnings";
     button.disabled=true;return;
    }
@@ -408,7 +411,7 @@ function compatibilityDisplay(job){
  if(["queued","pending","running","in_progress"].includes(status))return {label:"In progress",kind:"review"};
  if(status==="passed")return {label:"Assessed · Passed",kind:"ready"};
  if(status==="passed_with_warnings")return {label:"Assessed · Passed with warnings",kind:"ready"};
- if(status==="failed")return {label:"Assessed · Failed",kind:"failed"};
+ if(status==="failed")return {label:"Assessed · Failed",kind:"affected"};
  if(status==="inconclusive")return {label:"Assessment inconclusive",kind:"review"};
  return {label:"Not assessed",kind:"undetermined"};
 }
@@ -445,6 +448,8 @@ async function loadCompatibilityHistory(packageId,target){
 async function startCompat(packageId,version,button,target){
  if(!assessmentId||!packageId||!version||!target){return}
  button.disabled=true;button.textContent="Dispatching to GitHub…";
+ const pill=button.closest(".ri-compatibility-cell")?.querySelector("[data-compatibility-version]");
+ if(pill){pill.className="ri-pill review";pill.textContent="In progress";pill.title="Compatibility validation has been submitted.";}
  const note=document.createElement("div");note.className="ri-note";note.setAttribute("aria-live","polite");
  note.innerHTML="<b>Compatibility validation · "+esc(version)+"</b><br>Submitting validation request to EOSA…";
  target.appendChild(note);
