@@ -2423,7 +2423,8 @@ def list_package_compatibility_jobs(assessment_id: str, package_id: str,
         """), {"assessment": assessment_id, "package": package_id}).all()
     return {"assessment_id": assessment_id, "package_id": package_id, "jobs": [
         {"job_id": row[0], "candidate_version": row[1], "source_commit": row[2],
-         "status": row[3], "result": {k:v for k,v in json.loads(row[4]).items() if k != "worker_token_hash"},
+         "status": row[3], "result": {k:v for k,v in json.loads(row[4]).items()
+                                      if k not in {"worker_token_hash", "remediation_patch"}},
          "created_at": str(row[5]), "updated_at": str(row[6])}
         for row in rows
     ]}
@@ -2439,7 +2440,9 @@ def get_compatibility_job(job_id: str, user: str = Depends(current_user)):
         raise HTTPException(404, "Compatibility job not found")
     return {"job_id": row[0], "assessment_id": row[1], "package_id": row[2],
             "candidate_version": row[3], "source_commit": row[4], "status": row[5],
-            "result": {k:v for k,v in json.loads(row[6]).items() if k != "worker_token_hash"}, "created_at": str(row[7]), "updated_at": str(row[8])}
+            "result": {k:v for k,v in json.loads(row[6]).items()
+                       if k not in {"worker_token_hash", "remediation_patch"}},
+            "created_at": str(row[7]), "updated_at": str(row[8])}
 
 
 @app.post("/api/compatibility/jobs/{job_id}/results")
