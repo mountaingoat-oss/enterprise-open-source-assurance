@@ -70,6 +70,10 @@ class ReleaseCreate(BaseModel):
     description: str = Field(default="", max_length=4000)
 
 
+class ReleaseBranchRename(BaseModel):
+    target_branch: str = Field(min_length=1, max_length=200)
+
+
 class ReleaseAssignmentCreate(BaseModel):
     finding_id: str = Field(min_length=3, max_length=128)
     compatibility_job_id: str = Field(min_length=36, max_length=36)
@@ -277,6 +281,44 @@ def build_release_router(database: Callable, current_user: Callable, create_bran
             item["finding"]=document or {}
             items.append(item)
         return {"release": dict(release), "assignments": items}
+
+    @router.put("/{release_id}/branch")
+    def migrate_release_branch(release_id: str, payload: ReleaseBranchRename,
+                               user: str = Depends(current_user)):
+        new_branch = payload.target_branch.strip()
+        if not new_branch.startswith("eosa/release/"):
+            raise HTTPException(422, "Release branches must use eosa/release/<product-version>/<release-id>.")
+        with database() as conn:
+            release = conn.execute(text("""SELECT repository,target_branch,base_commit
+                FROM releases WHERE release_id=:id"""), {"id": release_id}).mappings().first()
+            if not release:
+                raise HTTPException(404, "Release not found")
+            if release["target_branch"] == new_branch:
+                return {"release_id": release_id, "target_branch": new_branch, "changed": False}
+            duplicate = conn.execute(text("""SELECT release_id FROM releases
+                WHERE lower(repository)=lower(:repository) AND target_branch=:branch
+                  AND release_id<>:id LIMIT 1"""),
+                {"repository": release["repository"], "branch": new_branch, "id": release_id}).first()
+            if duplicate:
+                raise HTTPException(409, "Another EOSA release already uses this repository and target branch.")
+            latest = conn.execute(text("""SELECT integrated_commit_sha FROM release_remediations
+                WHERE release_id=:id AND status='integrated' AND integrated_commit_sha IS NOT NULL
+                ORDER BY assigned_at DESC LIMIT 1"""), {"id": release_id}).scalar()
+            source_commit = str(latest or release["base_commit"])
+        try:
+            branch_result = create_branch_fn(str(release["repository"]), new_branch, source_commit)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(502, f"GitHub release branch creation failed: {exc}") from exc
+        with database() as conn:
+            conn.execute(text("""UPDATE releases SET target_branch=:branch,
+                updated_at=CURRENT_TIMESTAMP WHERE release_id=:id AND target_branch=:old"""),
+                {"branch": new_branch, "id": release_id, "old": release["target_branch"]})
+        return {"release_id": release_id, "previous_branch": release["target_branch"],
+                "target_branch": new_branch, "source_commit": source_commit,
+                "github_branch_url": branch_result.get("url"),
+                "github_branch_created": branch_result.get("created", True), "changed": True}
 
     @router.post("/{release_id}/assignments", status_code=201)
     def assign_remediation(release_id: str, payload: ReleaseAssignmentCreate,
