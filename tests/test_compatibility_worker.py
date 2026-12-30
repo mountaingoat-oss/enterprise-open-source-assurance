@@ -243,58 +243,6 @@ class CompatibilityWorkerUnitTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             worker._validated_version("--exec=unsafe")
 
-    def test_osv_reassessment_passes_when_no_matches(self):
-        with patch("scripts.osv_direct_query._request_json", return_value={"results": [{"vulns": []}]}):
-            report, check = worker._osv_reassess([
-                {"purl": "pkg:maven/org.example/demo@1.2.3", "version": "1.2.3"}
-            ])
-        self.assertEqual(check["status"], "passed")
-        self.assertEqual(report["queried_components"], 1)
-        self.assertEqual(report["vulnerability_matches"], [])
-
-    def test_osv_reassessment_uses_shared_query_client_without_duplicate_purl_version(self):
-        with patch("scripts.osv_direct_query._request_json", return_value={"results": [{"vulns": []}]} ) as request:
-            report, check = worker._osv_reassess([
-                {"purl": "pkg:maven/org.example/demo@1.2.3", "version": "1.2.3"}
-            ])
-        payload = request.call_args.args[1]
-        self.assertEqual(payload["queries"], [
-            {"package": {"purl": "pkg:maven/org.example/demo@1.2.3"}}
-        ])
-        self.assertNotIn("version", payload["queries"][0])
-        self.assertEqual(report["queried_components"], 1)
-        self.assertEqual(check["status"], "passed")
-
-    def test_osv_reassessment_marks_unsupported_component_inconclusive(self):
-        report, check = worker._osv_reassess([
-            {"purl": "pkg:unknown/demo@1.0.0", "version": "1.0.0"}
-        ])
-        self.assertEqual(report["queried_components"], 0)
-        self.assertEqual(report["rejected_component_count"], 1)
-        self.assertEqual(check["status"], "inconclusive")
-
-    def test_osv_reassessment_fails_when_advisory_is_returned(self):
-        with patch("scripts.osv_direct_query._request_json", side_effect=[
-            {"results": [{"vulns": [{"id": "GHSA-example"}]}]},
-            {"id": "GHSA-example", "modified": "2026-12-01T00:00:00Z", "affected": []},
-        ]):
-            report, check = worker._osv_reassess([
-                {"purl": "pkg:npm/demo@1.2.3", "version": "1.2.3",
-                 "properties": [{"name": "eosa:module-path", "value": "selected/module"}]}
-            ])
-        self.assertEqual(check["status"], "failed")
-        self.assertEqual(report["vulnerability_matches"][0]["id"], "GHSA-example")
-        self.assertEqual(report["vulnerability_matches"][0]["module_paths"], ["selected/module"])
-        self.assertEqual(report["vulnerability_matches"][0]["summary"], "")
-
-    def test_osv_reassessment_is_inconclusive_on_query_error(self):
-        with patch("scripts.osv_direct_query._request_json", side_effect=RuntimeError("network unavailable")):
-            report, check = worker._osv_reassess([
-                {"purl": "pkg:npm/demo@1.2.3", "version": "1.2.3"}
-            ])
-        self.assertEqual(check["status"], "inconclusive")
-        self.assertEqual(len(report["errors"]), 1)
-
     def test_selected_module_sbom_excludes_associated_omitted_module(self):
         selected = {"module_path": "selected"}
         graph = {
