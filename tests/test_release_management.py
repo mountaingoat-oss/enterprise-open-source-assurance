@@ -45,7 +45,12 @@ def make_client(tmp_path, integration_error=None):
             )},
             "source_repository": "mountaingoat-oss/nifi",
             "package": {"name": "reactor-core"},
-            "advisory_evidence": [{"id": "GHSA-example"}, {"id": "GHSA-example-2"}],
+            # Canonical remediation evidence may consolidate several advisory IDs
+            # under one primary advisory record; release matching must retain all of them.
+            "advisory_evidence": [{
+                "advisory_id": "GHSA-example",
+                "advisory_ids": ["GHSA-example", "GHSA-example-2"],
+            }],
             "remediation_patch": "diff --git a/pom.xml b/pom.xml\n",
             "remediation_patch_sha256": "a" * 64,
         }
