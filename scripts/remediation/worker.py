@@ -1712,11 +1712,11 @@ def execute(job: dict, state: dict | None = None) -> dict:
         _log("Step 6/6: compatibility checks completed; preparing structured engineering evidence for EOSA.")
         evidence["tool_versions"] = {
             name: _run(command, root, 30)["output"].strip()[:500]
-            for name, command in (("git", ["git", "--version"]), ("syft", ["syft", "version"]),
+            for name, command in (("git", ["git", "--version"]),
                                   ("maven", ["mvn", "-version"]) if ecosystem.startswith("maven")
                                   else ("npm", ["npm", "--version"]))
         }
-    _log("Step 7/7: compatibility checks and security reassessment completed; preparing structured evidence for EOSA.")
+    _log("Step 7/7: compatibility checks completed; preparing structured evidence for EOSA.")
     return {"candidate_version": candidate, "source_commit": source_commit,
             "checks": checks, "evidence": evidence}
 
