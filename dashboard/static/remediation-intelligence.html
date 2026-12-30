@@ -463,6 +463,8 @@ async function startCompat(packageId,version,button,target){
   await watchCompatibilityJob(job.job_id,note,button,version);
  }catch(err){
   button.disabled=false;button.textContent="Start validation";
+  const pill=button.closest(".ri-compatibility-cell")?.querySelector("[data-compatibility-version]");
+  if(pill){pill.className="ri-pill review";pill.textContent="Assessment inconclusive";pill.title="Validation could not be dispatched: "+err.message;}
   note.className="ri-note";note.textContent="Unable to start GitHub Actions validation: "+err.message;
  }
 }
