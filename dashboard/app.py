@@ -401,19 +401,28 @@ def rebuild_dependency_path_read_model(conn, assessment_id: str) -> dict:
         SELECT package_id,package_document FROM dashboard_inventory_packages
         WHERE assessment_id=:id ORDER BY package_id
     """), {"id": assessment_id}).all()
+    from collections import defaultdict
     from scripts.remediation.dependency_paths import (
         enumerate_all_package_occurrences, expand_occurrence_descendants,
     )
+    # Fetch all associations in one ordered scan. The previous per-package query
+    # issued thousands of round trips for large inventories.
+    association_rows = conn.execute(text("""
+        SELECT package_id,module_selector,record_document
+        FROM dashboard_inventory_associations
+        WHERE assessment_id=:assessment
+        ORDER BY package_id,module_selector
+    """), {"assessment": assessment_id}).all()
+    associations_by_package = defaultdict(list)
+    for associated_package_id, selector, raw_record in association_rows:
+        record = raw_record if isinstance(raw_record, dict) else json.loads(raw_record)
+        associations_by_package[str(associated_package_id)].append({
+            "module_selector": str(selector or ""), "record": record,
+        })
     for package_id, raw_package in packages:
         package = raw_package if isinstance(raw_package, dict) else json.loads(raw_package)
         purl = str(package.get("purl") or "").strip()
-        rows = conn.execute(text("""
-            SELECT module_selector,record_document FROM dashboard_inventory_associations
-            WHERE assessment_id=:assessment AND package_id=:package ORDER BY module_selector
-        """), {"assessment": assessment_id, "package": package_id}).all()
-        associations = [{"module_selector": str(selector or ""),
-                         "record": raw if isinstance(raw, dict) else json.loads(raw)}
-                        for selector, raw in rows]
+        associations = associations_by_package.get(str(package_id), [])
         if graphs:
             enum = enumerate_all_package_occurrences(str(package_id), purl, associations,
                                                       graphs, source_commit)
