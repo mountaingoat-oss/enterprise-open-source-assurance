@@ -14,6 +14,8 @@ class CompatibilityEvaluationTests(unittest.TestCase):
             "dependency_conflicts": {"status": "passed"},
             "build": {"status": "passed"},
             "unit_tests": {"status": "passed"},
+            "integration_tests": {"status": "passed"},
+            "api_compatibility": {"status": "passed"},
         }
 
     def test_all_required_checks_pass(self):
