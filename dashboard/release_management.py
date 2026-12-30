@@ -131,7 +131,7 @@ def build_release_router(database: Callable, current_user: Callable, create_bran
         return {"release": result}
 
     @router.get("/remediation-packages")
-    def remediation_packages(user: str = Depends(current_user)):
+    def remediation_packages(release_id: str | None = None, user: str = Depends(current_user)):
         with database() as conn:
             rows = conn.execute(text("""
                 SELECT finding_id,package_name,package_version,advisory_id,severity
@@ -152,11 +152,20 @@ def build_release_router(database: Callable, current_user: Callable, create_bran
                     "advisory_id": row["advisory_id"], "severity": row["severity"]})
             if row["severity"]:
                 group["severities"].add(row["severity"])
+        assigned_keys = set()
+        if release_id:
+            with database() as conn:
+                assigned_rows = conn.execute(text("""SELECT f.package_name,f.package_version
+                    FROM release_remediations a JOIN finding_records f ON f.finding_id=a.finding_id
+                    WHERE a.release_id=:release AND a.status IN ('integrating','integrated')"""),
+                    {"release": release_id}).all()
+            assigned_keys = {(str(row[0]).strip().lower(), str(row[1] or "").strip()) for row in assigned_rows}
         packages = []
-        for group in groups.values():
+        for key, group in groups.items():
             group["advisories"] = sorted(group["advisories"], key=lambda item: item["advisory_id"])
             group["advisory_count"] = len(group["advisories"])
             group["severities"] = sorted(group["severities"])
+            group["assigned"] = key in assigned_keys
             packages.append(group)
         return {"packages": packages}
 
