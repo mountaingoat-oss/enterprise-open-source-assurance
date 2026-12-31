@@ -61,7 +61,7 @@ def strip_records(document, array_keys):
     return {key: value for key, value in document.items() if key not in array_keys}
 
 
-def build_chunks(inventory, assessment, max_bytes=MAX_CHUNK_BYTES, progress=None):
+def build_chunks(inventory, assessment, max_bytes=MAX_CHUNK_BYTES, progress=None, provenance=None):
     """Pack records by serialized byte size using incremental size accounting.
 
     Each record is JSON-encoded once. Adding a record updates the current
@@ -84,6 +84,8 @@ def build_chunks(inventory, assessment, max_bytes=MAX_CHUNK_BYTES, progress=None
         "inventory_metadata": strip_records(inventory, inventory_arrays),
         "assessment_metadata": strip_records(assessment, assessment_arrays),
     }
+    if provenance:
+        metadata["source_provenance"] = provenance
 
     def empty_records():
         return {key: [] for key in RECORD_KEYS}
@@ -183,6 +185,10 @@ def main():
     parser.add_argument("--inventory", required=True)
     parser.add_argument("--assessment", required=True)
     parser.add_argument("--product", required=True)
+    parser.add_argument("--source-repository", default=os.environ.get("SOURCE_REPOSITORY", ""))
+    parser.add_argument("--source-ref", default=os.environ.get("SOURCE_REF", ""))
+    parser.add_argument("--source-ref-type", default=os.environ.get("SOURCE_REF_TYPE", ""))
+    parser.add_argument("--source-branch", default=os.environ.get("SOURCE_BRANCH", ""))
     parser.add_argument("--ingest-url", default=os.environ.get("EOSA_INGEST_URL"))
     parser.add_argument("--token", default=os.environ.get("EOSA_INGEST_TOKEN"))
     args = parser.parse_args()
@@ -206,8 +212,12 @@ def main():
         f"{len(assessment.get('findings', []))} findings, "
         f"{len(assessment.get('package_query_outcomes', []))} query outcomes"
     )
+    provenance = {
+        "source_repository": args.source_repository, "source_ref": args.source_ref,
+        "source_ref_type": args.source_ref_type, "source_branch": args.source_branch,
+    } if args.source_repository or args.source_ref or args.source_ref_type or args.source_branch else None
     metadata, chunks = build_chunks(
-        inventory, assessment, progress=lambda message: log(message)
+        inventory, assessment, progress=lambda message: log(message), provenance=provenance
     )
     assessment_id = str(inventory["assessment_id"])
     source_commit = inventory["source_commit"]
