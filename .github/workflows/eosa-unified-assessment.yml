@@ -456,6 +456,7 @@ jobs:
             --source-commit "${{ needs.pin-source.outputs.source_commit }}" \
             --product "$PRODUCT_NAME"
       - name: Persist normalized ecosystem dependency graphs (live progress and backend status)
+        id: normalized-graphs
         run: |
           set -euo pipefail
           args=()
@@ -467,9 +468,24 @@ jobs:
           fi
           if [ ${#args[@]} -gt 0 ]; then
             python scripts/ingest_normalized_dependency_graph.py "${args[@]}"
+            echo "graphs_persisted=true" >> "$GITHUB_OUTPUT"
           else
             echo "No normalized ecosystem graph documents were produced."
+            echo "graphs_persisted=false" >> "$GITHUB_OUTPUT"
           fi
+      - name: Request asynchronous dependency-path read-model rebuild
+        if: steps.normalized-graphs.outputs.graphs_persisted == 'true'
+        env:
+          EOSA_INGEST_URL: ${{ secrets.EOSA_INGEST_URL }}
+          EOSA_INGEST_TOKEN: ${{ secrets.EOSA_INGEST_TOKEN }}
+        run: |
+          set -euo pipefail
+          base="${EOSA_INGEST_URL%/api/assessments/ingest/github}"
+          curl --fail-with-body --silent --show-error \
+            -X POST "${base}/api/graphs/normalized/ingest/backfill" \
+            -H "Authorization: Bearer ${EOSA_INGEST_TOKEN}" \
+            -H "Content-Type: application/json" \
+            --data '{"assessment_id":"'"${GITHUB_RUN_ID}"'"}'
       - name: Write unified assessment manifest
         env:
           SOURCE_COMMIT: ${{ needs.pin-source.outputs.source_commit }}
