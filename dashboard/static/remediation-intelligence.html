@@ -185,6 +185,10 @@ function renderQueue(){
   if(opening){row.hidden=false;b.textContent="Close";showDetail(b.dataset.open);}
  });
 }
+function renderPackageProvenance(items){
+ if(!items||!items.length)return '<div class="ri-detail-item wide"><label>Release remediation provenance</label><span>This package/version has not been assigned to an EOSA release.</span></div>';
+ return '<div class="ri-detail-item wide"><label>Release remediation provenance</label>'+items.map(a=>'<div class="ri-detail-item" style="margin:8px 0"><b>'+esc(a.release_name)+' · '+esc(a.status)+'</b><span>Branch: '+esc(a.target_branch)+' · Candidate: '+esc(a.candidate_version)+'</span><span>Integration: '+(a.integration_url?'<a href="'+esc(a.integration_url)+'" target="_blank" rel="noopener noreferrer">Git commit '+esc(String(a.integrated_commit_sha||"").slice(0,12))+' ↗</a>':esc(a.integrated_commit_sha||"Not integrated"))+'</span><div>'+((a.advisories||[]).map(v=>'<span class="ri-pill '+(v.verification_status==="verified"?"ready":"review")+'">'+esc(v.advisory_id)+' · '+esc(v.verification_status)+'</span> ').join(""))+'</div></div>').join("")+'</div>';
+}
 function showDetail(packageId){
  const r=records.find(x=>x.p.package_id===packageId);if(!r)return;selected=packageId;
  const detail=$("detail-"+records.indexOf(r));if(!detail)return;
@@ -202,6 +206,7 @@ function showDetail(packageId){
  '<div class="ri-detail-item wide"><label title="Resolved dependency routes from module roots to this package. Missing paths indicate incomplete graph evidence.">Dependency paths<span class="ri-help" tabindex="0" role="img" aria-label="Resolved dependency routes from module roots to this package. Missing paths indicate incomplete graph evidence." title="Resolved dependency routes from module roots to this package. Missing paths indicate incomplete graph evidence.">?</span></label><span>'+pathText+'</span></div>'+
  '<div class="ri-detail-item wide"><label title="Matched OSV advisory summaries and their installed-version assessments.">Advisory evidence<span class="ri-help" tabindex="0" role="img" aria-label="Matched OSV advisory summaries and their installed-version assessments." title="Matched OSV advisory summaries and their installed-version assessments.">?</span></label><div class="ri-detail-grid">'+(advisoryHtml||'<span>No original advisory documents retrieved.</span>')+'</div></div>'+
  '<div class="ri-detail-item wide"><label title="Registry-backed releases evaluated against all supplied advisory ranges. Candidates still require engineering compatibility validation.">Version intelligence<span class="ri-help" tabindex="0" role="img" aria-label="Registry-backed releases evaluated against all supplied advisory ranges. Candidates still require engineering compatibility validation." title="Registry-backed releases evaluated against all supplied advisory ranges. Candidates still require engineering compatibility validation.">?</span></label><b>Registry-backed candidate discovery</b><span>Find published Maven Central or npm releases and compare each candidate against affected OSV advisory ranges. Compatibility is assessed separately.</span><p><button class="ri-action" id="discoverVersions" data-package-id="'+esc(packageId)+'">Discover upgrade candidates</button></p><div id="candidateResults"></div></div></div>';
+ detail.querySelector(".ri-detail-grid")?.insertAdjacentHTML("beforeend",renderPackageProvenance(r.provenance));
  loadDependencyPaths(packageId,detail.querySelector("#riDependencyPaths"));
  loadCompatibilityHistory(packageId,detail.querySelector("#candidateResults"));
 }
