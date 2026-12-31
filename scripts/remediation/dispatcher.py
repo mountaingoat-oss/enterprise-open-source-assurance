@@ -16,6 +16,7 @@ import httpx
 API_URL = os.environ["EOSA_API_URL"].rstrip("/")
 DISPATCHER_TOKEN = os.environ["EOSA_DISPATCHER_TOKEN"]
 WORKER_IMAGE = os.environ["EOSA_WORKER_IMAGE"]
+API_IMAGE = os.environ.get("EOSA_API_IMAGE", "ghcr.io/mountaingoat-oss/enterprise-open-source-assurance:latest")
 NAMESPACE = os.environ.get("EOSA_WORKER_NAMESPACE", "eosa-workers")
 API_NAMESPACE = os.environ.get("EOSA_API_NAMESPACE", "eosa-api")
 POLL_SECONDS = int(os.environ.get("EOSA_DISPATCH_POLL_SECONDS", "5"))
@@ -89,7 +90,7 @@ def main() -> None:
                     raise ValueError("Invalid dependency-path assessment ID")
                 name = "eosa-deppath-" + re.sub(r"[^a-z0-9-]", "-", assessment_id.lower())[:40]
                 container = client.V1Container(
-                    name="backfill", image=WORKER_IMAGE, image_pull_policy="Always",
+                    name="backfill", image=API_IMAGE, image_pull_policy="Always",
                     command=["python", "-m", "scripts.remediation.dependency_path_backfill",
                              "--assessment-id", assessment_id],
                     env=[
