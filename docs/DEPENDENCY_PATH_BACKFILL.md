@@ -2,9 +2,9 @@
 
 ## Operating decision
 
-New normalized graph ingestion automatically queues a dependency-path rebuild after every ecosystem graph declared by the ingestion request has been published. The existing dispatcher claims the durable queue entry and creates a Kubernetes Job in the `eosa-api` namespace. The Job runs the canonical backfill CLI outside the API request process.
+Dependency-path read-model rebuilds are run explicitly through the one-off Kubernetes Job in this repository. There is **no automatic queue, controller, dispatcher integration, or per-assessment Job orchestration**. Completion of normalized graph ingestion does not automatically launch a rebuild.
 
-The expected ecosystem set is sent by `scripts/ingest_normalized_dependency_graph.py` from the complete set of normalized graph files being uploaded in that workflow run. Discovery-only or unsupported ecosystems are not included unless a normalized graph is actually produced for them. A partial graph upload does not enqueue work.
+The expensive rebuild is deliberately kept out of API request finalization to avoid repeating the long-running request path that previously contributed to API instability. After all normalized graph ecosystems for an assessment have been ingested, an operator runs the Job below.
 
 The API endpoint `POST /api/graphs/normalized/ingest/backfill` returns HTTP 410; it must not be used to start a synchronous rebuild through an API request.
 
@@ -66,12 +66,3 @@ Then set the next `ASSESSMENT_ID` and apply the manifest again. Run **one assess
 - Monitor Job duration, memory, and database load. Stop and investigate if resource use becomes abnormal.
 - A completed Job is not, by itself, proof that every UI/API result is semantically correct; validate representative package paths and reconciliation counts.
 
-## Automatic orchestration and recovery
-
-- The API persists one queue row per assessment. The expected ecosystem set is immutable for that assessment.
-- Graph finalization marks the queue row ready only when all expected ecosystems have a published normalized graph.
-- The dispatcher claims queued rows using PostgreSQL row locking and creates a uniquely named Job in `eosa-api`.
-- The Job marks the queue row complete in the same transaction as the read-model rebuild.
-- A failed Kubernetes Job is reconciled by the dispatcher and returned to the queue for retry. Inspect Job logs before allowing repeated retries.
-- Inventory finalization no longer performs the expensive rebuild synchronously.
-- The manual backfill manifest remains available for historical recovery and operator-directed repair.
