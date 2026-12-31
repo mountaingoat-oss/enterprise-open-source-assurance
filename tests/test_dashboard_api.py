@@ -260,16 +260,27 @@ class DashboardApiTests(unittest.TestCase):
                 "/api/graphs/normalized/ingest/chunk", content=b"{}", headers=headers)
             normalized_finalize = self.client.post(
                 "/api/graphs/normalized/ingest/finalize", content=b"{}", headers=headers)
+            backfill = self.client.post(
+                "/api/graphs/normalized/ingest/backfill", content=b"{}", headers=headers)
             self.assertEqual(chunk.status_code, 400, chunk.text)
             self.assertEqual(finalize.status_code, 400, finalize.text)
             # Normalized graph server-to-server writes must bypass browser Origin
             # checks and reach route-level bearer-token/payload validation.
             self.assertEqual(normalized_chunk.status_code, 400, normalized_chunk.text)
             self.assertEqual(normalized_finalize.status_code, 400, normalized_finalize.text)
+            # The asynchronous backfill trigger is also a machine-to-machine write.
+            # It must bypass browser Origin checks but still enforce bearer auth.
+            # SQLite test mode reaches the route and correctly reports that Job submission requires PostgreSQL.
+            self.assertEqual(backfill.status_code, 503, backfill.text)
+            self.assertIn("requires PostgreSQL", backfill.text)
             normalized_denied = self.client.post(
                 "/api/graphs/normalized/ingest/chunk", content=b"{}",
                 headers={"Content-Type": "application/json"})
             self.assertEqual(normalized_denied.status_code, 401, normalized_denied.text)
+            backfill_denied = self.client.post(
+                "/api/graphs/normalized/ingest/backfill", content=b"{}",
+                headers={"Content-Type": "application/json"})
+            self.assertEqual(backfill_denied.status_code, 401, backfill_denied.text)
             denied = self.client.post("/api/graphs/ingest/github/chunk",
                                       content=b"{}", headers={"Content-Type": "application/json"})
             self.assertEqual(denied.status_code, 401, denied.text)
