@@ -255,8 +255,15 @@ class CompatibilityWorkerUnitTests(unittest.TestCase):
                            {"purl": "pkg:maven/com.rabbitmq/amqp-client@5.35.0"}]}],
                        "path_enumeration": {"complete": True, "truncated": False}}
             package = {"namespace": "com.rabbitmq", "name": "amqp-client", "purl": context["purl"]}
-            with self.assertRaisesRegex(RuntimeError, "ownership is inconclusive"):
-                worker._update_maven(root, package, "5.39.0", context)
+            def fake_run(command, cwd, timeout=180, output_limit=30000):
+                if "help:evaluate" in command:
+                    return {"returncode": 0, "output": str(root / ".m2" / "repository")}
+                # Simulate an upstream POM that cannot be found in the local
+                # repository after a successful fetch attempt.
+                return {"returncode": 0, "output": ""}
+            with patch.object(worker, "_run", side_effect=fake_run):
+                with self.assertRaisesRegex(RuntimeError, "ownership is inconclusive"):
+                    worker._update_maven(root, package, "5.39.0", context)
             self.assertEqual(pom.read_text(), original)
 
     def test_maven_transitive_dependency_without_owner_is_rejected_before_version_check(self):
@@ -272,8 +279,13 @@ class CompatibilityWorkerUnitTests(unittest.TestCase):
                     {"purl": "pkg:maven/com.rabbitmq/amqp-client@5.35.0"}]}],
             }
             package = {"namespace": "com.rabbitmq", "name": "amqp-client", "purl": context["purl"]}
-            with self.assertRaisesRegex(RuntimeError, "ownership is inconclusive"):
-                worker._update_maven(root, package, "5.35.0", context)
+            def fake_run(command, cwd, timeout=180, output_limit=30000):
+                if "help:evaluate" in command:
+                    return {"returncode": 0, "output": str(root / ".m2" / "repository")}
+                return {"returncode": 0, "output": ""}
+            with patch.object(worker, "_run", side_effect=fake_run):
+                with self.assertRaisesRegex(RuntimeError, "ownership is inconclusive"):
+                    worker._update_maven(root, package, "5.35.0", context)
 
     def test_candidate_version_rejects_argument_like_values(self):
         with self.assertRaises(ValueError):
