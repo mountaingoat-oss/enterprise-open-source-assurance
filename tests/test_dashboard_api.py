@@ -77,7 +77,7 @@ class DashboardApiTests(unittest.TestCase):
         self.assertEqual(incomplete.status_code, 409, incomplete.text)
 
         finalized = self.client.post("/api/graphs/normalized/ingest/finalize", json={
-            "assessment_id": assessment_id, "ecosystem": "npm", "expected_chunks": 3, "expected_ecosystems": ["npm"]}, headers=headers)
+            "assessment_id": assessment_id, "ecosystem": "npm", "expected_chunks": 3}, headers=headers)
         self.assertEqual(finalized.status_code, 200, finalized.text)
         self.assertEqual(finalized.json()["status"], "persisted")
         self.assertEqual(finalized.json()["nodes"], 2)
