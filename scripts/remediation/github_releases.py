@@ -73,13 +73,14 @@ def create_release_branch(repository: str, branch: str, base_commit: str) -> dic
     return {"branch": branch, "sha": actual_sha,
             "url": f"https://github.com/{repository}/tree/{branch}", "created": True}
 
-def integrate_validated_patch(repository: str, branch: str, expected_head: str,
+def integrate_validated_patch(repository: str, branch: str, validated_source_commit: str,
                               patch: str, patch_sha256: str, candidate_version: str,
                               assignment_id: str) -> dict[str, Any]:
-    """Apply a previously validated patch only to its exact source branch head.
+    """Apply a validated patch to the current release head, without losing prior fixes.
 
-    The push is non-forced. If the branch moves after the initial check, Git
-    rejects the push rather than overwriting concurrent work.
+    The validation source must be an ancestor of the current release head. The patch
+    is then checked and applied to that current head. A non-forced push protects
+    against concurrent branch movement after the fetch.
     """
     import base64
     import hashlib
@@ -91,8 +92,8 @@ def integrate_validated_patch(repository: str, branch: str, expected_head: str,
         raise ValueError("Repository must be owner/name")
     if not re.fullmatch(r"[A-Za-z0-9._/-]+", branch) or branch.startswith("/") or branch.endswith("/"):
         raise ValueError("Invalid Git branch name")
-    if not re.fullmatch(r"[0-9a-fA-F]{40}", expected_head):
-        raise ValueError("Expected release head must be a full commit SHA")
+    if not re.fullmatch(r"[0-9a-fA-F]{40}", validated_source_commit):
+        raise ValueError("Validated source commit must be a full commit SHA")
     if not patch or len(patch.encode("utf-8")) > 4 * 1024 * 1024:
         raise ValueError("Validated patch is empty or exceeds the 4 MiB limit")
     actual_digest = hashlib.sha256(patch.encode("utf-8")).hexdigest()
@@ -118,9 +119,22 @@ def integrate_validated_patch(repository: str, branch: str, expected_head: str,
         run(["clone", "--no-checkout", "https://github.com/" + repository + ".git", str(root)])
         run(["fetch", "origin", "refs/heads/" + branch], root)
         current = run(["rev-parse", "FETCH_HEAD"], root)
-        if current.lower() != expected_head.lower():
-            raise RuntimeError("Release branch moved since compatibility validation: expected "
-                               + expected_head + ", actual " + current + ". Revalidate against the current release head.")
+        # A patch validated against an earlier ancestor can be integrated on top
+        # of newer release commits. A source commit that is not in the release
+        # branch history is rejected; applying it could import an unrelated tree.
+        ancestry = subprocess.run(
+            ["git", *git_config, "merge-base", "--is-ancestor",
+             validated_source_commit, current],
+            cwd=root, env=git_env, text=True,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            timeout=180, check=False,
+        )
+        if ancestry.returncode != 0:
+            raise RuntimeError(
+                "Validated source commit " + validated_source_commit
+                + " is not an ancestor of current release branch HEAD " + current
+                + ". Revalidate against this release branch before integrating."
+            )
         run(["checkout", "--detach", current], root)
         patch_file = Path(temporary) / "validated-remediation.patch"
         patch_file.write_text(patch, encoding="utf-8")
@@ -137,7 +151,8 @@ def integrate_validated_patch(repository: str, branch: str, expected_head: str,
              "user.email=eosa-release-integration@users.noreply.github.com",
              "commit", "-m", "EOSA: remediate dependency to " + candidate_version,
              "-m", "EOSA assignment: " + assignment_id,
-             "-m", "Validated source commit: " + expected_head], root)
+             "-m", "Validated source commit: " + validated_source_commit,
+             "-m", "Release branch base: " + current], root)
         commit_sha = run(["rev-parse", "HEAD"], root)
         # Non-forced push: concurrent branch movement is rejected by GitHub.
         run(["push", "origin", "HEAD:refs/heads/" + branch], root)
@@ -154,7 +169,8 @@ def integrate_validated_patch(repository: str, branch: str, expected_head: str,
         raise RuntimeError("GitHub branch verification mismatch after push: expected "
                            + commit_sha + ", actual " + verified_head)
     return {"status": "integrated", "repository": repository, "branch": branch,
-            "previous_head_sha": expected_head, "integrated_commit_sha": commit_sha,
+            "previous_head_sha": current, "validated_source_commit": validated_source_commit,
+            "integrated_commit_sha": commit_sha,
             "verified_branch_head_sha": verified_head,
             "changed_paths": changed, "patch_sha256": actual_digest,
             "url": "https://github.com/" + repository + "/commit/" + commit_sha}
