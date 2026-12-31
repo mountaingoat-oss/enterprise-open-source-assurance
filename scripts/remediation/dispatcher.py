@@ -43,12 +43,40 @@ def _reconcile_failed_jobs(batch, headers):
                 print(f"failed-job reconciliation error for {job_id}: {exc}", flush=True)
 
 
+def _reconcile_dependency_path_jobs(batch, headers):
+    jobs = batch.list_namespaced_job(
+        namespace=API_NAMESPACE,
+        label_selector="app=eosa-dependency-path-backfill,eosa-reconciled!=true")
+    for item in jobs.items:
+        labels = item.metadata.labels or {}
+        assessment_id = labels.get("eosa-assessment-id")
+        if not assessment_id:
+            continue
+        succeeded = getattr(item.status, "succeeded", 0) or 0
+        failed = getattr(item.status, "failed", 0) or 0
+        if succeeded or (failed and not (getattr(item.status, "active", 0) or 0)):
+            if failed:
+                try:
+                    httpx.post(API_URL + "/api/internal/dependency-path/" + assessment_id + "/dispatch-failure",
+                               headers=headers, timeout=15).raise_for_status()
+                except Exception as exc:
+                    print(f"dependency-path failure reconciliation error for {assessment_id}: {exc}", flush=True)
+                    continue
+            try:
+                batch.patch_namespaced_job(
+                    name=item.metadata.name, namespace=API_NAMESPACE,
+                    body={"metadata": {"labels": {"eosa-reconciled": "true"}}})
+            except Exception as exc:
+                print(f"dependency-path Job label reconciliation error for {assessment_id}: {exc}", flush=True)
+
+
 def main() -> None:
     config.load_incluster_config()
     batch = client.BatchV1Api()
     headers = {"Authorization": "Bearer " + DISPATCHER_TOKEN}
     while True:
         try:
+            _reconcile_dependency_path_jobs(batch, headers)
             # Dispatch one dependency-path rebuild into the API namespace. The
             # Job uses the same image and canonical CLI as manual backfills.
             dep = httpx.post(API_URL + "/api/internal/dependency-path/claim",
