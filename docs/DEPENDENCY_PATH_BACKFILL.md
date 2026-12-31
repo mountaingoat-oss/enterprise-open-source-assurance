@@ -2,9 +2,9 @@
 
 ## Operating decision
 
-For now, dependency-path read-model rebuilds are operated explicitly through the Kubernetes Job in this repository. There is **no automatic Job creation, queue, controller, or per-assessment Job orchestration**. When a new assessment needs its dependency-path read model populated or refreshed, an operator runs this Job for that assessment.
+New normalized graph ingestion automatically queues a dependency-path rebuild after every ecosystem graph declared by the ingestion request has been published. The existing dispatcher claims the durable queue entry and creates a Kubernetes Job in the `eosa-api` namespace. The Job runs the canonical backfill CLI outside the API request process.
 
-This is an operational choice, not a completed automation feature. Do not assume that completion of assessment ingestion automatically launches this Kubernetes Job.
+The expected ecosystem set is sent by `scripts/ingest_normalized_dependency_graph.py` from the complete set of normalized graph files being uploaded in that workflow run. Discovery-only or unsupported ecosystems are not included unless a normalized graph is actually produced for them. A partial graph upload does not enqueue work.
 
 The API endpoint `POST /api/graphs/normalized/ingest/backfill` returns HTTP 410; it must not be used to start a synchronous rebuild through an API request.
 
@@ -66,8 +66,12 @@ Then set the next `ASSESSMENT_ID` and apply the manifest again. Run **one assess
 - Monitor Job duration, memory, and database load. Stop and investigate if resource use becomes abnormal.
 - A completed Job is not, by itself, proof that every UI/API result is semantically correct; validate representative package paths and reconciliation counts.
 
-## Important distinction: manual Job versus ingestion finalization
+## Automatic orchestration and recovery
 
-This Job is a manual operator-run path. The current application code also contains calls to the same rebuild function from inventory and normalized-graph finalization. Those existing calls have **not** been removed or converted to Job dispatch as part of this documentation-only decision. Therefore, this document does not claim that normal ingestion is now fully asynchronous or that the manual Job is the only code path.
-
-A future automation change would need to move those synchronous finalization calls behind a durable, idempotent Job trigger and define when all expected graph inputs are complete. That is explicitly out of scope for this operating procedure.
+- The API persists one queue row per assessment. The expected ecosystem set is immutable for that assessment.
+- Graph finalization marks the queue row ready only when all expected ecosystems have a published normalized graph.
+- The dispatcher claims queued rows using PostgreSQL row locking and creates a uniquely named Job in `eosa-api`.
+- The Job marks the queue row complete in the same transaction as the read-model rebuild.
+- A failed Kubernetes Job is reconciled by the dispatcher and returned to the queue for retry. Inspect Job logs before allowing repeated retries.
+- Inventory finalization no longer performs the expensive rebuild synchronously.
+- The manual backfill manifest remains available for historical recovery and operator-directed repair.
