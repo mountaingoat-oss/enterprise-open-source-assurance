@@ -107,7 +107,61 @@
  .ri-gates{grid-template-columns:minmax(0,1fr)}
  .ri-gates .ri-gate:last-child{grid-column:auto}
  .ri-evidence-field{grid-template-columns:minmax(0,1fr);gap:3px}
-}\n</style>
+}\n
+/* Enterprise workspace refinement */
+:root{--ri-ink:#172b45;--ri-muted:#64748b;--ri-border:#dce4ee;--ri-surface:#fff;--ri-canvas:#f4f7fb}
+body{background:var(--ri-canvas);color:var(--ri-ink)}
+.main{max-width:1680px}
+.topbar{background:rgba(255,255,255,.96);border-bottom:1px solid var(--ri-border)}
+.page-title{font-weight:750;letter-spacing:-.025em}
+.view.active{max-width:1580px;margin:0 auto;padding:22px 28px 36px}
+.ri-hero{background:linear-gradient(115deg,#14263f 0%,#203f68 58%,#315b83 100%);border:1px solid rgba(255,255,255,.08);border-radius:14px;padding:28px 32px;box-shadow:0 8px 24px rgba(20,38,63,.10);margin-bottom:20px}
+.ri-hero h1{font-size:28px;letter-spacing:-.035em;font-weight:760;margin:8px 0 9px}
+.ri-hero p{font-size:14px;line-height:1.65;max-width:780px;color:#d8e5f4}
+.ri-meta{font-size:12px;line-height:1.7}
+.ri-assessment{display:flex;align-items:center;gap:16px;padding:14px 16px;background:#fff;border:1px solid var(--ri-border);border-radius:10px;margin:0 0 16px;box-shadow:0 1px 2px rgba(15,23,42,.03)}
+.ri-assessment label{font-size:12px;font-weight:700;color:#34465e}
+.ri-assessment select{display:block;min-width:330px;margin-top:7px;border:1px solid #cbd5e1;border-radius:7px;padding:10px 12px;background:#fff;color:#172b45;font:inherit}
+.ri-metrics{gap:12px;margin-bottom:18px}
+.ri-metrics .metric-card{border:1px solid var(--ri-border);border-radius:10px;background:#fff;padding:16px 18px;box-shadow:0 1px 2px rgba(15,23,42,.025)}
+.ri-metrics .metric-card strong{font-size:27px;letter-spacing:-.03em;color:#172b45}
+.ri-metrics .metric-card span{font-size:12px;font-weight:700;color:#52647a}
+.ri-metrics .metric-card small{font-size:11px;color:#77869a}
+.ri-grid{display:block}
+.panel{border:1px solid var(--ri-border);border-radius:11px;background:#fff;box-shadow:0 2px 8px rgba(15,23,42,.035);overflow:hidden}
+.panel-head{padding:17px 20px;border-bottom:1px solid #e8edf3;background:#fff}
+.panel-head h2{font-size:15px;letter-spacing:-.01em;color:#1d304a}
+.panel-head p{font-size:12px;color:#718096;margin-top:4px}
+.ri-filter{padding:14px 18px;margin:0;background:#f9fbfd;border-bottom:1px solid #e8edf3}
+.ri-filter input,.ri-filter select{min-height:38px;border:1px solid #cfd8e3;border-radius:7px;padding:9px 12px;color:#25364d;background:#fff}
+.ri-filter input:focus,.ri-filter select:focus,.ri-assessment select:focus{outline:3px solid rgba(49,95,212,.14);border-color:#547bc2}
+.ri-table{min-width:980px;border-collapse:separate;border-spacing:0;font-size:12px}
+.ri-table th{position:sticky;top:0;z-index:1;background:#f4f7fb;color:#52647a;font-size:11px;text-transform:uppercase;letter-spacing:.035em;padding:12px 13px;border-bottom:1px solid #dfe6ef}
+.ri-table td{font-size:12px;padding:14px 13px;border-bottom:1px solid #edf1f5;color:#34465e;vertical-align:middle}
+.ri-table tbody tr:not(.ri-expanded-row):hover td{background:#f8fbff}
+.ri-table .pkg{font-size:13px;color:#172b45;font-weight:750}
+.ri-table small{font-size:11px;color:#718096;line-height:1.5}
+.ri-pill{font-size:10px;font-weight:750;letter-spacing:.01em;padding:5px 9px;border:1px solid transparent}
+.ri-action{border:1px solid #b9c9dc;background:#fff;border-radius:7px;color:#234d7e;font-size:11px;padding:7px 12px}
+.ri-action:hover{background:#edf4fc;border-color:#8ca8c8}
+.ri-detail{background:#f5f8fc;border:1px solid #cbd8e8;border-radius:9px;box-shadow:none;padding:16px}
+.ri-inline-detail{padding:18px;background:#f5f8fc;border-top:1px solid #d5e0ec}
+.ri-detail-grid{gap:10px}
+.ri-detail-item{background:#fff;border:1px solid #dce4ee;border-radius:8px;box-shadow:none;padding:13px}
+.ri-detail-item label{font-size:10px;letter-spacing:.045em;color:#607187}
+.ri-detail-item b,.ri-detail-item span{font-size:12px;line-height:1.55;color:#24364d}
+.ri-selected-heading{background:#203b5e;border-radius:7px 7px 0 0;padding:12px 15px}
+.ri-note{background:#f8fafc;border:1px solid #dce4ee;border-left:3px solid #6b88ad;color:#53657b;border-radius:7px;padding:11px 14px;font-size:11px}
+.ri-progress{background:#e7edf4}
+.ri-validation-action{border-radius:7px;box-shadow:none}
+.ri-gate{border-color:#dce4ee;border-radius:8px}
+.ri-gate-head{background:#f6f8fb}
+.ri-evidence-section{border-color:#dce4ee}
+.ri-empty{padding:34px 20px;color:#75849a}
+.ri-tooltip-portal{font-size:11px}
+@media(max-width:900px){.view.active{padding:16px}.ri-assessment{align-items:stretch;flex-direction:column}.ri-assessment select{min-width:0;width:100%}.ri-hero{padding:22px}.ri-hero h1{font-size:24px}}
+
+</style>
 <link rel="stylesheet" href="/static/navigation.css?v=20261231-common-nav"></head>
 <body>
 <div class="shell">
@@ -128,7 +182,7 @@
 <main class="main">
  <header class="topbar"><div><span class="eyebrow">ENTERPRISE OPEN-SOURCE ASSURANCE</span><div class="page-title">Remediation intelligence</div></div><div class="top-actions"><span class="user" id="userLabel">Signed in</span><button class="btn ghost" id="refresh">↻ Refresh</button><form method="post" action="/logout"><button class="btn ghost">Sign out</button></form></div></header>
  <section class="view active">
-  <div class="ri-hero"><div><div class="eyebrow">ENGINEERING WORK QUEUE</div><h1>From finding to validated fix</h1><p>Evidence-backed upgrade candidates, application impact and engineering-controlled validation.</p></div><div class="ri-meta"><span class="status-pill">● ASSESSMENT LINKED</span><div id="riSource" style="margin-top:9px">Loading latest assessment…</div></div></div>
+  <div class="ri-hero"><div><div class="eyebrow">REMEDIATION OPERATIONS</div><h1>Remediation Intelligence</h1><p>Investigate advisory exposure, evaluate upgrade candidates, validate fixes and prepare release integrations in one controlled workspace.</p></div><div class="ri-meta"><span class="status-pill">● ASSESSMENT LINKED</span><div id="riSource" style="margin-top:9px">Loading latest assessment…</div></div></div>
   <div class="ri-assessment"><label title="Choose the immutable assessment whose package inventory and advisory evidence you want to review.">Assessment snapshot<span class="ri-help" tabindex="0" role="img" aria-label="Select the assessment snapshot to load its package and advisory evidence." title="Select the assessment snapshot to load its package and advisory evidence.">?</span><select id="assessment"><option value="">Loading assessments…</option></select></label><span class="muted" id="riAssessmentMeta">Select an assessment to begin.</span></div>
   <div class="metric-grid compact ri-metrics">
    <article class="metric-card"><span title="Distinct canonical packages with at least one matched OSV advisory.">Packages with advisory matches<span class="ri-help" tabindex="0" role="img" aria-label="Count of canonical packages that have one or more matching OSV advisories." title="Count of canonical packages that have one or more matching OSV advisories.">?</span></span><strong id="mPackages">—</strong><small>Eligible for intelligence analysis</small></article>
@@ -138,10 +192,10 @@
   </div>
   <div class="ri-grid">
    <article class="panel">
-    <div class="panel-head"><div><h2>Package remediation queue</h2><p id="riCount">Loading packages…</p></div><span class="tag">Package-level review</span></div>
+    <div class="panel-head"><div><h2>Remediation candidates</h2><p id="riCount">Loading packages…</p></div><span class="tag">Candidate register</span></div>
     <div class="ri-filter"><input id="search" title="Search by package name, canonical PURL, module name or advisory ID." placeholder="Search package, PURL, module or advisory…"><select id="status" title="Filter packages by their version assessment outcome."><option value="">All assessment states</option><option value="affected">Affected</option><option value="range_undetermined">Undetermined</option><option value="not_affected">Not affected</option></select><select id="ecosystem" title="Filter packages by package ecosystem."><option value="">All ecosystems</option><option value="Maven">Maven</option><option value="npm">npm</option></select></div>
     <div id="queue" class="table-wrap"><div class="ri-empty">Loading assessment package data…</div></div>
-    <div class="ri-note">Select <b>Review</b> on a package to expand its evidence and candidate discovery directly beneath that package.</div>
+    <div class="ri-note">Select <b>Review</b> to inspect advisory evidence, dependency impact, candidate guidance, validation history and release assignment for that package. Validation and release decisions remain explicit human-controlled actions.</div>
    </article>
 
   </div>
@@ -560,4 +614,4 @@ async function load(){
 $("queue").addEventListener("click",e=>{const historyToggle=e.target.closest("[data-history-job]");if(historyToggle){const jobId=historyToggle.dataset.historyJob;const panel=historyToggle.parentElement.querySelector("[data-history-details]");if(panel){const expanded=historyToggle.getAttribute("aria-expanded")==="true";historyToggle.setAttribute("aria-expanded",String(!expanded));panel.hidden=expanded;historyToggle.textContent=expanded?"Show validation details":"Hide validation details";}return;}const start=e.target.closest("[data-start-compat]");if(start){const target=start.closest(".ri-detail-item")?.querySelector("#candidateResults");startCompat(target?.dataset.packageId,start.dataset.startCompat,start,target);return;}const button=e.target.closest("#discoverVersions");if(!button)return;const container=button.closest(".ri-detail-item")?.querySelector("#candidateResults");if(container)container.dataset.packageId=button.dataset.packageId;discoverVersions(button.dataset.packageId,button,container)});
 $("assessment").onchange=loadAssessment;$("search").oninput=renderQueue;$("status").onchange=renderQueue;$("ecosystem").onchange=renderQueue;$("refresh").onclick=load;initRiTooltips();load();
 </script>
-<script src="/static/navigation.js?v=20261231-common-nav"></script></body></html>
+<script src="/static/navigation.js?v=20261231-remediation-v1"></script></body></html>
