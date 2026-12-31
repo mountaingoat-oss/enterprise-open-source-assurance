@@ -108,7 +108,7 @@
  .ri-gates .ri-gate:last-child{grid-column:auto}
  .ri-evidence-field{grid-template-columns:minmax(0,1fr);gap:3px}
 }\n</style>
-</head>
+<link rel="stylesheet" href="/static/navigation.css?v=20261231-common-nav"></head>
 <body>
 <div class="shell">
 <aside class="sidebar">
@@ -560,4 +560,4 @@ async function load(){
 $("queue").addEventListener("click",e=>{const historyToggle=e.target.closest("[data-history-job]");if(historyToggle){const jobId=historyToggle.dataset.historyJob;const panel=historyToggle.parentElement.querySelector("[data-history-details]");if(panel){const expanded=historyToggle.getAttribute("aria-expanded")==="true";historyToggle.setAttribute("aria-expanded",String(!expanded));panel.hidden=expanded;historyToggle.textContent=expanded?"Show validation details":"Hide validation details";}return;}const start=e.target.closest("[data-start-compat]");if(start){const target=start.closest(".ri-detail-item")?.querySelector("#candidateResults");startCompat(target?.dataset.packageId,start.dataset.startCompat,start,target);return;}const button=e.target.closest("#discoverVersions");if(!button)return;const container=button.closest(".ri-detail-item")?.querySelector("#candidateResults");if(container)container.dataset.packageId=button.dataset.packageId;discoverVersions(button.dataset.packageId,button,container)});
 $("assessment").onchange=loadAssessment;$("search").oninput=renderQueue;$("status").onchange=renderQueue;$("ecosystem").onchange=renderQueue;$("refresh").onclick=load;initRiTooltips();load();
 </script>
-</body></html>
+<script src="/static/navigation.js?v=20261231-common-nav"></script></body></html>
