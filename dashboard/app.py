@@ -183,15 +183,6 @@ with database() as conn:
     conn.execute(text("""CREATE TABLE IF NOT EXISTS graph_snapshots (assessment_id VARCHAR(120) PRIMARY KEY, source_commit VARCHAR(64) NOT NULL, product VARCHAR(200) NOT NULL, schema_version VARCHAR(100) NOT NULL, graph_document TEXT NOT NULL, node_count INTEGER NOT NULL, edge_count INTEGER NOT NULL, module_count INTEGER NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)"""))
     conn.execute(text("""CREATE TABLE IF NOT EXISTS normalized_graph_snapshots (assessment_id VARCHAR(120) NOT NULL, ecosystem VARCHAR(40) NOT NULL, source_commit VARCHAR(64) NOT NULL, product VARCHAR(200) NOT NULL, graph_document TEXT NOT NULL, module_count INTEGER NOT NULL, node_count INTEGER NOT NULL, edge_count INTEGER NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (assessment_id, ecosystem))"""))
     conn.execute(text("""CREATE TABLE IF NOT EXISTS normalized_graph_upload_chunks (assessment_id VARCHAR(120) NOT NULL, ecosystem VARCHAR(40) NOT NULL, chunk_index INTEGER NOT NULL, total_chunks INTEGER NOT NULL, metadata TEXT NOT NULL, payload TEXT NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (assessment_id, ecosystem, chunk_index))"""))
-    conn.execute(text("""CREATE TABLE IF NOT EXISTS dependency_path_rebuild_jobs (
-        assessment_id VARCHAR(120) PRIMARY KEY,
-        expected_ecosystems TEXT NOT NULL,
-        status VARCHAR(20) NOT NULL DEFAULT 'queued',
-        attempts INTEGER NOT NULL DEFAULT 0,
-        last_error TEXT NOT NULL DEFAULT '',
-        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-        updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
-    )"""))
     conn.execute(text("""CREATE TABLE IF NOT EXISTS assessment_evidence (
         assessment_id VARCHAR(120) PRIMARY KEY, source_commit VARCHAR(64) NOT NULL,
         product VARCHAR(200) NOT NULL, evidence_document TEXT NOT NULL,
@@ -3083,11 +3074,7 @@ async def finalize_normalized_graph(request: Request):
     assessment_id = str(body.get("assessment_id") or "")
     ecosystem = str(body.get("ecosystem") or "").lower()
     expected_chunks = body.get("expected_chunks")
-    expected_ecosystems = body.get("expected_ecosystems")
-    if (not assessment_id or not ecosystem or not isinstance(expected_chunks, int) or expected_chunks < 1
-            or not isinstance(expected_ecosystems, list) or not expected_ecosystems
-            or any(not isinstance(item, str) or not item.strip() for item in expected_ecosystems)):
-
+    if not assessment_id or not ecosystem or not isinstance(expected_chunks, int) or expected_chunks < 1:
         raise HTTPException(400, "assessment_id, ecosystem and expected_chunks are required")
 
     with database() as conn:
@@ -3265,33 +3252,6 @@ async def finalize_normalized_graph(request: Request):
             DELETE FROM normalized_graph_upload_chunks
             WHERE assessment_id=:id AND ecosystem=:ecosystem
         """), {"id": assessment_id, "ecosystem": ecosystem})
-        expected = sorted({item.strip().lower() for item in expected_ecosystems})
-        if ecosystem not in expected:
-            raise HTTPException(409, "Finalized ecosystem is not in expected_ecosystems")
-        prior_job = conn.execute(text("""
-            SELECT expected_ecosystems FROM dependency_path_rebuild_jobs
-            WHERE assessment_id=:id FOR UPDATE
-        """ if IS_POSTGRES else """
-            SELECT expected_ecosystems FROM dependency_path_rebuild_jobs WHERE assessment_id=:id
-        """), {"id": assessment_id}).first()
-        if prior_job and sorted(json.loads(prior_job[0])) != expected:
-            raise HTTPException(409, "Expected ecosystem set changed during graph ingestion")
-        conn.execute(text("""
-            INSERT INTO dependency_path_rebuild_jobs
-                (assessment_id,expected_ecosystems,status)
-            VALUES (:id,:expected,'waiting')
-            ON CONFLICT (assessment_id) DO NOTHING
-        """), {"id": assessment_id, "expected": json.dumps(expected)})
-        published = conn.execute(text("""
-            SELECT ecosystem FROM normalized_graph_snapshots WHERE assessment_id=:id
-        """), {"id": assessment_id}).scalars().all()
-        if set(expected).issubset({str(item).lower() for item in published}):
-            conn.execute(text("""
-                UPDATE dependency_path_rebuild_jobs
-                SET status=CASE WHEN status IN ('complete','running') THEN status ELSE 'queued' END,
-                    updated_at=CURRENT_TIMESTAMP
-                WHERE assessment_id=:id
-            """), {"id": assessment_id})
 
     return {
         "assessment_id": assessment_id, "ecosystem": ecosystem,
@@ -3300,47 +3260,13 @@ async def finalize_normalized_graph(request: Request):
     }
 
 
-@app.post("/api/internal/dependency-path/claim")
-def claim_dependency_path_rebuild(request: Request):
-    _worker_bearer(request, EOSA_WORKER_DISPATCHER_TOKEN)
-    if not IS_POSTGRES:
-        return {"job": None}
-    with database() as conn:
-        row = conn.execute(text("""
-            SELECT assessment_id,attempts FROM dependency_path_rebuild_jobs
-            WHERE status='queued' AND attempts < 3 ORDER BY created_at LIMIT 1
-            FOR UPDATE SKIP LOCKED
-        """)).first()
-        if row is None:
-            return {"job": None}
-        assessment_id = str(row[0])
-        attempt = int(row[1]) + 1
-        conn.execute(text("""
-            UPDATE dependency_path_rebuild_jobs
-            SET status='running', attempts=attempts+1, updated_at=CURRENT_TIMESTAMP
-            WHERE assessment_id=:id
-        """), {"id": assessment_id})
-        return {"job": {"assessment_id": assessment_id, "attempt": attempt}}
-
-@app.post("/api/internal/dependency-path/{assessment_id}/dispatch-failure")
-def dependency_path_dispatch_failure(assessment_id: str, request: Request):
-    _worker_bearer(request, EOSA_WORKER_DISPATCHER_TOKEN)
-    with database() as conn:
-        conn.execute(text("""
-            UPDATE dependency_path_rebuild_jobs
-            SET status=CASE WHEN attempts >= 3 THEN 'failed' ELSE 'queued' END,
-                last_error='Kubernetes Job failed; retry queued', updated_at=CURRENT_TIMESTAMP
-            WHERE assessment_id=:id AND status='running'
-        """), {"id": assessment_id})
-    return {"assessment_id": assessment_id, "status": "queued"}
-
 @app.post("/api/graphs/normalized/ingest/backfill")
 async def backfill_dependency_path_read_model(request: Request):
-    """Reject in-process backfills; historical rebuilds must run in a Kubernetes Job."""
+    """Reject in-process backfills; run the documented one-off Kubernetes Job instead."""
     _verify_graph_ingest_token(request)
     raise HTTPException(
         410,
-        "Synchronous API backfill is disabled. Run the eosa-dependency-path-backfill Kubernetes Job.",
+        "Synchronous API backfill is disabled. Use docs/DEPENDENCY_PATH_BACKFILL.md to run the one-off Kubernetes Job.",
     )
 
 
