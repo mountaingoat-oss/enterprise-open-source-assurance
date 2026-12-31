@@ -92,6 +92,8 @@ spec:
               value: ghcr.io/mountaingoat-oss/enterprise-open-source-assurance:worker-latest
             - name: EOSA_WORKER_NAMESPACE
               value: eosa-workers
+            - name: EOSA_API_IMAGE
+              value: ghcr.io/mountaingoat-oss/enterprise-open-source-assurance:latest
             - name: EOSA_DISPATCH_POLL_SECONDS
               value: "5"
             - name: EOSA_ALLOWED_SOURCE_REPOSITORIES
