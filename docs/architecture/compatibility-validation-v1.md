@@ -1,7 +1,7 @@
 # Compatibility validation contract (v1)
 
 **Current runtime:** central GitHub Actions orchestration with an isolated worker container.  
-**Supersedes:** the earlier K3s dispatcher/Job execution model for normal operation. The K3s manifests and `docs/architecture/k3s-compatibility-workers.md` are retained for rollback/reference only.
+**Supersedes:** the earlier K3s dispatcher/Job execution model for normal operation. The former K3s dispatcher implementation and manifests have been removed; GitHub Actions is the sole compatibility execution path.
 
 ## 1. Responsibilities and trust boundaries
 
@@ -132,7 +132,7 @@ Evidence integrity (hashes/signatures) does not by itself prove evidence correct
 - API remains deployed in K3s (namespace `eosa-api`) and uses the existing PostgreSQL service/database. Do not create another database StatefulSet/PVC.
 - Compatibility execution uses the central workflow `.github/workflows/compatibility-validation.yml`; it is dispatched by the API through the GitHub App.
 - API and worker images have separate publish workflows. The worker image is built from the checked-out EOSA source during the central Actions run; the deployed K3s dispatcher image is not the active compatibility executor.
-- The K3s `eosa-worker-dispatcher` Deployment and manifests are retained inactive/scale-zero for rollback until the GitHub Actions path has passed end-to-end validation and rollback requirements are reviewed.
+- The legacy K3s dispatcher, its deployment manifest, and its dispatcher-only API endpoints have been removed. GitHub Actions is the sole compatibility execution path.
 - `EOSA_ALLOWED_SOURCE_REPOSITORIES` is a GitHub Actions repository secret containing allowed `owner/repository` slugs. Document the name and purpose, never its secret value.
 - GitHub Actions calls the API over HTTPS and never connects directly to PostgreSQL.
 
@@ -263,7 +263,7 @@ Gate evidence cards use responsive, shrinkable grid tracks. Long Maven coordinat
 
 ## Current implementation status — 2026-12-29
 
-The active runtime is central GitHub Actions, not the legacy K3s dispatcher. The API stores immutable job context and dispatches an opaque job ID through a GitHub App. The hosted runner retrieves the context, builds `dashboard/worker.Dockerfile`, runs the isolated worker, and submits terminal `result.json` to the API in a separate step. The API alone accesses PostgreSQL. The K3s dispatcher remains zero-replica and rollback-only.
+The active runtime is central GitHub Actions, not the legacy K3s dispatcher. The API stores immutable job context and dispatches an opaque job ID through a GitHub App. The hosted runner retrieves the context, builds `dashboard/worker.Dockerfile`, runs the isolated worker, and submits terminal `result.json` to the API in a separate step. The API alone accesses PostgreSQL. The K3s dispatcher has been removed; no K3s compatibility dispatcher is deployed or supported.
 
 The worker includes the Java 21 JDK toolchain merged in PR #235. PR #234 fixed compatibility Maven toolchain and OSV finding evidence. The latest observed run `52334579159` passed dependency resolution, conflict checks, selected-module Maven build and unit tests (3 reports / 15 tests), but failed the fresh security reassessment because one OSV advisory matched `com.google.guava:guava:33.7.1-jre` (GHSA-xxph-c9ww-hj94 / CVE-2026-102554). This is a successful execution with a security gate finding, not a successful remediation.
 
