@@ -679,8 +679,8 @@ class DashboardApiTests(unittest.TestCase):
                 json={"candidate_version": "1.2.0"})
         self.assertEqual(created.status_code, 200, created.text)
 
-        # A claim must be self-contained: removing the source documents after
-        # creation must not affect dispatcher polling or require large joins.
+        # Workflow registration must use the immutable context captured at job
+        # creation; it must not need to re-read the source inventory or graph.
         with dashboard_module.database() as conn:
             conn.execute(dashboard_module.text(
                 "DELETE FROM assessment_inventory WHERE assessment_id=:id"),
@@ -689,13 +689,20 @@ class DashboardApiTests(unittest.TestCase):
                 "DELETE FROM normalized_graph_snapshots WHERE assessment_id=:id"),
                 {"id": assessment_id})
 
-        dashboard_module.EOSA_WORKER_DISPATCHER_TOKEN = "test-dispatcher-token"
-        with patch.dict(os.environ, {"EOSA_ALLOWED_SOURCE_REPOSITORIES": "mountaingoat-oss/nifi"}):
-            claimed = self.client.post(
-                "/api/internal/compatibility/claim",
-                headers={"Authorization": "Bearer test-dispatcher-token"})
-        self.assertEqual(claimed.status_code, 200, claimed.text)
-        job = claimed.json()["job"]
+        dashboard_module.EOSA_WORKFLOW_CALLBACK_TOKEN = "test-workflow-callback-token"
+        with patch.dict(os.environ, {
+            "EOSA_GITHUB_ACTIONS_REPOSITORY": "mountaingoat-oss/enterprise-open-source-assurance"
+        }):
+            registered = self.client.post(
+                f"/api/internal/compatibility/jobs/{created.json()['job_id']}/workflow-start",
+                json={
+                    "run_id": "123456",
+                    "run_attempt": "1",
+                    "run_url": "https://github.com/mountaingoat-oss/enterprise-open-source-assurance/actions/runs/123456",
+                },
+                headers={"Authorization": "Bearer test-workflow-callback-token"})
+        self.assertEqual(registered.status_code, 200, registered.text)
+        job = registered.json()["job"]
         self.assertEqual(job["package"], package)
         self.assertEqual(job["source_repository"], "mountaingoat-oss/nifi")
         self.assertEqual(job["candidate_version"], "1.2.0")
