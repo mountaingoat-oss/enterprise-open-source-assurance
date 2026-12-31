@@ -550,6 +550,12 @@ class DashboardApiTests(unittest.TestCase):
         metadata = {
             "inventory_metadata": {"schema_version": "1.0", "summary": {"canonical_packages": 1}},
             "assessment_metadata": {"schema_version": "1.0", "summary": {"matched_package_advisory_pairs": 1}},
+            "source_provenance": {
+                "source_repository": "mountaingoat-oss/nifi",
+                "source_ref": "eosa/remediation/test",
+                "source_ref_type": "branch",
+                "source_branch": "eosa/remediation/test",
+            },
         }
         package = {"package_id": "pkg-1", "name": "demo", "version": "1.0.0",
                    "purl": "pkg:maven/org.example/demo@1.0.0", "ecosystem": "maven"}
@@ -597,6 +603,12 @@ class DashboardApiTests(unittest.TestCase):
         self.assertEqual(finalized.json()["status"], "ingested")
         self.assertEqual(finalized.json()["canonical_packages"], 1)
         self.assertEqual(finalized.json()["query_outcomes"], 1)
+        history = self.client.get("/api/assessments").json()["assessments"]
+        assessment_record = next(item for item in history if item["assessment_id"] == assessment_id)
+        self.assertEqual(assessment_record["source_repository"], "mountaingoat-oss/nifi")
+        self.assertEqual(assessment_record["source_ref_type"], "branch")
+        self.assertEqual(assessment_record["source_branch"], "eosa/remediation/test")
+        self.assertEqual(assessment_record["source_commit"], source_commit)
         page = self.client.get(f"/api/assessments/{assessment_id}/inventory?limit=10")
         self.assertEqual(page.status_code, 200, page.text)
         self.assertEqual(page.json()["package_total"], 1)
