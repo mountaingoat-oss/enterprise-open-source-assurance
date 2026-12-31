@@ -1,13 +1,16 @@
 name: EOSA Unified NiFi Assessment
 
 on:
+  schedule:
+    # Daily at 07:30 IST (02:00 UTC)
+    - cron: "0 2 * * *"
   workflow_dispatch:
     inputs:
       source_ref:
         description: "NiFi branch, tag, or exact commit SHA to assess"
         required: true
         type: string
-        default: "main"
+        default: "eosa/release-1"
       product_name:
         description: "Product name shown in the EOSA dashboard"
         required: true
@@ -29,7 +32,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: "eosa-unified-assessment-${{ github.ref }}-${{ inputs.source_ref }}"
+  group: "eosa-unified-assessment-${{ github.ref }}-${{ inputs.source_ref || 'eosa/release-1' }}"
   cancel-in-progress: false
 
 jobs:
@@ -45,7 +48,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: mountaingoat-oss/nifi
-          ref: ${{ inputs.source_ref }}
+          ref: ${{ inputs.source_ref || 'eosa/release-1' }}
           path: nifi
           persist-credentials: false
       - name: Record immutable source revision
@@ -54,7 +57,7 @@ jobs:
         run: |
           set -euo pipefail
           commit="$(git rev-parse HEAD)"
-          requested_ref="${{ inputs.source_ref }}"
+          requested_ref="${{ inputs.source_ref || 'eosa/release-1' }}"
           repository="https://github.com/mountaingoat-oss/nifi.git"
           if git ls-remote --exit-code --heads "$repository" "refs/heads/$requested_ref" >/dev/null 2>&1; then
             ref_type="branch"
@@ -429,7 +432,7 @@ jobs:
             --assessment unified-assessment/vulnerability-assessment/vulnerability-assessment.json \
             --product "$PRODUCT_NAME" \
             --source-repository "mountaingoat-oss/nifi" \
-            --source-ref "${{ inputs.source_ref }}" \
+            --source-ref "${{ inputs.source_ref || 'eosa/release-1' }}" \
             --source-ref-type "${{ needs.pin-source.outputs.source_ref_type }}" \
             --source-branch "${{ needs.pin-source.outputs.source_branch }}"
 
