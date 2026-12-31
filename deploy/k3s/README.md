@@ -141,6 +141,6 @@ recreate the existing PVC or PV. Set its PV reclaim policy to `Retain` and
 establish off-node backups.
 
 
-## Current compatibility execution topology — 2026-12-29
+## Compatibility execution
 
-The API/dashboard deployment described above is active, but compatibility worker deployment instructions from the former K3s dispatcher model are not part of normal operations. The API dispatches `.github/workflows/compatibility-validation.yml` through a GitHub App; a GitHub-hosted runner builds and runs the worker container. Keep the `eosa-worker-dispatcher` Deployment at zero replicas. Do not apply the legacy worker dispatcher manifest or create K3s Jobs for routine compatibility validation. GitHub Actions calls the API over HTTPS; only the API connects to the existing PostgreSQL service. The API and worker images are published separately, and the Actions workflow builds the worker Dockerfile for execution.
+Compatibility validation is orchestrated by the EOSA API through the central GitHub Actions workflow `.github/workflows/compatibility-validation.yml`. A GitHub-hosted runner builds and executes the isolated worker container, then submits authenticated results to the API. No Kubernetes dispatcher, worker Deployment, or per-job Kubernetes Job is part of the supported execution path. GitHub Actions communicates with the API over HTTPS; only the API connects to PostgreSQL.
