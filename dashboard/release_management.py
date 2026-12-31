@@ -122,7 +122,11 @@ def build_release_router(database: Callable, current_user: Callable, create_bran
                    ("candidate_version", "VARCHAR(200)"),
                    ("validated_source_commit", "VARCHAR(64)"),
                    ("integrated_commit_sha", "VARCHAR(64)"),
-                   ("integration_url", "TEXT"), ("integration_error", "TEXT"))
+                   ("integration_url", "TEXT"), ("integration_error", "TEXT"),
+                   ("package_identity", "VARCHAR(1000)"), ("package_purl", "TEXT"),
+                   ("installed_version", "VARCHAR(200)"), ("source_assessment_id", "VARCHAR(120)"),
+                   ("target_branch", "VARCHAR(200)"), ("patch_sha256", "VARCHAR(64)"),
+                   ("integrated_at", "TIMESTAMP"))
         for column, definition in columns:
             if conn.dialect.name == "postgresql":
                 conn.execute(text("ALTER TABLE release_remediations ADD COLUMN IF NOT EXISTS " + column + " " + definition))
@@ -133,6 +137,31 @@ def build_release_router(database: Callable, current_user: Callable, create_bran
                     pass
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_release_remediations_release ON release_remediations(release_id, assigned_at)"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_release_remediations_finding ON release_remediations(finding_id)"))
+        conn.execute(text("""
+            CREATE TABLE IF NOT EXISTS release_assignment_advisories (
+                assignment_id VARCHAR(36) NOT NULL REFERENCES release_remediations(assignment_id) ON DELETE CASCADE,
+                advisory_id VARCHAR(200) NOT NULL, original_finding_id VARCHAR(128),
+                verification_status VARCHAR(40) NOT NULL DEFAULT 'pending',
+                latest_assessment_id VARCHAR(120), last_observed_version VARCHAR(200),
+                verified_at TIMESTAMP, verification_evidence TEXT NOT NULL DEFAULT '',
+                created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (assignment_id, advisory_id)
+            )
+        """))
+        conn.execute(text("""
+            CREATE TABLE IF NOT EXISTS release_remediation_events (
+                event_id VARCHAR(36) PRIMARY KEY,
+                assignment_id VARCHAR(36) NOT NULL REFERENCES release_remediations(assignment_id) ON DELETE CASCADE,
+                advisory_id VARCHAR(200), event_type VARCHAR(60) NOT NULL,
+                actor VARCHAR(320) NOT NULL, assessment_id VARCHAR(120),
+                source_ref VARCHAR(500), source_commit VARCHAR(64), commit_sha VARCHAR(64),
+                evidence_digest VARCHAR(64), details TEXT NOT NULL DEFAULT '',
+                created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+        """))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_release_assignment_advisories_status ON release_assignment_advisories(verification_status)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_release_remediation_events_assignment ON release_remediation_events(assignment_id, created_at)"))
 
     @router.get("")
     def list_releases(user: str = Depends(current_user)):
@@ -328,7 +357,7 @@ def build_release_router(database: Callable, current_user: Callable, create_bran
                                    {"id": release_id}).mappings().first()
             if not release:
                 raise HTTPException(404, "Release not found")
-            finding = conn.execute(text("""SELECT finding_id,package_name,advisory_id
+            finding = conn.execute(text("""SELECT finding_id,package_name,advisory_id,package_version,document
                 FROM finding_records WHERE finding_id=:id"""), {"id": payload.finding_id}).mappings().first()
             if not finding:
                 raise HTTPException(404, "Finding/remediation record not found")
@@ -353,6 +382,21 @@ def build_release_router(database: Callable, current_user: Callable, create_bran
                 raise HTTPException(409, "Compatibility job package does not match the selected finding")
             if str(result.get("source_repository") or "").lower() != str(release["repository"]).lower():
                 raise HTTPException(409, "Compatibility job source repository does not match the release repository")
+            package_version = str(finding["package_version"] or "")
+            finding_document = finding.get("document") or {}
+            if isinstance(finding_document, str):
+                try:
+                    finding_document = json.loads(finding_document)
+                except ValueError:
+                    finding_document = {}
+            observation_history = finding_document.get("observation_history") or []
+            latest_observation = observation_history[-1] if observation_history else {}
+            package_purl = str(latest_observation.get("purl") or "")
+            package_identity = package_purl or (
+                str(finding_document.get("ecosystem") or "").lower() + ":" +
+                str(finding["package_name"] or "").strip().lower()
+            )
+            source_assessment_id = str(latest_observation.get("assessment_id") or "")
             package_version = conn.execute(text("SELECT package_version FROM finding_records WHERE finding_id=:id"),
                                            {"id": payload.finding_id}).scalar()
             package_advisories = conn.execute(text("""SELECT advisory_id FROM finding_records
@@ -372,17 +416,46 @@ def build_release_router(database: Callable, current_user: Callable, create_bran
                 conn.execute(text("""UPDATE release_remediations SET status='integrating',rationale=:rationale,
                     assigned_by=:user,compatibility_job_id=:job,candidate_version=:candidate,
                     validated_source_commit=:commit,integrated_commit_sha=NULL,integration_url=NULL,
-                    integration_error=NULL,assigned_at=CURRENT_TIMESTAMP WHERE assignment_id=:assignment"""),
+                    integration_error=NULL,package_identity=:identity,package_purl=:purl,
+                    installed_version=:installed,source_assessment_id=:assessment,target_branch=:branch,
+                    patch_sha256=:patch_digest,integrated_at=NULL,assigned_at=CURRENT_TIMESTAMP
+                    WHERE assignment_id=:assignment"""),
                     {"assignment": assignment_id, "rationale": payload.rationale.strip(), "user": user,
-                     "job": payload.compatibility_job_id, "candidate": candidate, "commit": source_commit})
+                     "job": payload.compatibility_job_id, "candidate": candidate, "commit": source_commit,
+                     "identity": package_identity, "purl": package_purl, "installed": package_version,
+                     "assessment": source_assessment_id, "branch": release["target_branch"],
+                     "patch_digest": patch_digest})
             else:
                 conn.execute(text("""INSERT INTO release_remediations
                     (assignment_id,release_id,finding_id,status,rationale,assigned_by,
-                     compatibility_job_id,candidate_version,validated_source_commit)
-                    VALUES(:assignment,:release,:finding,'integrating',:rationale,:user,:job,:candidate,:commit)"""),
+                     compatibility_job_id,candidate_version,validated_source_commit,
+                     package_identity,package_purl,installed_version,source_assessment_id,target_branch,patch_sha256)
+                    VALUES(:assignment,:release,:finding,'integrating',:rationale,:user,:job,:candidate,:commit,
+                           :identity,:purl,:installed,:assessment,:branch,:patch_digest)"""),
                     {"assignment": assignment_id, "release": release_id, "finding": payload.finding_id,
                      "rationale": payload.rationale.strip(), "user": user, "job": payload.compatibility_job_id,
-                     "candidate": candidate, "commit": source_commit})
+                     "candidate": candidate, "commit": source_commit, "identity": package_identity,
+                     "purl": package_purl, "installed": package_version, "assessment": source_assessment_id,
+                     "branch": release["target_branch"], "patch_digest": patch_digest})
+            for advisory_row in package_advisories:
+                advisory_id = str(advisory_row[0] or "").strip().upper()
+                if not advisory_id:
+                    continue
+                existing_advisory = conn.execute(text("""SELECT 1 FROM release_assignment_advisories
+                    WHERE assignment_id=:assignment AND advisory_id=:advisory"""),
+                    {"assignment": assignment_id, "advisory": advisory_id}).first()
+                if not existing_advisory:
+                    conn.execute(text("""INSERT INTO release_assignment_advisories
+                        (assignment_id,advisory_id,original_finding_id,verification_status)
+                        VALUES(:assignment,:advisory,:finding,'pending')"""),
+                        {"assignment": assignment_id, "advisory": advisory_id, "finding": payload.finding_id})
+            conn.execute(text("""INSERT INTO release_remediation_events
+                (event_id,assignment_id,event_type,actor,assessment_id,source_ref,source_commit,evidence_digest,details)
+                VALUES(:event,:assignment,'assignment_started',:actor,:assessment,:branch,:commit,:digest,:details)"""),
+                {"event": str(uuid.uuid4()), "assignment": assignment_id, "actor": user,
+                 "assessment": source_assessment_id, "branch": release["target_branch"],
+                 "commit": source_commit, "digest": patch_digest,
+                 "details": "Compatibility-validated package remediation selected for release integration."})
         try:
             integration = integrate_patch_fn(str(release["repository"]), str(release["target_branch"]),
                                              str(source_commit), str(patch), str(patch_digest),
@@ -395,10 +468,20 @@ def build_release_router(database: Callable, current_user: Callable, create_bran
             raise HTTPException(409, "Release integration failed safely: " + str(exc)[:1500]) from exc
         with database() as conn:
             conn.execute(text("""UPDATE release_remediations SET status='integrated',
-                integrated_commit_sha=:commit,integration_url=:url,integration_error=NULL
+                integrated_commit_sha=:commit,integration_url=:url,integration_error=NULL,
+                integrated_at=CURRENT_TIMESTAMP
                 WHERE assignment_id=:id AND status='integrating'"""),
                 {"id": assignment_id, "commit": integration["integrated_commit_sha"],
                  "url": integration["url"]})
+            conn.execute(text("""INSERT INTO release_remediation_events
+                (event_id,assignment_id,event_type,actor,assessment_id,source_ref,source_commit,
+                 commit_sha,evidence_digest,details)
+                VALUES(:event,:assignment,'patch_integrated',:actor,:assessment,:branch,:source_commit,
+                       :commit,:digest,:details)"""),
+                {"event": str(uuid.uuid4()), "assignment": assignment_id, "actor": user,
+                 "assessment": source_assessment_id, "branch": release["target_branch"],
+                 "source_commit": source_commit, "commit": integration["integrated_commit_sha"],
+                 "digest": patch_digest, "details": integration.get("url", "")})
         return {"assignment_id": assignment_id, "release_id": release_id,
                 "finding_id": payload.finding_id, "candidate_version": candidate,
                 "validated_source_commit": source_commit, "status": "integrated",
