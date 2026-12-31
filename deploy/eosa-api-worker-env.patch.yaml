@@ -4,11 +4,11 @@ spec:
       containers:
         - name: api
           env:
-            - name: EOSA_WORKER_DISPATCHER_TOKEN
+            - name: EOSA_WORKFLOW_CALLBACK_TOKEN
               valueFrom:
                 secretKeyRef:
                   name: eosa-worker-api
-                  key: dispatcher-token
+                  key: workflow-callback-token
             - name: EOSA_ALLOWED_SOURCE_REPOSITORIES
               valueFrom:
                 secretKeyRef:
