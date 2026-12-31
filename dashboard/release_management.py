@@ -295,10 +295,28 @@ def build_release_router(database: Callable, current_user: Callable, create_bran
                 SELECT a.assignment_id,a.finding_id,a.status,a.rationale,a.assigned_by,a.assigned_at,
                        a.compatibility_job_id,a.candidate_version,a.validated_source_commit,
                        a.integrated_commit_sha,a.integration_url,a.integration_error,
+                       a.package_identity,a.package_purl,a.installed_version,a.source_assessment_id,
+                       a.target_branch,a.patch_sha256,a.integrated_at,
                        f.package_name,f.package_version,f.advisory_id,f.severity,f.remediation_status,
                        f.document
                 FROM release_remediations a JOIN finding_records f ON f.finding_id=a.finding_id
                 WHERE a.release_id=:id ORDER BY a.assigned_at DESC
+            """), {"id": release_id}).mappings().all()
+            advisory_rows = conn.execute(text("""
+                SELECT aa.assignment_id,aa.advisory_id,aa.original_finding_id,
+                       aa.verification_status,aa.latest_assessment_id,aa.last_observed_version,
+                       aa.verified_at,aa.verification_evidence
+                FROM release_assignment_advisories aa
+                JOIN release_remediations a ON a.assignment_id=aa.assignment_id
+                WHERE a.release_id=:id ORDER BY aa.advisory_id
+            """), {"id": release_id}).mappings().all()
+            event_rows = conn.execute(text("""
+                SELECT e.event_id,e.assignment_id,e.advisory_id,e.event_type,e.actor,
+                       e.assessment_id,e.source_ref,e.source_commit,e.commit_sha,
+                       e.evidence_digest,e.details,e.created_at
+                FROM release_remediation_events e
+                JOIN release_remediations a ON a.assignment_id=e.assignment_id
+                WHERE a.release_id=:id ORDER BY e.created_at,e.event_id
             """), {"id": release_id}).mappings().all()
         items=[]
         for row in assignments:
@@ -308,6 +326,10 @@ def build_release_router(database: Callable, current_user: Callable, create_bran
                 try: document=json.loads(document)
                 except ValueError: document={}
             item["finding"]=document or {}
+            item["advisories"] = [dict(advisory) for advisory in advisory_rows
+                                  if advisory["assignment_id"] == item["assignment_id"]]
+            item["events"] = [dict(event) for event in event_rows
+                              if event["assignment_id"] == item["assignment_id"]]
             items.append(item)
         return {"release": dict(release), "assignments": items}
 
@@ -399,11 +421,11 @@ def build_release_router(database: Callable, current_user: Callable, create_bran
             source_assessment_id = str(latest_observation.get("assessment_id") or "")
             package_version = conn.execute(text("SELECT package_version FROM finding_records WHERE finding_id=:id"),
                                            {"id": payload.finding_id}).scalar()
-            package_advisories = conn.execute(text("""SELECT advisory_id FROM finding_records
+            package_advisories = conn.execute(text("""SELECT finding_id,advisory_id FROM finding_records
                 WHERE lower(package_name)=lower(:package) AND package_version=:version
                   AND COALESCE(advisory_id,'') <> ''"""),
                 {"package": finding["package_name"], "version": package_version}).all()
-            required_advisories = {str(row[0]).strip().upper() for row in package_advisories if row[0] and str(row[0]).strip()}
+            required_advisories = {str(row[1]).strip().upper() for row in package_advisories if row[1] and str(row[1]).strip()}
             if not required_advisories.issubset(advisory_ids):
                 raise HTTPException(409, "Compatibility job does not contain evidence for every advisory associated with this package version")
             existing = conn.execute(text("""SELECT assignment_id,status FROM release_remediations
@@ -438,7 +460,7 @@ def build_release_router(database: Callable, current_user: Callable, create_bran
                      "purl": package_purl, "installed": package_version, "assessment": source_assessment_id,
                      "branch": release["target_branch"], "patch_digest": patch_digest})
             for advisory_row in package_advisories:
-                advisory_id = str(advisory_row[0] or "").strip().upper()
+                advisory_id = str(advisory_row[1] or "").strip().upper()
                 if not advisory_id:
                     continue
                 existing_advisory = conn.execute(text("""SELECT 1 FROM release_assignment_advisories
@@ -448,7 +470,7 @@ def build_release_router(database: Callable, current_user: Callable, create_bran
                     conn.execute(text("""INSERT INTO release_assignment_advisories
                         (assignment_id,advisory_id,original_finding_id,verification_status)
                         VALUES(:assignment,:advisory,:finding,'pending')"""),
-                        {"assignment": assignment_id, "advisory": advisory_id, "finding": payload.finding_id})
+                        {"assignment": assignment_id, "advisory": advisory_id, "finding": advisory_row[0]})
             conn.execute(text("""INSERT INTO release_remediation_events
                 (event_id,assignment_id,event_type,actor,assessment_id,source_ref,source_commit,evidence_digest,details)
                 VALUES(:event,:assignment,'assignment_started',:actor,:assessment,:branch,:commit,:digest,:details)"""),
