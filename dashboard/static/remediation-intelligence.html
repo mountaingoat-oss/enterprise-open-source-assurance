@@ -545,7 +545,8 @@ async function loadAssessment(){
   await Promise.all(records.filter(r=>!r.provenance.length).map(async r=>{
    try{
     const data=await api("/api/assessments/"+encodeURIComponent(assessmentId)+"/packages/"+encodeURIComponent(r.p.package_id)+"/compatibility-jobs");
-    r.validationReadiness=(data.jobs||[]).find(job=>job.eligible_for_release===true)||null;
+    const latest=(data.jobs||[])[0];
+    r.validationReadiness=latest?.eligible_for_release===true?latest:null;
    }catch(_){r.validationReadiness=null;}
   }));
   selected=null;
