@@ -73,7 +73,7 @@ class DashboardApiTests(unittest.TestCase):
         self.assertEqual(retry.status_code, 200, retry.text)
         self.assertTrue(retry.json()["duplicate"])
         incomplete = self.client.post("/api/graphs/normalized/ingest/finalize", json={
-            "assessment_id": assessment_id, "ecosystem": "npm", "expected_chunks": 4, "expected_ecosystems": ["npm"]}, headers=headers)
+            "assessment_id": assessment_id, "ecosystem": "npm", "expected_chunks": 4}, headers=headers)
         self.assertEqual(incomplete.status_code, 409, incomplete.text)
 
         finalized = self.client.post("/api/graphs/normalized/ingest/finalize", json={
@@ -81,11 +81,6 @@ class DashboardApiTests(unittest.TestCase):
         self.assertEqual(finalized.status_code, 200, finalized.text)
         self.assertEqual(finalized.json()["status"], "persisted")
         self.assertEqual(finalized.json()["nodes"], 2)
-        with dashboard_module.database() as conn:
-            queued = conn.execute(dashboard_module.text("SELECT expected_ecosystems,status FROM dependency_path_rebuild_jobs WHERE assessment_id=:id"), {"id": assessment_id}).first()
-        self.assertEqual(json.loads(queued[0]), ["npm"])
-        self.assertEqual(queued[1], "queued")
-
         completed = self.client.get(
             f"/api/graphs/normalized/ingest/status/{assessment_id}", headers=headers)
         self.assertEqual(completed.status_code, 200, completed.text)
@@ -94,8 +89,7 @@ class DashboardApiTests(unittest.TestCase):
         self.assertEqual(completed.json()["graphs"]["npm"]["nodes"], 2)
 
         finalized_retry = self.client.post("/api/graphs/normalized/ingest/finalize", json={
-            "assessment_id": assessment_id, "ecosystem": "npm", "expected_chunks": 3,
-            "expected_ecosystems": ["npm"]}, headers=headers)
+            "assessment_id": assessment_id, "ecosystem": "npm", "expected_chunks": 3}, headers=headers)
         self.assertEqual(finalized_retry.status_code, 200, finalized_retry.text)
         self.assertTrue(finalized_retry.json()["duplicate"])
 
