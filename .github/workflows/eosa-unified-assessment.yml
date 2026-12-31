@@ -1,13 +1,16 @@
 name: EOSA Unified NiFi Assessment
 
 on:
+  schedule:
+    # 07:30 Asia/Kolkata (GitHub Actions cron is UTC).
+    - cron: "0 2 * * *"
   workflow_dispatch:
     inputs:
       source_ref:
         description: "NiFi branch, tag, or exact commit SHA to assess"
         required: true
         type: string
-        default: "main"
+        default: "eosa/release/2.14.0/eosa-001"
       product_name:
         description: "Product name shown in the EOSA dashboard"
         required: true
@@ -29,7 +32,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: "eosa-unified-assessment-${{ github.ref }}-${{ inputs.source_ref }}"
+  group: "eosa-unified-assessment-${{ github.ref }}-${{ inputs.source_ref || 'eosa/release/2.14.0/eosa-001' }}"
   cancel-in-progress: false
 
 jobs:
@@ -43,7 +46,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: mountaingoat-oss/nifi
-          ref: ${{ inputs.source_ref }}
+          ref: ${{ inputs.source_ref || 'eosa/release/2.14.0/eosa-001' }}
           path: nifi
           persist-credentials: false
       - name: Record immutable source revision
@@ -108,8 +111,8 @@ jobs:
     uses: ./.github/workflows/maven-reactor-transitive-resolver.yml
     with:
       source_ref: ${{ needs.pin-source.outputs.source_commit }}
-      batch_count: ${{ inputs.batch_count }}
-      max_parallel: ${{ inputs.max_parallel }}
+      batch_count: ${{ inputs.batch_count || '20' }}
+      max_parallel: ${{ inputs.max_parallel || '20' }}
 
   stage-1c-discovery:
     name: "Stage 1C — Repository-wide ecosystem discovery"
@@ -163,7 +166,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      PRODUCT_NAME: ${{ inputs.product_name }}
+      PRODUCT_NAME: ${{ inputs.product_name || 'Apache NiFi' }}
     steps:
       - name: Checkout EOSA tooling
         uses: actions/checkout@v4
@@ -370,7 +373,7 @@ jobs:
     env:
       EOSA_INGEST_URL: ${{ secrets.EOSA_INGEST_URL }}
       EOSA_INGEST_TOKEN: ${{ secrets.EOSA_INGEST_TOKEN }}
-      PRODUCT_NAME: ${{ inputs.product_name }}
+      PRODUCT_NAME: ${{ inputs.product_name || 'Apache NiFi' }}
     steps:
       - name: Checkout EOSA tooling
         uses: actions/checkout@v4
