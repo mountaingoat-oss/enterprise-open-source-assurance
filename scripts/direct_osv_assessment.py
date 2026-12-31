@@ -17,6 +17,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from scripts.osv_direct_query import query_inventory
+from scripts.osv_severity import severity_from_advisory
 from scripts.vulnerability_applicability import ENGINE_VERSION, evaluate_applicability
 
 
@@ -79,9 +80,7 @@ def assess_inventory(inventory: dict, query_result: dict) -> dict:
             affected_records = advisory.get("affected")
             if not isinstance(affected_records, list):
                 affected_records = []
-            database_specific = advisory.get("database_specific")
-            if not isinstance(database_specific, dict):
-                database_specific = {}
+            severity = severity_from_advisory(advisory)
             references = advisory.get("references")
             if not isinstance(references, list):
                 references = []
@@ -104,7 +103,10 @@ def assess_inventory(inventory: dict, query_result: dict) -> dict:
                 "advisory_id": advisory_id,
                 "primary_advisory_id": advisory_id,
                 "advisory_ids": [advisory_id],
-                "severity": database_specific.get("severity"),
+                "severity": severity["severity"],
+                "severity_source": severity["severity_source"],
+                "cvss_vector": severity["cvss_vector"],
+                "cvss_score": severity["cvss_score"],
                 "summary": advisory.get("summary") or advisory.get("details"),
                 "affected_versions": sorted({
                     str(v) for affected in affected_records
