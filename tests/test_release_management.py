@@ -262,3 +262,35 @@ def test_release_branch_migration_rejects_nonstandard_name(tmp_path):
     })
     assert response.status_code == 422
 
+
+
+
+def test_package_assignment_persists_advisory_and_git_provenance(tmp_path):
+    client = make_client(tmp_path)
+    release = create_release(client)
+    assigned = client.post(f"/api/releases/{release['release_id']}/assignments", json={
+        "finding_id": "finding-1",
+        "compatibility_job_id": "11111111-1111-4111-8111-111111111111",
+        "candidate_version": "3.8.7",
+        "rationale": "Track all advisories addressed by the validated package patch",
+    })
+    assert assigned.status_code == 201
+    detail = client.get(f"/api/releases/{release['release_id']}").json()
+    assignment = detail["assignments"][0]
+    assert assignment["package_identity"] == ":reactor-core"
+    assert assignment["installed_version"] == "3.7.18"
+    assert assignment["target_branch"] == "eosa/release-1"
+    assert assignment["patch_sha256"]
+    assert {item["advisory_id"] for item in assignment["advisories"]} == {
+        "GHSA-EXAMPLE", "GHSA-EXAMPLE-2"
+    }
+    assert {item["verification_status"] for item in assignment["advisories"]} == {"pending"}
+    assert {item["event_type"] for item in assignment["events"]} == {
+        "assignment_started", "patch_integrated"
+    }
+    assert assignment["integrated_commit_sha"] == "a" * 40
+    assert assignment["integrated_at"] is not None
+    provenance = client.get("/api/releases/provenance?limit=10")
+    assert provenance.status_code == 200
+    assert len(provenance.json()["assignments"]) == 1
+    assert provenance.json()["assignments"][0]["package_identity"] == ":reactor-core"

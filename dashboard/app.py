@@ -112,7 +112,10 @@ def write_state(conn,state,sync_findings=True):
                "updated_at": state.get("updated_at"),
                "history": json.dumps(state.get("assessment_history", []))})
         if sync_findings:
-            conn.execute(text("DELETE FROM finding_records"))
+            # Synchronise current finding projections without deleting rows.  A
+            # DELETE/INSERT refresh cascades into release_remediations because
+            # that table references finding_records with ON DELETE CASCADE.
+            # Findings are historical identities, so refresh them in place.
             conn.execute(text("""
                 INSERT INTO finding_records
                     (finding_id, document, severity, disposition, remediation_status,
@@ -129,6 +132,16 @@ def write_state(conn,state,sync_findings=True):
                 FROM register_state state
                 CROSS JOIN LATERAL jsonb_each(CAST(state.document AS jsonb)->'findings') AS item
                 WHERE state.id=1
+                ON CONFLICT (finding_id) DO UPDATE SET
+                    document=EXCLUDED.document,
+                    severity=EXCLUDED.severity,
+                    disposition=EXCLUDED.disposition,
+                    remediation_status=EXCLUDED.remediation_status,
+                    impact_status=EXCLUDED.impact_status,
+                    latest_observation_status=EXCLUDED.latest_observation_status,
+                    package_name=EXCLUDED.package_name,
+                    advisory_id=EXCLUDED.advisory_id,
+                    package_version=EXCLUDED.package_version
             """))
 
 def sync_finding_record(conn, item):
