@@ -82,7 +82,7 @@ class SameOriginWrites(BaseHTTPMiddleware):
             "/api/graphs/normalized/ingest/chunk",
             "/api/graphs/normalized/ingest/finalize",
         }
-        if request.method in {"POST","PUT","PATCH","DELETE"} and not AUTH_DISABLED and request.url.path not in machine_ingest_paths and not request.url.path.startswith("/api/internal/compatibility/"):
+        if request.method in {"POST","PUT","PATCH","DELETE"} and not AUTH_DISABLED and request.url.path not in machine_ingest_paths and not (request.url.path.startswith("/api/internal/compatibility/") or request.url.path.startswith("/api/internal/dependency-path/")):
             origin=request.headers.get("origin"); host=request.headers.get("host","").split(":")[0].lower()
             origin_host=urlparse(origin).hostname.lower() if origin else ""
             if not origin_host or origin_host!=host: return PlainTextResponse("Cross-origin request rejected",status_code=403)
