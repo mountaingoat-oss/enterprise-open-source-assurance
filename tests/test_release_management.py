@@ -290,3 +290,7 @@ def test_package_assignment_persists_advisory_and_git_provenance(tmp_path):
     }
     assert assignment["integrated_commit_sha"] == "a" * 40
     assert assignment["integrated_at"] is not None
+    provenance = client.get("/api/releases/provenance?limit=10")
+    assert provenance.status_code == 200
+    assert len(provenance.json()["assignments"]) == 1
+    assert provenance.json()["assignments"][0]["package_identity"] == ":reactor-core"
