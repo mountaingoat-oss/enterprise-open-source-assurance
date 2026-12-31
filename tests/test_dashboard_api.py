@@ -793,5 +793,57 @@ class DashboardApiTests(unittest.TestCase):
                                   params={"selector": "demo", "q": "valid-query"})
         self.assertEqual(missing.status_code, 404)
 
+    def test_assessment_history_lists_snapshots_and_evidence_availability(self):
+        state = dashboard_module.new_register("Apache NiFi")
+        dashboard_module.ingest_observations(state, {"findings": [{
+            "primary_advisory_id": "GHSA-HISTORY-0001", "ecosystem": "Maven",
+            "package_name": "org.example:history-lib", "package_version": "1.0.0",
+            "severity": "HIGH",
+        }]}, "history-assessment-1", "a" * 40)
+        with dashboard_module.database() as conn:
+            dashboard_module.write_state(conn, state)
+        response = self.client.get("/api/assessments")
+        self.assertEqual(response.status_code, 200, response.text)
+        payload = response.json()
+        self.assertEqual(payload["total"], 1)
+        self.assertEqual(payload["assessments"][0]["assessment_id"], "history-assessment-1")
+        self.assertFalse(payload["assessments"][0]["has_inventory"])
+        self.assertFalse(payload["assessments"][0]["has_evidence"])
+
+    def test_assessment_comparison_separates_version_changes_and_absence(self):
+        state = dashboard_module.new_register("Apache NiFi")
+        dashboard_module.ingest_observations(state, {"findings": [
+            {"primary_advisory_id": "GHSA-COMPARE-0001", "ecosystem": "Maven",
+             "package_name": "org.example:compare-lib", "package_version": "1.0.0",
+             "severity": "HIGH"},
+        ]}, "compare-baseline", "a" * 40)
+        dashboard_module.ingest_observations(state, {"findings": [
+            {"primary_advisory_id": "GHSA-COMPARE-0001", "ecosystem": "Maven",
+             "package_name": "org.example:compare-lib", "package_version": "2.0.0",
+             "severity": "HIGH"},
+            {"primary_advisory_id": "GHSA-COMPARE-0002", "ecosystem": "Maven",
+             "package_name": "org.example:new-lib", "package_version": "1.0.0",
+             "severity": "MODERATE"},
+        ]}, "compare-candidate", "b" * 40)
+        with dashboard_module.database() as conn:
+            dashboard_module.write_state(conn, state)
+        response = self.client.get("/api/assessments/compare", params={
+            "baseline": "compare-baseline", "candidate": "compare-candidate"})
+        self.assertEqual(response.status_code, 200, response.text)
+        payload = response.json()
+        self.assertEqual(payload["counts"]["new"], 1)
+        self.assertEqual(payload["counts"]["version_changes"], 1)
+        self.assertEqual(payload["counts"]["no_longer_observed"], 0)
+        self.assertFalse(payload["comparison_safe_for_verification"])
+        self.assertIn("branch identity", payload["verification_warning"])
+
+    def test_assessment_comparison_rejects_unknown_or_identical_assessments(self):
+        same = self.client.get("/api/assessments/compare", params={
+            "baseline": "missing", "candidate": "missing"})
+        self.assertEqual(same.status_code, 400)
+        unknown = self.client.get("/api/assessments/compare", params={
+            "baseline": "missing-a", "candidate": "missing-b"})
+        self.assertEqual(unknown.status_code, 404)
+
 if __name__ == "__main__":
     unittest.main()
