@@ -34,6 +34,30 @@ roleRef:
   kind: Role
   name: eosa-worker-dispatcher
 ---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: eosa-dependency-path-dispatcher
+  namespace: eosa-api
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "get", "list", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: eosa-dependency-path-dispatcher
+  namespace: eosa-api
+subjects:
+  - kind: ServiceAccount
+    name: eosa-worker-dispatcher
+    namespace: eosa-workers
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: eosa-dependency-path-dispatcher
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -68,6 +92,8 @@ spec:
               value: ghcr.io/mountaingoat-oss/enterprise-open-source-assurance:worker-latest
             - name: EOSA_WORKER_NAMESPACE
               value: eosa-workers
+            - name: EOSA_API_IMAGE
+              value: ghcr.io/mountaingoat-oss/enterprise-open-source-assurance:latest
             - name: EOSA_DISPATCH_POLL_SECONDS
               value: "5"
             - name: EOSA_ALLOWED_SOURCE_REPOSITORIES
