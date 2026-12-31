@@ -88,7 +88,10 @@ def main() -> None:
                 assessment_id = str(dep_job["assessment_id"])
                 if not re.fullmatch(r"[A-Za-z0-9._-]{1,120}", assessment_id):
                     raise ValueError("Invalid dependency-path assessment ID")
-                name = "eosa-deppath-" + re.sub(r"[^a-z0-9-]", "-", assessment_id.lower())[:40]
+                attempt = int(dep_job.get("attempt") or 1)
+                if attempt < 1 or attempt > 3:
+                    raise ValueError("Invalid dependency-path dispatch attempt")
+                name = "eosa-deppath-" + re.sub(r"[^a-z0-9-]", "-", assessment_id.lower())[:36] + "-a" + str(attempt)
                 container = client.V1Container(
                     name="backfill", image=API_IMAGE, image_pull_policy="Always",
                     command=["python", "-m", "scripts.remediation.dependency_path_backfill",
