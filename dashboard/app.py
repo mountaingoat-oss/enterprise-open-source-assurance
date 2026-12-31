@@ -2432,7 +2432,7 @@ def create_compatibility_job(assessment_id: str, package_id: str,
         if package is None:
             raise HTTPException(404, "Package identity was not found in this assessment inventory")
 
-        # Capture bounded canonical-inventory context at job creation. The dispatcher
+        # Capture bounded canonical-inventory context at job creation. The workflow
         # only reads the small result_document; it never loads graph snapshots while polling.
         package_purl = str(package.get("purl") or "").strip()
         if not package_purl or not package_id:
@@ -2516,7 +2516,7 @@ def create_compatibility_job(assessment_id: str, package_id: str,
             raise HTTPException(413, "Canonical dependency context exceeds the compatibility job evidence limit")
         # Resolve the repository once, when a user creates the job. PostgreSQL
         # extracts this scalar in the database so the API never materializes the
-        # potentially large normalized graph during dispatcher polling.
+        # potentially large normalized graph during workflow execution.
         if IS_POSTGRES:
             repository_rows = conn.execute(text("""
                 SELECT DISTINCT COALESCE(
