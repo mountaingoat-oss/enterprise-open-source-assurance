@@ -3307,19 +3307,20 @@ def claim_dependency_path_rebuild(request: Request):
         return {"job": None}
     with database() as conn:
         row = conn.execute(text("""
-            SELECT assessment_id FROM dependency_path_rebuild_jobs
-            WHERE status='queued' ORDER BY created_at LIMIT 1
+            SELECT assessment_id,attempts FROM dependency_path_rebuild_jobs
+            WHERE status='queued' AND attempts < 3 ORDER BY created_at LIMIT 1
             FOR UPDATE SKIP LOCKED
         """)).first()
         if row is None:
             return {"job": None}
         assessment_id = str(row[0])
+        attempt = int(row[1]) + 1
         conn.execute(text("""
             UPDATE dependency_path_rebuild_jobs
             SET status='running', attempts=attempts+1, updated_at=CURRENT_TIMESTAMP
             WHERE assessment_id=:id
         """), {"id": assessment_id})
-        return {"job": {"assessment_id": assessment_id}}
+        return {"job": {"assessment_id": assessment_id, "attempt": attempt}}
 
 @app.post("/api/internal/dependency-path/{assessment_id}/dispatch-failure")
 def dependency_path_dispatch_failure(assessment_id: str, request: Request):
@@ -3327,8 +3328,8 @@ def dependency_path_dispatch_failure(assessment_id: str, request: Request):
     with database() as conn:
         conn.execute(text("""
             UPDATE dependency_path_rebuild_jobs
-            SET status='queued', last_error='Kubernetes Job failed; retry queued',
-                updated_at=CURRENT_TIMESTAMP
+            SET status=CASE WHEN attempts >= 3 THEN 'failed' ELSE 'queued' END,
+                last_error='Kubernetes Job failed; retry queued', updated_at=CURRENT_TIMESTAMP
             WHERE assessment_id=:id AND status='running'
         """), {"id": assessment_id})
     return {"assessment_id": assessment_id, "status": "queued"}
