@@ -131,7 +131,7 @@ Evidence integrity (hashes/signatures) does not by itself prove evidence correct
 
 - API remains deployed in K3s (namespace `eosa-api`) and uses the existing PostgreSQL service/database. Do not create another database StatefulSet/PVC.
 - Compatibility execution uses the central workflow `.github/workflows/compatibility-validation.yml`; it is dispatched by the API through the GitHub App.
-- API and worker images have separate publish workflows. The worker image is built from the checked-out EOSA source during the central Actions run; the deployed K3s dispatcher image is not the active compatibility executor.
+- API and worker images have separate publish workflows. The worker image is built from the checked-out EOSA source during the central Actions run; the worker container is built by the central Actions workflow and executed on its hosted runner.
 - The legacy K3s dispatcher, its deployment manifest, and its dispatcher-only API endpoints have been removed. GitHub Actions is the sole compatibility execution path.
 - `EOSA_ALLOWED_SOURCE_REPOSITORIES` is a GitHub Actions repository secret containing allowed `owner/repository` slugs. Document the name and purpose, never its secret value.
 - GitHub Actions calls the API over HTTPS and never connects directly to PostgreSQL.
