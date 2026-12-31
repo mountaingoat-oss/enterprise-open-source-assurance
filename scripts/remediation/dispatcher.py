@@ -121,6 +121,11 @@ def main() -> None:
                     batch.create_namespaced_job(namespace=API_NAMESPACE, body=job_spec)
                 except client.ApiException as exc:
                     if exc.status != 409:
+                        try:
+                            httpx.post(API_URL + "/api/internal/dependency-path/" + assessment_id + "/dispatch-failure",
+                                       headers=headers, timeout=15).raise_for_status()
+                        except Exception as release_error:
+                            print(f"dependency-path dispatch release failed for {assessment_id}: {release_error}", flush=True)
                         raise
             _reconcile_failed_jobs(batch, headers)
             response = httpx.post(API_URL + "/api/internal/compatibility/claim",
