@@ -94,7 +94,8 @@ class DashboardApiTests(unittest.TestCase):
         self.assertEqual(completed.json()["graphs"]["npm"]["nodes"], 2)
 
         finalized_retry = self.client.post("/api/graphs/normalized/ingest/finalize", json={
-            "assessment_id": assessment_id, "ecosystem": "npm", "expected_chunks": 3}, headers=headers)
+            "assessment_id": assessment_id, "ecosystem": "npm", "expected_chunks": 3,
+            "expected_ecosystems": ["npm"]}, headers=headers)
         self.assertEqual(finalized_retry.status_code, 200, finalized_retry.text)
         self.assertTrue(finalized_retry.json()["duplicate"])
 
