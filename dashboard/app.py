@@ -725,6 +725,123 @@ def dashboard(user: str = Depends(current_user)):
     }
 
 
+@app.get("/api/assessments")
+def list_assessments(limit: int = 100, user: str = Depends(current_user)):
+    """List immutable assessment snapshots with the evidence surfaces available for each run."""
+    if limit < 1 or limit > 200:
+        raise HTTPException(400, "Use a limit between 1 and 200")
+    with database() as conn:
+        state = read_state(conn)
+        history = list(state.get("assessment_history") or [])
+        items = []
+        for record in history[-limit:]:
+            assessment_id = str(record.get("assessment_id") or "")
+            inventory = conn.execute(text(
+                "SELECT 1 FROM assessment_inventory WHERE assessment_id=:id"
+            ), {"id": assessment_id}).first()
+            evidence = conn.execute(text(
+                "SELECT 1 FROM assessment_evidence WHERE assessment_id=:id"
+            ), {"id": assessment_id}).first()
+            items.append({
+                **record,
+                "has_inventory": bool(inventory),
+                "has_evidence": bool(evidence),
+            })
+    items.reverse()
+    return {"total": len(history), "assessments": items}
+
+
+@app.get("/api/assessments/compare")
+def compare_assessments(baseline: str, candidate: str, user: str = Depends(current_user)):
+    """Compare finding observations without changing finding or remediation lifecycle state.
+
+    Finding IDs are version-specific. The comparison therefore groups version changes
+    by package/advisory identity and never treats absence as proof of remediation.
+    """
+    if not baseline or not candidate or baseline == candidate:
+        raise HTTPException(400, "Select two different assessment IDs")
+    with database() as conn:
+        state = read_state(conn)
+    history = {str(item.get("assessment_id")): item for item in state.get("assessment_history", [])}
+    if baseline not in history or candidate not in history:
+        raise HTTPException(404, "One or both assessments were not found")
+    findings = list((state.get("findings") or {}).values())
+
+    def observed_in(assessment_id):
+        found = {}
+        for item in findings:
+            observations = [obs for obs in item.get("observation_history", [])
+                            if str(obs.get("assessment_id") or "") == assessment_id]
+            if observations:
+                found[str(item.get("finding_id"))] = {
+                    "finding_id": item.get("finding_id"),
+                    "advisory_id": item.get("advisory_id"),
+                    "ecosystem": item.get("ecosystem"),
+                    "package_name": item.get("package_name"),
+                    "package_version": item.get("package_version"),
+                    "severity": observations[-1].get("severity"),
+                    "disposition": item.get("disposition"),
+                    "remediation_status": item.get("remediation_status"),
+                }
+        return found
+
+    before = observed_in(baseline)
+    after = observed_in(candidate)
+    before_only = {key: value for key, value in before.items() if key not in after}
+    after_only = {key: value for key, value in after.items() if key not in before}
+
+    def logical_key(item):
+        return (
+            str(item.get("ecosystem") or "").strip().lower(),
+            str(item.get("package_name") or "").strip().lower(),
+            str(item.get("advisory_id") or "").strip().upper(),
+        )
+
+    old_by_identity = {}
+    new_by_identity = {}
+    for item in before_only.values():
+        old_by_identity.setdefault(logical_key(item), []).append(item)
+    for item in after_only.values():
+        new_by_identity.setdefault(logical_key(item), []).append(item)
+
+    version_changes = []
+    consumed_old, consumed_new = set(), set()
+    for identity, old_items in old_by_identity.items():
+        new_items = new_by_identity.get(identity, [])
+        if not new_items:
+            continue
+        for old_item in old_items:
+            match = next((item for item in new_items
+                          if item.get("package_version") != old_item.get("package_version")
+                          and item["finding_id"] not in consumed_new), None)
+            if match:
+                consumed_old.add(old_item["finding_id"])
+                consumed_new.add(match["finding_id"])
+                version_changes.append({"previous": old_item, "current": match})
+
+    new_findings = [item for key, item in after_only.items() if key not in consumed_new]
+    no_longer_observed = [item for key, item in before_only.items() if key not in consumed_old]
+    return {
+        "baseline": history[baseline],
+        "candidate": history[candidate],
+        "counts": {
+            "baseline": len(before), "candidate": len(after),
+            "new": len(new_findings), "continuing": len(set(before) & set(after)),
+            "no_longer_observed": len(no_longer_observed),
+            "version_changes": len(version_changes),
+        },
+        "new_findings": new_findings,
+        "continuing_findings": [after[key] for key in before.keys() & after.keys()],
+        "no_longer_observed": no_longer_observed,
+        "version_changes": version_changes,
+        "verification_warning": (
+            "Assessment branch identity is not currently persisted. This comparison is informational "
+            "and must not be used to verify release remediation or infer that an absent finding is fixed."
+        ),
+        "comparison_safe_for_verification": False,
+    }
+
+
 @app.get("/api/findings")
 def list_findings(q: str = "", disposition: str = "", severity: str = "",
                   impact: str = "", offset: int = 0, limit: int = 100,
