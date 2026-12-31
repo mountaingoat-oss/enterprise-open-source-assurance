@@ -38,6 +38,8 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       source_commit: ${{ steps.pin.outputs.source_commit }}
+      source_ref_type: ${{ steps.pin.outputs.source_ref_type }}
+      source_branch: ${{ steps.pin.outputs.source_branch }}
     steps:
       - name: Checkout requested NiFi revision
         uses: actions/checkout@v4
@@ -52,8 +54,22 @@ jobs:
         run: |
           set -euo pipefail
           commit="$(git rev-parse HEAD)"
+          requested_ref="${{ inputs.source_ref }}"
+          repository="https://github.com/mountaingoat-oss/nifi.git"
+          if git ls-remote --exit-code --heads "$repository" "refs/heads/$requested_ref" >/dev/null 2>&1; then
+            ref_type="branch"
+            source_branch="$requested_ref"
+          elif git ls-remote --exit-code --tags "$repository" "refs/tags/$requested_ref" "refs/tags/$requested_ref^{}" >/dev/null 2>&1; then
+            ref_type="tag"
+            source_branch=""
+          else
+            ref_type="commit"
+            source_branch=""
+          fi
           echo "source_commit=$commit" >> "$GITHUB_OUTPUT"
-          echo "Pinned NiFi source: $commit"
+          echo "source_ref_type=$ref_type" >> "$GITHUB_OUTPUT"
+          echo "source_branch=$source_branch" >> "$GITHUB_OUTPUT"
+          echo "Pinned NiFi source: $commit ($ref_type: $requested_ref)"
 
   stage-1a-syft:
     name: "Stage 1A — Syft SBOM"
@@ -411,7 +427,11 @@ jobs:
           python scripts/ingest_assessment_chunks.py \
             --inventory unified-assessment/canonical-inventory/canonical-inventory.json \
             --assessment unified-assessment/vulnerability-assessment/vulnerability-assessment.json \
-            --product "$PRODUCT_NAME"
+            --product "$PRODUCT_NAME" \
+            --source-repository "mountaingoat-oss/nifi" \
+            --source-ref "${{ inputs.source_ref }}" \
+            --source-ref-type "${{ needs.pin-source.outputs.source_ref_type }}" \
+            --source-branch "${{ needs.pin-source.outputs.source_branch }}"
 
       - name: Attach complete Syft and OSV advisory evidence
         run: |

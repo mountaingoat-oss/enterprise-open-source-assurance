@@ -1,5 +1,5 @@
 const $=id=>document.getElementById(id);let dashboard=null,activeFinding=null,activeGraph=null,activeModule=null,activeModuleData=null,selectedDependency=null,modulesCache=[],moduleRequestId=0,graphRiskIndex={};const esc=v=>String(v??"—").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));const latest=f=>(f.observation_history||[]).slice(-1)[0]||{};async function api(url,options={}){const r=await fetch(url,{...options,headers:{"Content-Type":"application/json",...(options.headers||{})}});if(!r.ok){let m=r.statusText;try{m=(await r.json()).detail||m}catch{}throw new Error(m)}return r.json()}
-function showView(name){document.querySelectorAll(".view").forEach(x=>x.classList.toggle("active",x.id===name));document.querySelectorAll(".nav[data-view]").forEach(x=>x.classList.toggle("active",x.dataset.view===name));$("pageTitle").textContent=({overview:"Assurance overview",graph:"Dependency graph explorer",remediation:"Remediation workspace",findings:"Findings register",evidence:"Assessment evidence",inventory:"Canonical package inventory",assessment:"Assessment explorer","assessment-history":"Assessment history"})[name];if(name==="assessment-history")loadAssessmentHistory();if(name==="assessment")loadAssessmentPage();if(name==="graph")loadGraphs();if(name==="inventory")loadInventory();if(name==="evidence")loadEvidence();if(name==="remediation")loadRemediation();if(name==="findings")renderFindings()}document.querySelectorAll(".nav").forEach(b=>b.onclick=()=>showView(b.dataset.view));window.eosaShowView=showView;document.querySelectorAll("[data-go]").forEach(b=>b.onclick=()=>showView(b.dataset.go));
+function showView(name){document.querySelectorAll(".view").forEach(x=>x.classList.toggle("active",x.id===name));document.querySelectorAll(".nav[data-view]").forEach(x=>x.classList.toggle("active",x.dataset.view===name));$("pageTitle").textContent=({overview:"Assurance overview",graph:"Dependency graph explorer",remediation:"Remediation workspace",findings:"Security findings",evidence:"Assessment evidence",inventory:"Canonical package inventory",assessment:"Assessment explorer","assessment-history":"Assessment history",activity:"Assessment activity"})[name];if(name==="findings"){$("findingsRegisterPanel").hidden=false;$("findingProvenancePanel").hidden=true;document.querySelectorAll("[data-findings-tab]").forEach(x=>x.classList.toggle("active",x.dataset.findingsTab==="register"))}if(name==="activity")loadActivity();if(name==="assessment-history")loadAssessmentHistory();if(name==="assessment")loadAssessmentPage();if(name==="graph")loadGraphs();if(name==="inventory")loadInventory();if(name==="evidence")loadEvidence();if(name==="remediation")loadRemediation();if(name==="findings")renderFindings()}document.querySelectorAll(".nav").forEach(b=>b.onclick=()=>showView(b.dataset.view));window.eosaShowView=showView;document.querySelectorAll("[data-go]").forEach(b=>b.onclick=()=>showView(b.dataset.go));
 async function load(){try{const [d,me]=await Promise.all([api("/api/dashboard"),api("/api/me")]);dashboard=d;$("userLabel").textContent=me.email;$("health").textContent="Connected · "+dashboard.assessment_history.length+" assessments";renderOverview();loadAssessmentPriority();if($("findings").classList.contains("active"))renderFindings(true)}catch(e){$("health").textContent="API unavailable";console.error(e)}}
 function renderOverview(){const d=dashboard;$("product").textContent=d.product;$("updated").textContent="Register updated "+new Date(d.updated_at).toLocaleString();$("mTotal").textContent=d.total;$("mPriority").textContent=d.critical_high||0;$("mMapped").textContent=d.mapped_count||0;$("mUnresolved").textContent=d.unresolved_count||0;$("assessments").innerHTML=d.assessment_history.slice().reverse().map(a=>'<div class="assessment-item"><div><b>'+esc(a.assessment_id)+'</b><small>'+esc(a.source_commit||"Commit unavailable")+' · '+esc(new Date(a.observed_at).toLocaleString())+'</small></div><span class="tag">'+esc(a.findings_observed)+' findings</span></div>').join("")||'<div class="empty">No assessments ingested.</div>';$("remediationStats").innerHTML=Object.entries(d.remediation||{}).map(([k,v])=>'<div class="stat-row"><span>'+esc(k.replaceAll("_"," "))+'</span><b>'+v+'</b></div>').join("")||'<div class="empty">No remediation events.</div>';$("priorityRows").innerHTML=table(d.priority_findings||[]);bindRows("priorityRows")}
 async function loadAssessmentPriority(){
@@ -158,7 +158,7 @@ async function loadAssessmentHistory(){
   const d=await api("/api/assessments?limit=200");
   assessmentHistoryCache=d.assessments||[];
   $("assessmentHistoryCount").textContent=assessmentHistoryCache.length+" assessment snapshots";
-  host.innerHTML=assessmentHistoryCache.map(a=>'<div class="assessment-item"><div><b>'+esc(a.assessment_id)+'</b><small>'+esc(a.product||"Product unavailable")+' · '+esc(a.source_commit||"Commit unavailable")+' · '+esc(a.observed_at?new Date(a.observed_at).toLocaleString():"Time unavailable")+'</small><small>'+((a.has_inventory?'Canonical inventory':'No canonical inventory')+' · '+(a.has_evidence?'Retained scanner evidence':'No retained scanner evidence'))+'</small></div><span class="tag">'+esc(a.findings_observed??0)+' findings</span></div>').join("")||'<div class="empty">No assessments ingested.</div>';
+  host.innerHTML=assessmentHistoryCache.map(a=>'<div class="assessment-item"><div><b>'+esc(a.assessment_id)+'</b><small>'+esc(a.product||"Product unavailable")+' · '+esc(a.source_commit||"Commit unavailable")+' · '+esc(a.observed_at?new Date(a.observed_at).toLocaleString():"Time unavailable")+'</small><small>'+(a.source_repository?'Source: '+esc(a.source_repository)+' · '+esc(a.source_ref_type||"ref")+' '+esc(a.source_ref||"")+(a.source_branch?' · Branch: '+esc(a.source_branch):""):'Source branch/reference not recorded')+'</small><small>'+((a.has_inventory?'Canonical inventory':'No canonical inventory')+' · '+(a.has_evidence?'Retained scanner evidence':'No retained scanner evidence'))+'</small></div><span class="tag">'+esc(a.findings_observed??0)+' findings</span></div>').join("")||'<div class="empty">No assessments ingested.</div>';
   const options=assessmentHistoryCache.map(a=>'<option value="'+esc(a.assessment_id)+'">'+esc(a.assessment_id)+' · '+esc((a.source_commit||"").slice(0,10))+'</option>').join("");
   baseline.innerHTML='<option value="">Select baseline</option>'+options;
   candidate.innerHTML='<option value="">Select candidate</option>'+options;
@@ -166,6 +166,43 @@ async function loadAssessmentHistory(){
   $("assessmentHistoryMessage").textContent="Assessment history is loaded. Snapshots remain separate from persistent finding and remediation records.";
   if(assessmentHistoryCache.length>=2)await compareAssessmentSnapshots();
  }catch(e){$("assessmentHistoryMessage").textContent="Unable to load assessment history: "+e.message}
+}
+async function loadActivity(){
+ const host=$("activityRows");if(!host)return;
+ $("activityMessage").textContent="Loading assessment activity…";
+ try{
+  const d=await api("/api/assessments?limit=200"),items=d.assessments||[];
+  $("activityCount").textContent=items.length+" assessment events";
+  host.innerHTML=items.map(a=>'<div class="activity-item"><div><b>Assessment completed · '+esc(a.assessment_id)+'</b><small>'+esc(a.product||"Product unavailable")+' · '+esc(a.observed_at?new Date(a.observed_at).toLocaleString():"Timestamp unavailable")+'</small><small>'+esc(a.source_repository||"Source repository unavailable")+' · '+esc(a.source_ref_type||"reference not recorded")+' '+esc(a.source_ref||"")+'</small><small>Commit: '+esc(a.source_commit||"Not recorded")+' · '+(a.has_inventory?"Inventory retained":"Inventory unavailable")+' · '+(a.has_evidence?"Scanner evidence retained":"Scanner evidence unavailable")+'</small></div><span class="tag">'+esc(a.findings_observed??0)+' findings</span></div>').join("")||'<div class="empty">No assessment activity has been recorded.</div>';
+  $("activityMessage").textContent="Activity is derived from persisted assessment history. It does not represent unread notifications or workflow execution alerts.";
+ }catch(e){$("activityMessage").textContent="Unable to load activity: "+e.message}
+}
+$("activityButton")?.addEventListener("click",()=>showView("activity"));
+$("refreshActivity")?.addEventListener("click",loadActivity);
+document.querySelectorAll("[data-findings-tab]").forEach(tab=>tab.addEventListener("click",event=>{
+ const mode=tab.dataset.findingsTab;
+ if(mode==="changed"||mode==="comparison"){
+  event.preventDefault();showView("assessment-history");
+  const panel=$("assessmentComparisonRows");if(panel)panel.scrollIntoView({behavior:"smooth",block:"start"});
+  if(assessmentHistoryCache.length>=2){$("assessmentBaseline").value=assessmentHistoryCache[1].assessment_id;$("assessmentCandidate").value=assessmentHistoryCache[0].assessment_id;compareAssessmentSnapshots()}
+  return;
+ }
+ if(mode==="provenance"){
+  event.preventDefault();$("findingsRegisterPanel").hidden=true;$("findingProvenancePanel").hidden=false;
+  document.querySelectorAll("[data-findings-tab]").forEach(x=>x.classList.toggle("active",x===tab));
+  loadFindingProvenance();return;
+ }
+ $("findingsRegisterPanel").hidden=false;$("findingProvenancePanel").hidden=true;
+ document.querySelectorAll("[data-findings-tab]").forEach(x=>x.classList.toggle("active",x===tab));
+}));
+async function loadFindingProvenance(){
+ const host=$("findingProvenanceRows");if(!host)return;
+ host.innerHTML='<div class="empty">Loading finding provenance…</div>';
+ try{
+  const d=await api("/api/findings?limit=100");
+  host.innerHTML=d.findings?.length?'<table><thead><tr><th>Advisory</th><th>Package</th><th>Last observed</th><th>Observations</th><th>Remediation state</th></tr></thead><tbody>'+d.findings.map(f=>{const obs=f.observation_history||[];const last=obs[obs.length-1]||{};return '<tr data-id="'+esc(f.finding_id)+'"><td><b>'+esc(f.advisory_id||f.finding_id)+'</b></td><td>'+esc(f.package_name||"Unknown")+' · '+esc(f.package_version||"")+'</td><td>'+esc(last.assessment_id||"Not recorded")+'<br><small>'+esc(last.source_commit||"Commit unavailable")+'</small></td><td>'+obs.length+'</td><td>'+esc(f.remediation_status||"—")+'</td></tr>'}).join("")+'</tbody></table>':'<div class="empty">No finding provenance records available.</div>';
+  bindRows("findingProvenanceRows");
+ }catch(e){host.innerHTML='<div class="empty">'+esc(e.message)+'</div>'}
 }
 async function compareAssessmentSnapshots(){
  const baseline=$("assessmentBaseline").value,candidate=$("assessmentCandidate").value;
