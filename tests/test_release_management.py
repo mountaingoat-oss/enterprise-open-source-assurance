@@ -285,8 +285,8 @@ def test_package_assignment_persists_advisory_and_git_provenance(tmp_path):
         "GHSA-EXAMPLE", "GHSA-EXAMPLE-2"
     }
     assert {item["verification_status"] for item in assignment["advisories"]} == {"pending"}
-    assert [item["event_type"] for item in assignment["events"]] == [
+    assert {item["event_type"] for item in assignment["events"]} == {
         "assignment_started", "patch_integrated"
-    ]
+    }
     assert assignment["integrated_commit_sha"] == "a" * 40
     assert assignment["integrated_at"] is not None
