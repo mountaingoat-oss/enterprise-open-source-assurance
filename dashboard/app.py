@@ -955,6 +955,31 @@ def attach_module_impact(state, impact_document, assessment_id, source_commit):
     return {"impact_records_attached": attached, "impact_records_unmatched": ignored}
 
 
+def _validated_assessment_provenance(payload: dict) -> dict:
+    """Validate source identity supplied by the pinned assessment workflow."""
+    keys = ("source_repository", "source_ref", "source_ref_type", "source_branch")
+    values = {key: str(payload.get(key) or "").strip() for key in keys}
+    if not any(values.values()):
+        return {}
+    if not values["source_repository"] or not values["source_ref"] or values["source_ref_type"] not in {"branch", "tag", "commit"}:
+        raise HTTPException(400, "Assessment provenance requires source_repository, source_ref and a valid source_ref_type")
+    if values["source_ref_type"] == "branch":
+        if not values["source_branch"] or values["source_branch"] != values["source_ref"]:
+            raise HTTPException(400, "Branch assessments require source_branch to match source_ref")
+    elif values["source_branch"]:
+        raise HTTPException(400, "Only branch assessments may set source_branch")
+    return {"source_repository": values["source_repository"], "source_ref": values["source_ref"], "source_ref_type": values["source_ref_type"], "source_branch": values["source_branch"] or None}
+
+
+def _attach_assessment_provenance(state: dict, assessment_id: str, provenance: dict) -> None:
+    if not provenance:
+        return
+    record = next((item for item in state.get("assessment_history", []) if str(item.get("assessment_id")) == assessment_id), None)
+    if record is None:
+        raise ValueError("Assessment history record not found: " + assessment_id)
+    record.update(provenance)
+
+
 @app.post("/api/assessments/ingest/github")
 async def ingest_from_github(request:Request):
     """Authenticated machine ingestion; independent of browser OIDC sessions."""
@@ -1002,6 +1027,7 @@ async def ingest_from_github(request:Request):
     assessment_id=str(envelope.get("assessment_id") or "").strip()
     source_commit=str(envelope.get("source_commit") or "").strip()
     product=str(envelope.get("product") or "").strip()
+    provenance = _validated_assessment_provenance(envelope)
     findings_document=envelope.get("findings_document")
     impact_document=envelope.get("impact_document")
     evidence_document=envelope.get("evidence_document")
@@ -1074,6 +1100,7 @@ async def ingest_from_github(request:Request):
         state["assessment_history"][-1]["payload_sha256"]=fingerprint
         state["assessment_history"][-1]["product"]=product
         state["assessment_history"][-1]["module_impact_records_attached"]=impact_stats["impact_records_attached"]
+        _attach_assessment_provenance(state, assessment_id, provenance)
         write_state(conn,state)
         if evidence_document is not None:
             conn.execute(text("""
@@ -1140,6 +1167,9 @@ async def ingest_assessment_chunk(request: Request):
         for key in ("inventory_metadata", "assessment_metadata"):
             if not isinstance(metadata.get(key), dict):
                 raise HTTPException(400, f"metadata.{key} is required in chunk zero")
+    provenance = metadata.get("source_provenance") or {}
+    if provenance:
+        _validated_assessment_provenance(provenance)
     packed_metadata = json.dumps(metadata, separators=(",", ":"), sort_keys=True)
     packed_records = json.dumps(records, separators=(",", ":"), ensure_ascii=False)
     with database() as conn:
@@ -1334,6 +1364,10 @@ async def finalize_assessment_upload(request: Request):
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
         state["assessment_history"][-1]["product"] = product
+        try:
+            _attach_assessment_provenance(state, assessment_id, metadata.get("source_provenance") or {})
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
         write_state(conn, state)
         conn.execute(text("""INSERT INTO assessment_inventory
             (assessment_id,source_commit,product,inventory_document,vulnerability_document)
