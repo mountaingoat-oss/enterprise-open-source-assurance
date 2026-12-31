@@ -10,6 +10,8 @@ import json
 import logging
 import sys
 
+from sqlalchemy import text
+
 from dashboard.app import database, rebuild_dependency_path_read_model
 
 
@@ -69,10 +71,6 @@ def main() -> int:
             raise RuntimeError(
                 "No published normalized dependency graphs found; nothing was rebuilt."
             )
-        conn.execute(text("""
-            UPDATE dependency_path_rebuild_jobs
-            SET status='complete', last_error='', updated_at=CURRENT_TIMESTAMP
-            WHERE assessment_id=:id
         """), {"id": args.assessment_id})
     logging.info("Backfill transaction committed: %s", json.dumps({
         "assessment_id": args.assessment_id,
