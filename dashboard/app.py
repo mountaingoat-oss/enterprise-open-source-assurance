@@ -1,6 +1,6 @@
 """EOSA private dashboard: OIDC login, PostgreSQL persistence, and finding workflows."""
 from __future__ import annotations
-import json, os, hashlib, hmac, time, zlib, tempfile, uuid, secrets
+import json, os, hashlib, hmac, time, zlib, tempfile, uuid, secrets, ssl, urllib.request, urllib.error
 from contextlib import contextmanager
 from pathlib import Path
 from datetime import datetime, timezone
@@ -215,6 +215,14 @@ with database() as conn:
             source_commit VARCHAR(64) NOT NULL, graph_generation TEXT NOT NULL,
             payload JSONB NOT NULL, built_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
             PRIMARY KEY (assessment_id, package_id)
+        )"""))
+    if IS_POSTGRES:
+        conn.execute(text("""CREATE TABLE IF NOT EXISTS dependency_path_builds (
+            assessment_id VARCHAR(120) PRIMARY KEY, source_commit VARCHAR(64) NOT NULL,
+            graph_generation TEXT NOT NULL, status VARCHAR(24) NOT NULL,
+            job_name VARCHAR(63) NOT NULL, progress JSONB NOT NULL DEFAULT '{}'::jsonb,
+            result JSONB, error TEXT, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
         )"""))
 
     conn.execute(text("""CREATE TABLE IF NOT EXISTS register_metadata (
@@ -3156,12 +3164,115 @@ async def finalize_normalized_graph(request: Request):
 
 @app.post("/api/graphs/normalized/ingest/backfill")
 async def backfill_dependency_path_read_model(request: Request):
-    """Reject in-process backfills; run the documented one-off Kubernetes Job instead."""
+    """Submit an isolated, per-assessment Kubernetes Job after graph publication."""
     _verify_graph_ingest_token(request)
-    raise HTTPException(
-        410,
-        "Synchronous API backfill is disabled. Use docs/DEPENDENCY_PATH_BACKFILL.md to run the one-off Kubernetes Job.",
-    )
+    if not IS_POSTGRES:
+        raise HTTPException(503, "Kubernetes dependency-path backfill requires PostgreSQL.")
+    payload = await request.json()
+    assessment_id = str(payload.get("assessment_id") or "").strip()
+    if not assessment_id or len(assessment_id) > 120:
+        raise HTTPException(400, "assessment_id is required")
+    with database() as conn:
+        inventory = conn.execute(text(
+            "SELECT source_commit FROM assessment_inventory WHERE assessment_id=:id"
+        ), {"id": assessment_id}).first()
+        graphs = conn.execute(text("""
+            SELECT ecosystem,source_commit,graph_document FROM normalized_graph_snapshots
+            WHERE assessment_id=:id ORDER BY ecosystem
+        """), {"id": assessment_id}).all()
+        if inventory is None or not graphs:
+            raise HTTPException(409, "Assessment inventory and normalized graphs must be published first")
+        source_commit = str(inventory[0])
+        if any(str(row[1]).lower() != source_commit.lower() for row in graphs):
+            raise HTTPException(409, "Normalized graph source commit does not match assessment inventory")
+        generation_material = "|".join(
+            f"{row[0]}:{row[1]}:{(row[2] if isinstance(row[2], dict) else json.loads(row[2])).get('schema_version','')}"
+            for row in graphs
+        )
+        generation = hashlib.sha256(generation_material.encode()).hexdigest()
+        existing = conn.execute(text("""
+            SELECT status,job_name,graph_generation FROM dependency_path_builds
+            WHERE assessment_id=:id
+        """), {"id": assessment_id}).first()
+        if existing and existing[2] == generation and existing[0] in {"pending","running","ready"}:
+            return {"assessment_id": assessment_id, "status": existing[0],
+                    "job_name": existing[1], "duplicate": True}
+        job_name = "eosa-dependency-path-" + hashlib.sha256(assessment_id.encode()).hexdigest()[:16]
+        conn.execute(text("""
+            INSERT INTO dependency_path_builds
+              (assessment_id,source_commit,graph_generation,status,job_name,progress,result,error,updated_at)
+            VALUES (:id,:commit,:generation,'pending',:job,'{}'::jsonb,NULL,NULL,CURRENT_TIMESTAMP)
+            ON CONFLICT (assessment_id) DO UPDATE SET source_commit=EXCLUDED.source_commit,
+              graph_generation=EXCLUDED.graph_generation,status='pending',job_name=EXCLUDED.job_name,
+              progress='{}'::jsonb,result=NULL,error=NULL,updated_at=CURRENT_TIMESTAMP
+        """), {"id": assessment_id, "commit": source_commit,
+               "generation": generation, "job": job_name})
+
+    token_file = Path("/var/run/secrets/kubernetes.io/serviceaccount/token")
+    ca_file = Path("/var/run/secrets/kubernetes.io/serviceaccount/ca.crt")
+    if not token_file.is_file() or not ca_file.is_file():
+        raise HTTPException(503, "API pod has no Kubernetes service-account credentials")
+    namespace = "eosa-api"
+    pod_name = os.environ.get("HOSTNAME", "")
+    tls = ssl.create_default_context(cafile=str(ca_file))
+    auth = "Bearer " + token_file.read_text().strip()
+    def kube(method, path, document=None):
+        body = json.dumps(document).encode() if document is not None else None
+        req = urllib.request.Request("https://kubernetes.default.svc" + path, data=body,
+            headers={"Authorization": auth, "Content-Type": "application/json"}, method=method)
+        try:
+            with urllib.request.urlopen(req, context=tls, timeout=15) as response:
+                raw = response.read()
+                return json.loads(raw) if raw else {}
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")[:1000]
+            raise RuntimeError(f"Kubernetes API HTTP {exc.code}: {detail}") from exc
+
+    try:
+        pod = kube("GET", f"/api/v1/namespaces/{namespace}/pods/{pod_name}")
+        image = next(item["image"] for item in pod["spec"]["containers"] if item["name"] == "api")
+        job = {
+          "apiVersion":"batch/v1","kind":"Job",
+          "metadata":{"name":job_name,"namespace":namespace,
+            "labels":{"app.kubernetes.io/name":"eosa-dependency-path-backfill"}},
+          "spec":{"backoffLimit":0,"activeDeadlineSeconds":21600,"ttlSecondsAfterFinished":86400,
+            "template":{"metadata":{"labels":{"app.kubernetes.io/name":"eosa-dependency-path-backfill"}},
+              "spec":{"restartPolicy":"Never","containers":[{
+                "name":"backfill","image":image,"imagePullPolicy":"IfNotPresent",
+                "command":["python","-m","scripts.remediation.dependency_path_backfill","--assessment-id",assessment_id],
+                "env":[
+                  {"name":"AUTH_DISABLED","value":"true"},
+                  {"name":"DB_HOST","value":"eosa-postgres.eosa-postgres.svc.cluster.local"},
+                  {"name":"DB_PORT","value":"5432"},
+                  {"name":"DB_NAME","valueFrom":{"secretKeyRef":{"name":"eosa-postgres-secret","key":"POSTGRES_DB"}}},
+                  {"name":"DB_USER","valueFrom":{"secretKeyRef":{"name":"eosa-postgres-secret","key":"POSTGRES_USER"}}},
+                  {"name":"DB_PASSWORD","valueFrom":{"secretKeyRef":{"name":"eosa-postgres-secret","key":"POSTGRES_PASSWORD"}}}
+                ],
+                "resources":{"requests":{"cpu":"250m","memory":"512Mi"},"limits":{"cpu":"1","memory":"3Gi"}},
+                "securityContext":{"allowPrivilegeEscalation":False,"runAsNonRoot":True,"runAsUser":10001,
+                  "capabilities":{"drop":["ALL"]}}
+              }]}}}
+        }
+        kube("POST", f"/apis/batch/v1/namespaces/{namespace}/jobs", job)
+    except Exception as exc:
+        with database() as conn:
+            conn.execute(text("""UPDATE dependency_path_builds SET status='failed',error=:error,
+                updated_at=CURRENT_TIMESTAMP WHERE assessment_id=:id"""),
+                {"id":assessment_id,"error":str(exc)[:2000]})
+        raise HTTPException(503, f"Could not create dependency-path Job: {exc}") from exc
+    return {"assessment_id":assessment_id,"status":"pending","job_name":job_name,
+            "graph_generation":generation,"duplicate":False}
+
+
+@app.get("/api/assessments/{assessment_id}/dependency-path-status")
+def dependency_path_build_status(assessment_id: str, user: str = Depends(current_user)):
+    with database() as conn:
+        row = conn.execute(text("""SELECT status,job_name,progress,result,error,updated_at
+            FROM dependency_path_builds WHERE assessment_id=:id"""), {"id":assessment_id}).first()
+    if row is None:
+        return {"assessment_id":assessment_id,"status":"not_started"}
+    return {"assessment_id":assessment_id,"status":row[0],"job_name":row[1],
+            "progress":row[2],"result":row[3],"error":row[4],"updated_at":str(row[5])}
 
 
 @app.get("/api/assessments/{assessment_id}/dependency-context/{package_id}")
