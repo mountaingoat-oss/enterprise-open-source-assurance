@@ -3308,8 +3308,8 @@ def claim_dependency_path_rebuild(request: Request):
     with database() as conn:
         row = conn.execute(text("""
             SELECT assessment_id FROM dependency_path_rebuild_jobs
-            WHERE status='queued' ORDER BY created_at
-            FOR UPDATE SKIP LOCKED LIMIT 1
+            WHERE status='queued' ORDER BY created_at LIMIT 1
+            FOR UPDATE SKIP LOCKED
         """)).first()
         if row is None:
             return {"job": None}
