@@ -61,6 +61,9 @@ def main() -> int:
             ))
 
     logging.info("Starting dependency-path backfill for assessment %s", args.assessment_id)
+    from sqlalchemy import text
+    with database() as conn:
+        conn.execute(text("UPDATE dependency_path_builds SET status = :status, updated_at = CURRENT_TIMESTAMP WHERE assessment_id = :id"), {"status": "running", "id": args.assessment_id})
     with database() as conn:
         result = rebuild_dependency_path_read_model(
             conn, args.assessment_id, progress_callback=log_progress
@@ -69,6 +72,12 @@ def main() -> int:
             raise RuntimeError(
                 "No published normalized dependency graphs found; nothing was rebuilt."
             )
+    with database() as conn:
+        expected = conn.execute(text("SELECT COUNT(*) FROM dashboard_inventory_packages WHERE assessment_id = :id"), {"id": args.assessment_id}).scalar_one()
+        actual = conn.execute(text("SELECT COUNT(*) FROM dependency_path_read_model WHERE assessment_id = :id AND graph_generation = :generation"), {"id": args.assessment_id, "generation": result["generation"]}).scalar_one()
+        if actual != expected or expected == 0:
+            raise RuntimeError(f"Read-model coverage mismatch: {actual}/{expected} packages")
+        conn.execute(text("UPDATE dependency_path_builds SET status = :status, progress = CAST(:progress AS jsonb), result = CAST(:result AS jsonb), error = NULL, updated_at = CURRENT_TIMESTAMP WHERE assessment_id = :id"), {"status": "ready", "progress": json.dumps({"packages_processed": actual, "packages_total": expected}), "result": json.dumps(result), "id": args.assessment_id})
     logging.info("Backfill transaction committed: %s", json.dumps({
         "assessment_id": args.assessment_id,
         "status": "rebuilt",

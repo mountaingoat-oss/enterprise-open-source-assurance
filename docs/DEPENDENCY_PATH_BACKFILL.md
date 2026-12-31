@@ -2,11 +2,15 @@
 
 ## Operating decision
 
-Dependency-path read-model rebuilds are run explicitly through the one-off Kubernetes Job in this repository. There is **no automatic queue, controller, dispatcher integration, or per-assessment Job orchestration**. Completion of normalized graph ingestion does not automatically launch a rebuild.
+After the unified assessment workflow has finalized every normalized ecosystem graph, `scripts/ingest_normalized_dependency_graph.py` requests an asynchronous rebuild through `POST /api/graphs/normalized/ingest/backfill`. The API validates the assessment and graph source commits, then creates one uniquely named Kubernetes Job in `eosa-api`. The API request does not execute the expensive rebuild.
 
-The expensive rebuild is deliberately kept out of API request finalization to avoid repeating the long-running request path that previously contributed to API instability. After all normalized graph ecosystems for an assessment have been ingested, an operator runs the Job below.
+The API service account needs the least-privilege Role and RoleBinding in `deploy/k3s/eosa-dependency-path-job-rbac.yaml`. Apply it once:
 
-The API endpoint `POST /api/graphs/normalized/ingest/backfill` returns HTTP 410; it must not be used to start a synchronous rebuild through an API request.
+```bash
+sudo kubectl apply -f deploy/k3s/eosa-dependency-path-job-rbac.yaml
+```
+
+The API records the requested generation in `dependency_path_builds`; the Job updates it to `running` and `ready` after the database transaction and package-coverage verification complete. Authenticated users can inspect status at `GET /api/assessments/{assessment_id}/dependency-path-status`.
 
 ## What the Job does
 
@@ -20,7 +24,7 @@ The rebuild:
 
 The source assessment documents and normalized graph snapshots remain the evidence source; the dependency-path table is derived data.
 
-## Run one assessment
+## Manual recovery / historical assessment
 
 Use an API image that contains the Job CLI and the current rebuild implementation. Prefer the API image already deployed in the cluster. Do not use an unverified image tag.
 
@@ -47,7 +51,7 @@ A successful run should log that all packages were processed and that the backfi
 
 ## Running another assessment
 
-The manifest intentionally uses the stable Job name `eosa-dependency-path-backfill`. Delete the completed Job before applying it for another assessment:
+The legacy one-off manifest remains available for operator recovery. Its fixed Job name means delete the completed Job before applying it for another assessment:
 
 ```bash
 sudo kubectl -n eosa-api delete job eosa-dependency-path-backfill
