@@ -270,7 +270,9 @@ class DashboardApiTests(unittest.TestCase):
             self.assertEqual(normalized_finalize.status_code, 400, normalized_finalize.text)
             # The asynchronous backfill trigger is also a machine-to-machine write.
             # It must bypass browser Origin checks but still enforce bearer auth.
-            self.assertEqual(backfill.status_code, 400, backfill.text)
+            # SQLite test mode reaches the route and correctly reports that Job submission requires PostgreSQL.
+            self.assertEqual(backfill.status_code, 503, backfill.text)
+            self.assertIn("requires PostgreSQL", backfill.text)
             normalized_denied = self.client.post(
                 "/api/graphs/normalized/ingest/chunk", content=b"{}",
                 headers={"Content-Type": "application/json"})
