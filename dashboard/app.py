@@ -18,7 +18,7 @@ from scripts.finding_register import new_register, ingest_observations, stable_f
 from dashboard.inventory_read_model import inventory_page, advisory_page
 from scripts.remediation.compatibility import evaluate_compatibility
 from scripts.remediation.github_actions import dispatch_compatibility_workflow
-from dashboard.release_management import build_release_router
+from dashboard.release_management import build_release_router, _validated_patch_eligibility
 
 STATIC_DIR=Path(__file__).parent/"static"
 DATABASE_URL=os.environ.get("DATABASE_URL","")
@@ -2434,13 +2434,18 @@ def list_package_compatibility_jobs(assessment_id: str, package_id: str,
             WHERE assessment_id=:assessment AND package_id=:package
             ORDER BY created_at DESC
         """), {"assessment": assessment_id, "package": package_id}).all()
-    return {"assessment_id": assessment_id, "package_id": package_id, "jobs": [
-        {"job_id": row[0], "candidate_version": row[1], "source_commit": row[2],
-         "status": row[3], "result": {k:v for k,v in json.loads(row[4]).items()
-                                      if k not in {"worker_token_hash", "remediation_patch"}},
-         "created_at": str(row[5]), "updated_at": str(row[6])}
-        for row in rows
-    ]}
+    jobs = []
+    for row in rows:
+        result_document = json.loads(row[4])
+        eligible, reason = _validated_patch_eligibility(result_document, str(row[3]))
+        jobs.append({
+            "job_id": row[0], "candidate_version": row[1], "source_commit": row[2],
+            "status": row[3], "eligible_for_release": eligible, "eligibility_reason": reason,
+            "result": {k: v for k, v in result_document.items()
+                       if k not in {"worker_token_hash", "remediation_patch"}},
+            "created_at": str(row[5]), "updated_at": str(row[6]),
+        })
+    return {"assessment_id": assessment_id, "package_id": package_id, "jobs": jobs}
 
 
 @app.get("/api/compatibility/jobs/{job_id}")
