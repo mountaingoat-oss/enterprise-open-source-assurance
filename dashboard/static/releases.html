@@ -6,9 +6,9 @@
 </style><link rel="stylesheet" href="/static/navigation.css?v=20261231-common-nav"></head><body>
 <div class="shell"><aside class="sidebar"><div class="brand"><span class="brand-mark">E</span><div><b>EOSA</b><small>ASSURANCE PLATFORM</small></div></div><div class="workspace-label">WORKSPACE</div><a class="nav" href="/">◫ Overview</a><a class="nav" href="/static/remediation-intelligence.html">✦ Remediation intelligence</a><a class="nav" href="/static/compatibility-workspace.html">⚙ Compatibility workspace</a><a class="nav" href="/static/advisories.html">⚑ Advisory matches</a><a class="nav active" href="/static/releases.html">▣ Releases</a><div class="sidebar-bottom"><i class="status-dot"></i>Release portfolio<small>Reviewer-controlled</small></div></aside>
 <main class="main"><header class="topbar"><div><span class="eyebrow">RELEASE GOVERNANCE</span><div class="page-title">Release management</div></div><div class="top-actions"><a class="btn ghost" href="/">Back to dashboard</a></div></header>
-<section class="view active"><div class="section-intro"><div><div class="eyebrow">RELEASE PORTFOLIO</div><h1>Releases</h1><p>Define source repository and branch targets, then integrate validated package remediations into a release.</p></div></div>
-<div class="notice">Select an affected package once, review its complete advisory set, and integrate one validated dependency change. Integration requires a passed validation with an authenticated patch and evidence covering every advisory associated with that package version. Release-wide reassessment remains a separate step.</div>
-<div class="release-grid"><article class="panel"><div class="panel-head"><div><h2>Create release</h2><p>Register a repository and target branch.</p></div></div>
+<section class="view active"><div class="section-intro"><div><div class="eyebrow">RELEASE PORTFOLIO</div><h1>Releases</h1><p>Track release programmes, target branches and cumulative remediation progress across products.</p></div></div>
+<div class="notice">A portfolio-level view of release preparation. Open a release workspace to manage its branch and remediation assignments, or inspect release verification to review daily branch assessments.</div>
+<div class="release-grid"><article class="panel"><div class="panel-head"><div><h2>Register a release</h2><p>Create the release record and its dedicated GitHub branch.</p></div></div>
 <form id="releaseForm" class="release-form">
 <label>Release name<input name="name" required value="NiFi Release 1"></label>
 <label>Product<input name="product" required value="Apache NiFi"></label>
@@ -19,6 +19,6 @@
 <button class="btn primary" type="submit">Create release</button><div id="createMessage" class="muted"></div>
 </form></article>
 <article class="panel"><div class="panel-head"><div><h2>Release portfolio</h2><p id="releaseCount">Loading releases…</p></div><button class="btn ghost" id="refresh">Refresh</button></div><div id="releaseList"><div class="empty">Loading…</div></div></article></div>
-<article class="panel" id="detailPanel" style="margin-top:18px"><div class="panel-head"><div><h2 id="detailTitle">Release details</h2><p id="detailSubtitle">Select a release to inspect its assignments.</p></div></div><div id="releaseDetail"><div class="empty">No release selected.</div></div></article>
+
 </section></main></div>
-<script src="/static/releases.js?v=20261230-release-management"></script><script src="/static/navigation.js?v=20261231-common-nav"></script></body></html>
+<script src="/static/releases.js?v=20261231-release-portfolio"></script><script src="/static/navigation.js?v=20261231-common-nav"></script></body></html>
