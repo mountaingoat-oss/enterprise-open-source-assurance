@@ -135,6 +135,16 @@ def main():
         report(f"::notice::Normalized graph {graph['ecosystem']} finalized: {result.get('modules', 0)} modules, {result.get('nodes', 0)} nodes, {result.get('edges', 0)} edges.")
         report(f"Completed {graph['ecosystem']} in {elapsed:.1f}s; backend status: completed.")
 
+    # Submit a single asynchronous K3s rebuild after all graph ecosystems are finalized.
+    assessment_ids = {str(graph['assessment_id']) for graph in graphs}
+    if len(assessment_ids) != 1:
+        raise ValueError('All normalized graphs must share one assessment_id')
+    assessment_id = next(iter(assessment_ids))
+    result = post(base + '/api/graphs/normalized/ingest/backfill', args.token,
+                  {'assessment_id': assessment_id})
+    report('Dependency-path read-model Job: ' + str(result.get('status')) +
+           ' (job=' + str(result.get('job_name', 'existing')) + ').')
+
 def envelope_for(graph, metadata, part, index, total):
     return {
         "assessment_id": graph["assessment_id"],
