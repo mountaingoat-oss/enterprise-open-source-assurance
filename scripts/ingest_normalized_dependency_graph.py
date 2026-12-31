@@ -105,7 +105,6 @@ def main():
     base = args.ingest_url[:-len(INGEST_SUFFIX)]
 
     graphs = [json.loads(Path(path).read_text(encoding="utf-8")) for path in args.graph]
-    expected_ecosystems = sorted({str(graph["ecosystem"]).lower() for graph in graphs})
     for path, graph in zip(args.graph, graphs):
         started = time.monotonic()
         if graph.get("collection_status") != "complete":
@@ -131,7 +130,6 @@ def main():
             "assessment_id": graph["assessment_id"],
             "ecosystem": graph["ecosystem"],
             "expected_chunks": len(chunks),
-            "expected_ecosystems": expected_ecosystems,
         })
         elapsed = time.monotonic() - started
         report(f"::notice::Normalized graph {graph['ecosystem']} finalized: {result.get('modules', 0)} modules, {result.get('nodes', 0)} nodes, {result.get('edges', 0)} edges.")
