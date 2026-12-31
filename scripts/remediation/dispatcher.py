@@ -1,4 +1,4 @@
-"""Kubernetes dispatcher for EOSA compatibility jobs.
+"""Kubernetes dispatcher for EOSA compatibility and dependency-path jobs.
 
 This process runs as a separate Deployment and can only create/read/delete Jobs
 in the eosa-workers namespace. It never executes application build commands.
@@ -17,6 +17,7 @@ API_URL = os.environ["EOSA_API_URL"].rstrip("/")
 DISPATCHER_TOKEN = os.environ["EOSA_DISPATCHER_TOKEN"]
 WORKER_IMAGE = os.environ["EOSA_WORKER_IMAGE"]
 NAMESPACE = os.environ.get("EOSA_WORKER_NAMESPACE", "eosa-workers")
+API_NAMESPACE = os.environ.get("EOSA_API_NAMESPACE", "eosa-api")
 POLL_SECONDS = int(os.environ.get("EOSA_DISPATCH_POLL_SECONDS", "5"))
 ALLOWED_REPOSITORIES = os.environ.get("EOSA_ALLOWED_SOURCE_REPOSITORIES", "")
 
@@ -48,6 +49,51 @@ def main() -> None:
     headers = {"Authorization": "Bearer " + DISPATCHER_TOKEN}
     while True:
         try:
+            # Dispatch one dependency-path rebuild into the API namespace. The
+            # Job uses the same image and canonical CLI as manual backfills.
+            dep = httpx.post(API_URL + "/api/internal/dependency-path/claim",
+                             headers=headers, timeout=20)
+            dep.raise_for_status()
+            dep_job = dep.json().get("job")
+            if dep_job:
+                assessment_id = str(dep_job["assessment_id"])
+                if not re.fullmatch(r"[A-Za-z0-9._-]{1,120}", assessment_id):
+                    raise ValueError("Invalid dependency-path assessment ID")
+                name = "eosa-deppath-" + re.sub(r"[^a-z0-9-]", "-", assessment_id.lower())[:40]
+                container = client.V1Container(
+                    name="backfill", image=WORKER_IMAGE, image_pull_policy="Always",
+                    command=["python", "-m", "scripts.remediation.dependency_path_backfill",
+                             "--assessment-id", assessment_id],
+                    env=[
+                        client.V1EnvVar(name="AUTH_DISABLED", value="true"),
+                        client.V1EnvVar(name="DB_HOST", value="eosa-postgres.eosa-postgres.svc.cluster.local"),
+                        client.V1EnvVar(name="DB_PORT", value="5432"),
+                        client.V1EnvVar(name="DB_NAME", value_from=client.V1EnvVarSource(
+                            secret_key_ref=client.V1SecretKeySelector(name="eosa-postgres-secret", key="POSTGRES_DB"))),
+                        client.V1EnvVar(name="DB_USER", value_from=client.V1EnvVarSource(
+                            secret_key_ref=client.V1SecretKeySelector(name="eosa-postgres-secret", key="POSTGRES_USER"))),
+                        client.V1EnvVar(name="DB_PASSWORD", value_from=client.V1EnvVarSource(
+                            secret_key_ref=client.V1SecretKeySelector(name="eosa-postgres-secret", key="POSTGRES_PASSWORD"))),
+                    ],
+                    resources=client.V1ResourceRequirements(requests={"cpu":"250m","memory":"512Mi"},
+                                                            limits={"cpu":"1","memory":"3Gi"}),
+                    security_context=client.V1SecurityContext(allow_privilege_escalation=False,
+                        run_as_non_root=True, run_as_user=10001,
+                        capabilities=client.V1Capabilities(drop=["ALL"])))
+                job_spec = client.V1Job(
+                    metadata=client.V1ObjectMeta(name=name, namespace=API_NAMESPACE,
+                        labels={"app":"eosa-dependency-path-backfill","eosa-assessment-id":assessment_id}),
+                    spec=client.V1JobSpec(backoff_limit=0, active_deadline_seconds=21600,
+                        ttl_seconds_after_finished=86400,
+                        template=client.V1PodTemplateSpec(
+                            metadata=client.V1ObjectMeta(labels={"app":"eosa-dependency-path-backfill"}),
+                            spec=client.V1PodSpec(restart_policy="Never",
+                                automount_service_account_token=False, containers=[container]))))
+                try:
+                    batch.create_namespaced_job(namespace=API_NAMESPACE, body=job_spec)
+                except client.ApiException as exc:
+                    if exc.status != 409:
+                        raise
             _reconcile_failed_jobs(batch, headers)
             response = httpx.post(API_URL + "/api/internal/compatibility/claim",
                                   headers=headers, timeout=20)
