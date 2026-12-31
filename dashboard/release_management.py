@@ -285,6 +285,36 @@ def build_release_router(database: Callable, current_user: Callable, create_bran
                             "advisory_ids": sorted(advisory_ids)})
         return {"finding_id": finding_id, "jobs": matches}
 
+    @router.get("/provenance")
+    def list_package_provenance(limit: int = 500, user: str = Depends(current_user)):
+        limit = max(1, min(limit, 2000))
+        with database() as conn:
+            rows = conn.execute(text("""
+                SELECT a.assignment_id,a.release_id,a.package_identity,a.package_purl,
+                       a.installed_version,a.candidate_version,a.status,a.source_assessment_id,
+                       a.target_branch,a.validated_source_commit,a.integrated_commit_sha,
+                       a.integration_url,a.patch_sha256,a.integrated_at,
+                       r.name AS release_name,r.repository
+                FROM release_remediations a
+                JOIN releases r ON r.release_id=a.release_id
+                ORDER BY a.assigned_at DESC LIMIT :limit
+            """), {"limit": limit}).mappings().all()
+            advisory_rows = conn.execute(text("""
+                SELECT assignment_id,advisory_id,verification_status,latest_assessment_id,
+                       last_observed_version,verified_at
+                FROM release_assignment_advisories
+                ORDER BY advisory_id
+            """)).mappings().all()
+        advisories = {}
+        for item in advisory_rows:
+            advisories.setdefault(item["assignment_id"], []).append(dict(item))
+        assignments = []
+        for row in rows:
+            item = dict(row)
+            item["advisories"] = advisories.get(item["assignment_id"], [])
+            assignments.append(item)
+        return {"assignments": assignments}
+
     @router.get("/{release_id}")
     def get_release(release_id: str, user: str = Depends(current_user)):
         with database() as conn:
