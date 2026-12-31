@@ -17,6 +17,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from scripts.finding_register import new_register, ingest_observations, stable_finding_id, record_decision, record_remediation, render_report, DISPOSITIONS, REMEDIATION_STATES
 from dashboard.inventory_read_model import inventory_page, advisory_page
 from scripts.remediation.compatibility import evaluate_compatibility
+from scripts.osv_severity import severity_from_advisory
 from scripts.remediation.github_actions import dispatch_compatibility_workflow
 from dashboard.release_management import build_release_router, _validated_patch_eligibility
 
@@ -1860,6 +1861,11 @@ def _assessment_advisory_detail_payload(assessment_id: str, package_id: str, inv
                         "status": "requires_validation", "reason":
                         "OSV fixed-event versions could not all be compared reliably.",
                     })
+    normalized_advisories = []
+    for advisory in outcome.get("advisories", []):
+        if not isinstance(advisory, dict):
+            continue
+        normalized_advisories.append({**advisory, **severity_from_advisory(advisory)})
     return {
         "assessment_id": assessment_id, "source_commit": source_commit,
         "package": package, "query_status": outcome.get("query_status"),
@@ -1875,7 +1881,7 @@ def _assessment_advisory_detail_payload(assessment_id: str, package_id: str, inv
             if isinstance(item, dict) and item.get("id")
         )),
         "upgrade_guidance": upgrade_guidance,
-        "advisories": outcome.get("advisories", []),
+        "advisories": normalized_advisories,
         "version_assessments": findings,
     }
 
