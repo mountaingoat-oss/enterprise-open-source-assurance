@@ -654,7 +654,11 @@ def _finding_summary(item):
         "package_name": item.get("package_name"), "package_version": item.get("package_version"),
         "disposition": item.get("disposition"), "remediation_status": item.get("remediation_status"),
         "latest_observation_status": item.get("latest_observation_status"),
-        "exposure_status": _latest_observation(item).get("exposure_status", "inventory_only") if _latest_observation(item) else "unknown",
+        "exposure_status": (
+            _latest_observation(item).get("exposure_status", "inventory_only")
+            if _latest_observation(item) and item.get("latest_observation_status") == "observed"
+            else "not_observed_in_latest_assessment"
+        ),
         "latest_module_impact": ({
             key: item.get("latest_module_impact", {}).get(key)
             for key in ("status", "applicability_status", "impacted_module_count", "identity_resolution")
