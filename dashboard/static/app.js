@@ -377,7 +377,17 @@ async function loadInventorySnapshot(reset=true){
  if(reset){inventoryOffset=0;$("inventoryRows").innerHTML="";$("inventoryCount").textContent="Loading canonical packages…"}
  try{
   const params=new URLSearchParams({q:$("inventorySearch").value.trim(),outcome:$("inventoryOutcome").value,offset:String(inventoryOffset),limit:"100"});
-  const d=await api("/api/assessments/"+encodeURIComponent(id)+"/inventory?"+params);
+  const [d,provenanceResult]=await Promise.all([
+   api("/api/assessments/"+encodeURIComponent(id)+"/inventory?"+params),
+   api("/api/releases/provenance?limit=500").catch(error=>({assignments:[],_error:error.message}))
+  ]);
+  const integratedByPurl=new Map();
+  for(const assignment of (provenanceResult.assignments||[])){
+   if(!assignment.package_purl||!assignment.integrated_commit_sha)continue;
+   const key=assignment.package_purl;
+   if(!integratedByPurl.has(key))integratedByPurl.set(key,[]);
+   integratedByPurl.get(key).push(assignment);
+  }
   inventoryAssessment=d;inventoryTotal=d.filtered_total;
   $("inventoryMessage").textContent="Assessment "+d.assessment_id+" · source commit "+d.source_commit+" · generated "+(d.generation?.engine||"canonical inventory");
   $("invPackages").textContent=d.summary?.canonical_packages??d.package_total;
@@ -397,7 +407,16 @@ async function loadInventorySnapshot(reset=true){
    const advisories=(p.vulnerabilities||[]).map(v=>v.advisory_id+" ("+(v.severity||"severity unknown")+")").join("; ");
    const status=(p.assessment_status||"assessment_unavailable").replaceAll("_"," ");
    const reason=p.query_reason||p.advisory_retrieval_status||"—";
-   return '<tr><td><b>'+esc(p.name||"Unknown")+'</b><br><small>'+esc(p.namespace||"") + '</small></td><td>'+esc(p.version||"Unknown")+'</td><td>'+esc(p.ecosystem||"—")+'</td><td><b>'+esc((p.exposure_status||"unknown").replaceAll("_"," "))+'</b><br><small>'+esc((p.dependency_presence||"unknown").replaceAll("_"," "))+' · '+esc((p.dependency_scopes||[]).join(", ")||"scope unclassified")+'</small></td><td><b>'+esc(status)+'</b><br><small>'+esc(reason)+'</small></td><td>'+renderEvidence(p.observations)+'</td><td>'+esc(modules.join(", ")||"No module association")+'</td><td><small>'+esc(String(p.module_count??0))+' modules</small><br><button class="btn ghost" data-package-context="'+esc(p.package_id)+'">Inspect paths</button></td><td><b>'+esc(String(p.vulnerability_count??0))+'</b><br><small>'+esc(advisories||"No OSV match")+'</small></td><td><small>'+esc(p.purl||"No validated PURL")+'</small></td></tr>';
+   const integrations=integratedByPurl.get(p.purl)||[];
+   const releaseMessage=integrations.map(a=>{
+    const release=a.release_name||"Release";
+    const branch=a.target_branch||"release branch";
+    const commit=a.integrated_commit_sha;
+    const url=a.integration_url||"";
+    const commitLink=url?'<a href="'+esc(url)+'" target="_blank" rel="noopener noreferrer">'+esc(commit.slice(0,12))+'</a>':esc(commit.slice(0,12));
+    return '<div class="inventory-release-status"><b>Attended to · Integrated into release</b><br><small>Upgraded '+esc(a.installed_version||p.version||"Unknown")+' → '+esc(a.candidate_version||"Unknown")+' · '+esc(release)+' ('+esc(branch)+')</small><br><small>Integrated commit: '+commitLink+'</small></div>';
+   }).join("");
+   return '<tr><td><b>'+esc(p.name||"Unknown")+'</b><br><small>'+esc(p.namespace||"") + '</small>'+(releaseMessage?'<br>'+releaseMessage:"")+'</td><td>'+esc(p.version||"Unknown")+'</td><td>'+esc(p.ecosystem||"—")+'</td><td><b>'+esc((p.exposure_status||"unknown").replaceAll("_"," "))+'</b><br><small>'+esc((p.dependency_presence||"unknown").replaceAll("_"," "))+' · '+esc((p.dependency_scopes||[]).join(", ")||"scope unclassified")+'</small></td><td><b>'+esc(status)+'</b><br><small>'+esc(reason)+'</small></td><td>'+renderEvidence(p.observations)+'</td><td>'+esc(modules.join(", ")||"No module association")+'</td><td><small>'+esc(String(p.module_count??0))+' modules</small><br><button class="btn ghost" data-package-context="'+esc(p.package_id)+'">Inspect paths</button></td><td><b>'+esc(String(p.vulnerability_count??0))+'</b><br><small>'+esc(advisories||"No OSV match")+'</small></td><td><small>'+esc(p.purl||"No validated PURL")+'</small></td></tr>';
   }).join("");
   $("inventoryRows").insertAdjacentHTML("beforeend",rows?'<table><thead><tr><th>Package</th><th>Version</th><th>Ecosystem</th><th>Exposure</th><th>OSV assessment</th><th>Scanner evidence</th><th>Module associations</th><th>Dependency paths</th><th>Advisories</th><th>PURL</th></tr></thead><tbody>'+rows+'</tbody></table>':'<div class="empty">No packages match this search.</div>');
   $("inventoryRows").querySelectorAll("[data-package-context]").forEach(button=>{
