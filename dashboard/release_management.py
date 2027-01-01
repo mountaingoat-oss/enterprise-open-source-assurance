@@ -328,13 +328,14 @@ def build_release_router(database: Callable, current_user: Callable, create_bran
             })
             item["source_occurrences"] = []
             if item.get("source_assessment_id") and item.get("package_purl"):
-                occurrence_rows = conn.execute(text("""
-                    SELECT d.payload
-                    FROM dashboard_inventory_packages p
-                    JOIN dependency_path_read_model d
-                      ON d.assessment_id=p.assessment_id AND d.package_id=p.package_id
-                    WHERE p.assessment_id=:assessment AND p.package_purl=:purl
-                """), {"assessment": item["source_assessment_id"], "purl": item["package_purl"]}).all()
+                with database() as occurrence_conn:
+                    occurrence_rows = occurrence_conn.execute(text("""
+                        SELECT d.payload
+                        FROM dashboard_inventory_packages p
+                        JOIN dependency_path_read_model d
+                          ON d.assessment_id=p.assessment_id AND d.package_id=p.package_id
+                        WHERE p.assessment_id=:assessment AND p.package_purl=:purl
+                    """), {"assessment": item["source_assessment_id"], "purl": item["package_purl"]}).all()
                 for occurrence_row in occurrence_rows:
                     payload = occurrence_row[0]
                     if isinstance(payload, str):
