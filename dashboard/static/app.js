@@ -386,14 +386,20 @@ async function loadInventorySnapshot(reset=true){
   const unmatchedObservations=Array.isArray(d.unmatched_observations)?d.unmatched_observations:[];
   $("invUnmatched").textContent=d.vulnerability_summary?.unmatched_osv_observations??unmatchedObservations.length;
   $("inventoryCount").textContent=d.filtered_total+" matching packages · showing "+Math.min(inventoryOffset+d.packages.length,d.filtered_total)+" of "+d.package_total+" total";
+  const renderEvidence=(observations)=>{
+   const items=Array.isArray(observations)?observations.filter(x=>x&&typeof x==="object"):[];
+   if(!items.length)return '<span class="muted">No scanner observations</span>';
+   const keys=[...new Set(items.flatMap(x=>Object.keys(x)))].sort();
+   return '<details class="inventory-evidence"><summary>'+items.length+' scanner observation'+(items.length===1?"":"s")+' · '+esc([...new Set(items.map(x=>x.source).filter(Boolean))].join(", ")||"source not specified")+'</summary><div class="table-wrap"><table><thead><tr>'+keys.map(k=>'<th>'+esc(k.replaceAll("_"," "))+'</th>').join("")+'</tr></thead><tbody>'+items.map(item=>'<tr>'+keys.map(k=>{const value=item[k];const shown=value===null||value===undefined?"—":typeof value==="object"?JSON.stringify(value):String(value);return '<td><small>'+esc(shown)+'</small></td>'}).join("")+'</tr>').join("")+'</tbody></table></div></details>';
+  };
   const rows=d.packages.map(p=>{
-   const sources=[...new Set((p.observations||[]).map(x=>x.source))].join(", ");
    const modules=[...new Set([...(p.module_associations||[]).map(x=>x.module_selector),...(p.normalized_module_associations||[]).map(x=>x.module_path)].filter(Boolean))];
-   const paths=(p.normalized_module_associations||[]).flatMap(x=>(x.paths||[]).map(path=>x.module_name+": "+path.join(" → "))).join("; ");
    const advisories=(p.vulnerabilities||[]).map(v=>v.advisory_id+" ("+(v.severity||"severity unknown")+")").join("; ");
-   return '<tr><td><b>'+esc(p.name||"Unknown")+'</b><br><small>'+esc(p.namespace||"")+'</small></td><td>'+esc(p.version||"Unknown")+'</td><td>'+esc(p.ecosystem||"—")+'</td><td><b>'+esc((p.exposure_status||"unknown").replaceAll("_"," "))+'</b><br><small>'+esc((p.dependency_presence||"unknown").replaceAll("_"," "))+' · scope: '+esc((p.dependency_scopes||[]).join(", ")||"unclassified")+'</small></td><td><b>'+esc((p.assessment_status||"assessment_unavailable").replaceAll("_"," "))+'</b></td><td><small>'+esc(p.query_reason||p.advisory_retrieval_status||"—")+'</small></td><td>'+esc(sources||"—")+'</td><td>'+p.module_count+'</td><td><small>'+esc(paths||"—")+'</small> '+(paths?"":'<button class="btn ghost" data-package-context="'+esc(p.package_id)+'">Load paths</button>')+'</td><td>'+p.vulnerability_count+'</td><td><small>'+esc(advisories||"No OSV match")+'</small></td><td><small>'+esc(p.purl||"No validated PURL")+'</small></td></tr>';
+   const status=(p.assessment_status||"assessment_unavailable").replaceAll("_"," ");
+   const reason=p.query_reason||p.advisory_retrieval_status||"—";
+   return '<tr><td><b>'+esc(p.name||"Unknown")+'</b><br><small>'+esc(p.namespace||"") + '</small></td><td>'+esc(p.version||"Unknown")+'</td><td>'+esc(p.ecosystem||"—")+'</td><td><b>'+esc((p.exposure_status||"unknown").replaceAll("_"," "))+'</b><br><small>'+esc((p.dependency_presence||"unknown").replaceAll("_"," "))+' · '+esc((p.dependency_scopes||[]).join(", ")||"scope unclassified")+'</small></td><td><b>'+esc(status)+'</b><br><small>'+esc(reason)+'</small></td><td>'+renderEvidence(p.observations)+'</td><td>'+esc(modules.join(", ")||"No module association")+'</td><td><small>'+esc(String(p.module_count??0))+' modules</small><br><button class="btn ghost" data-package-context="'+esc(p.package_id)+'">Inspect paths</button></td><td><b>'+esc(String(p.vulnerability_count??0))+'</b><br><small>'+esc(advisories||"No OSV match")+'</small></td><td><small>'+esc(p.purl||"No validated PURL")+'</small></td></tr>';
   }).join("");
-  $("inventoryRows").insertAdjacentHTML("beforeend",rows?'<table><thead><tr><th>Package</th><th>Version</th><th>Ecosystem</th><th>Exposure</th><th>Assessment status</th><th>Assessment notes</th><th>Evidence</th><th>Modules</th><th>Dependency paths</th><th>OSV matches</th><th>Advisories</th><th>PURL</th></tr></thead><tbody>'+rows+'</tbody></table>':'<div class="empty">No packages match this search.</div>');
+  $("inventoryRows").insertAdjacentHTML("beforeend",rows?'<table><thead><tr><th>Package</th><th>Version</th><th>Ecosystem</th><th>Exposure</th><th>OSV assessment</th><th>Scanner evidence</th><th>Module associations</th><th>Dependency paths</th><th>Advisories</th><th>PURL</th></tr></thead><tbody>'+rows+'</tbody></table>':'<div class="empty">No packages match this search.</div>');
   $("inventoryRows").querySelectorAll("[data-package-context]").forEach(button=>{
    button.onclick=async()=>{
     const packageId=button.dataset.packageContext;
