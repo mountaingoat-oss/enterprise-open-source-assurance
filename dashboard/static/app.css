@@ -161,3 +161,9 @@
 .dependency-path-summary{padding:10px 12px;border-radius:8px;background:var(--surface-muted,#f3f5f8);font-size:13px}
 .tag.warning{background:#fff2d8;color:#8a5700}
 @media(max-width:720px){.dependency-result{align-items:flex-start;flex-direction:column}.dependency-result-meta{text-align:left}}
+
+/* Package-level release remediation provenance */
+.inventory-release-status{margin-top:7px;padding:7px 9px;border-left:3px solid #25845b;border-radius:4px;background:#edf8f1;color:#185c3d;line-height:1.45}
+.inventory-release-status b{font-size:11px;font-weight:700}
+.inventory-release-status small{font-size:10px;color:#315f49}
+.inventory-release-status a{font-weight:700;color:inherit;text-decoration:underline}
