@@ -496,6 +496,29 @@ def build_inventory(sbom: dict, graph: dict, assessment_id: str,
                         "occurrence_index": None, "omission_reason": None,
                     })
 
+    # Classify dependency exposure from occurrence-preserving Maven associations.
+    # Omitted-only versions remain in inventory for auditability but are not active
+    # dependency exposure. A package with at least one selected/root occurrence is
+    # active even when another module also records an omitted occurrence.
+    associations_by_package = {}
+    for association in associations:
+        associations_by_package.setdefault(association["package_id"], []).append(association)
+    for package in packages:
+        occurrences = associations_by_package.get(package["package_id"], [])
+        resolved = [item for item in occurrences if item.get("resolution_status") in {"selected", "root"}]
+        omitted = [item for item in occurrences if item.get("resolution_status") == "omitted"]
+        package["dependency_presence"] = "resolved" if resolved else "omitted_only" if omitted else "inventory_only"
+        package["active_dependency"] = bool(resolved) or not occurrences
+        package["exposure_status"] = "active" if package["active_dependency"] else "omitted_dependency"
+        package["resolved_modules"] = sorted({item["module_selector"] for item in resolved})
+        package["omitted_modules"] = sorted({item["module_selector"] for item in omitted})
+        package["dependency_scopes"] = sorted({str(item.get("dependency_scope")) for item in occurrences if item.get("dependency_scope")})
+        package["dependency_resolution_evidence"] = {
+            "resolved_occurrences": len(resolved),
+            "omitted_occurrences": len(omitted),
+            "occurrence_count": len(occurrences),
+        }
+
     observations.sort(key=lambda item: item["observation_id"])
     packages.sort(key=lambda item: item["package_id"])
     associations.sort(key=lambda item: item["association_id"])
@@ -506,6 +529,9 @@ def build_inventory(sbom: dict, graph: dict, assessment_id: str,
         "osv_source_observations": sum(item["source"] == "osv-source" for item in observations),
         "osv_sbom_observations": sum(item["source"] == "osv-sbom" for item in observations),
         "canonical_packages": len(packages),
+        "active_dependencies": sum(item["active_dependency"] for item in packages),
+        "omitted_only_dependencies": sum(item["dependency_presence"] == "omitted_only" for item in packages),
+        "inventory_only_packages": sum(item["dependency_presence"] == "inventory_only" for item in packages),
         "matched_observations": sum(item["reconciliation_status"] == "matched" for item in observations),
         "unmatched_observations": sum(item["reconciliation_status"] == "unmatched" for item in observations),
         "ambiguous_observations": sum(item["reconciliation_status"] == "ambiguous" for item in observations),
