@@ -55,6 +55,9 @@ def assess_inventory(inventory: dict, query_result: dict) -> dict:
         package_outcomes.append({
             "package_id": package_id,
             "purl": package.get("purl"),
+            "dependency_presence": package.get("dependency_presence", "unknown"),
+            "exposure_status": package.get("exposure_status", "active"),
+            "active_dependency": package.get("active_dependency"),
             "installed_version": package.get("version"),
             "query_status": outcome.get("query_status"),
             "query_reason": outcome.get("reason"),
@@ -63,7 +66,7 @@ def assess_inventory(inventory: dict, query_result: dict) -> dict:
             "advisory_retrieval_status": outcome.get("advisory_retrieval_status", "unknown"),
         })
         status = outcome.get("query_status")
-        if status not in {"queried", "query_failed", "identity_unresolved", "not_supported"}:
+        if status not in {"queried", "query_failed", "identity_unresolved", "not_supported", "omitted_dependency"}:
             raise ValueError(f"Unknown query status for package {package_id}: {status!r}")
         advisories = outcome.get("advisories")
         if not isinstance(advisories, list):
@@ -182,6 +185,7 @@ def assess_inventory(inventory: dict, query_result: dict) -> dict:
                 "Unsupported ecosystems and uncertain range syntax remain range_undetermined.",
                 "Version applicability does not establish source-code reachability or exploitability.",
                 "Packages without usable PURL/version identity remain explicit identity_unresolved outcomes.",
+                "Maven omitted-only dependency versions remain in inventory but are excluded from active OSV vulnerability findings.",
                 "Query failures and advisory-document retrieval failures remain explicit package outcomes.",
             ],
         },
