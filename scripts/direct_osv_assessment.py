@@ -135,6 +135,8 @@ def assess_inventory(inventory: dict, query_result: dict) -> dict:
                 "version_status_reason": evaluated["assessment_reason"],
                 "version_assessment_evidence": evaluated["assessment_evidence"],
                 "applicability_status": "not_assessed",
+                "exposure_status": package.get("exposure_status", "inventory_only"),
+                "active_dependency": package.get("active_dependency"),
             })
 
     findings.sort(key=lambda item: (
