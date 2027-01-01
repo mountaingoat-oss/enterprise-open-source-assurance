@@ -508,8 +508,10 @@ def build_inventory(sbom: dict, graph: dict, assessment_id: str,
         resolved = [item for item in occurrences if item.get("resolution_status") in {"selected", "root"}]
         omitted = [item for item in occurrences if item.get("resolution_status") == "omitted"]
         package["dependency_presence"] = "resolved" if resolved else "omitted_only" if omitted else "inventory_only"
-        package["active_dependency"] = bool(resolved) or not occurrences
-        package["exposure_status"] = "active" if package["active_dependency"] else "omitted_dependency"
+        package["active_dependency"] = bool(resolved)
+        package["exposure_status"] = (
+            "active" if resolved else "omitted_dependency" if omitted else "inventory_only"
+        )
         package["resolved_modules"] = sorted({item["module_selector"] for item in resolved})
         package["omitted_modules"] = sorted({item["module_selector"] for item in omitted})
         package["dependency_scopes"] = sorted({str(item.get("dependency_scope")) for item in occurrences if item.get("dependency_scope")})
