@@ -415,11 +415,12 @@ async function loadInventorySnapshot(reset=true){
     const url=a.integration_url||"";
     const commitLink=url?'<a href="'+esc(url)+'" target="_blank" rel="noopener noreferrer">'+esc(commit.slice(0,12))+'</a>':esc(commit.slice(0,12));
     const selected=new Set((a.remediated_module_selectors||[]).map(x=>String(x).trim().toLowerCase()));
+    const selectedOccurrenceIds=new Set((a.remediated_occurrence_ids||[]).map(String));
     const occurrences=Array.isArray(a.source_occurrences)?a.source_occurrences:[];
     const occurrenceRows=occurrences.map(o=>{
      const module=String(o.module_selector||"Unknown module");
      const resolution=String(o.resolution_status||"unknown").toLowerCase();
-     const mapped=selected.has(module.trim().toLowerCase());
+     const mapped=(o.occurrence_id&&selectedOccurrenceIds.has(String(o.occurrence_id)))||selected.has(module.trim().toLowerCase());
      let label="Occurrence mapping unavailable";
      if(mapped)label="Remediated · integrated";
      else if(resolution==="omitted")label="Omitted occurrence · not remediated";
