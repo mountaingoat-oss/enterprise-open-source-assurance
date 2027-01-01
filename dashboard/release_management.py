@@ -319,12 +319,22 @@ def build_release_router(database: Callable, current_user: Callable, create_bran
                 except (TypeError, ValueError):
                     validation_document = {}
             validation_document = validation_document if isinstance(validation_document, dict) else {}
-            selected_modules = validation_document.get("selected_modules")
+            worker_context = validation_document.get("worker_dependency_context") or {}
+            scope = worker_context.get("scope") if isinstance(worker_context, dict) else {}
+            selected_modules = (
+                scope.get("selected_module_paths") if isinstance(scope, dict) else None
+            ) or validation_document.get("selected_modules") or []
             if not isinstance(selected_modules, list):
                 selected_modules = []
             item["remediated_module_selectors"] = sorted({
                 str(value).strip() for value in selected_modules
                 if isinstance(value, str) and value.strip()
+            })
+            selected_occurrences = worker_context.get("associated_occurrences") if isinstance(worker_context, dict) else []
+            item["remediated_occurrence_ids"] = sorted({
+                str(value.get("occurrence_id")).strip()
+                for value in (selected_occurrences or [])
+                if isinstance(value, dict) and value.get("occurrence_id")
             })
             item["source_occurrences"] = []
             if item.get("source_assessment_id") and item.get("package_purl"):
