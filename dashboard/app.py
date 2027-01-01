@@ -1477,6 +1477,8 @@ def assessment_inventory(assessment_id: str, q: str = "", outcome: str = "", off
         package_id = package.get("package_id")
         query_result = outcomes_by_package.get(package_id, {})
         query_status = query_result.get("query_status")
+        if query_status == "omitted_dependency":
+            return "omitted_dependency"
         if query_status == "identity_unresolved":
             return "identity_unresolved"
         if query_status == "not_supported":
