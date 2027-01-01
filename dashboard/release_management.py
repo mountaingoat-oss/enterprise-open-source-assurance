@@ -293,10 +293,11 @@ def build_release_router(database: Callable, current_user: Callable, create_bran
                 SELECT a.assignment_id,a.release_id,a.package_identity,a.package_purl,
                        a.installed_version,a.candidate_version,a.status,a.source_assessment_id,
                        a.target_branch,a.validated_source_commit,a.integrated_commit_sha,
-                       a.integration_url,a.patch_sha256,a.integrated_at,
-                       r.name AS release_name,r.repository
+                       a.integration_url,a.patch_sha256,a.integrated_at,a.compatibility_job_id,
+                       r.name AS release_name,r.repository,j.result_document AS validation_document
                 FROM release_remediations a
                 JOIN releases r ON r.release_id=a.release_id
+                LEFT JOIN compatibility_jobs j ON j.job_id=a.compatibility_job_id
                 ORDER BY a.assigned_at DESC LIMIT :limit
             """), {"limit": limit}).mappings().all()
             advisory_rows = conn.execute(text("""
@@ -311,6 +312,53 @@ def build_release_router(database: Callable, current_user: Callable, create_bran
         assignments = []
         for row in rows:
             item = dict(row)
+            validation_document = item.pop("validation_document", None)
+            if isinstance(validation_document, str):
+                try:
+                    validation_document = json.loads(validation_document)
+                except (TypeError, ValueError):
+                    validation_document = {}
+            validation_document = validation_document if isinstance(validation_document, dict) else {}
+            selected_modules = validation_document.get("selected_modules")
+            if not isinstance(selected_modules, list):
+                selected_modules = []
+            item["remediated_module_selectors"] = sorted({
+                str(value).strip() for value in selected_modules
+                if isinstance(value, str) and value.strip()
+            })
+            item["source_occurrences"] = []
+            if item.get("source_assessment_id") and item.get("package_purl"):
+                occurrence_rows = conn.execute(text("""
+                    SELECT d.payload
+                    FROM dashboard_inventory_packages p
+                    JOIN dependency_path_read_model d
+                      ON d.assessment_id=p.assessment_id AND d.package_id=p.package_id
+                    WHERE p.assessment_id=:assessment AND p.package_purl=:purl
+                """), {"assessment": item["source_assessment_id"], "purl": item["package_purl"]}).all()
+                for occurrence_row in occurrence_rows:
+                    payload = occurrence_row[0]
+                    if isinstance(payload, str):
+                        try:
+                            payload = json.loads(payload)
+                        except (TypeError, ValueError):
+                            payload = {}
+                    if not isinstance(payload, dict):
+                        continue
+                    for module in payload.get("modules") or []:
+                        if not isinstance(module, dict):
+                            continue
+                        for path in module.get("paths") or []:
+                            if not isinstance(path, dict):
+                                continue
+                            item["source_occurrences"].append({
+                                "module_selector": module.get("module_selector") or module.get("module"),
+                                "resolution_status": path.get("resolution_status") or "unknown",
+                                "scope": path.get("scope"),
+                                "occurrence_type": path.get("occurrence_type"),
+                                "occurrence_id": path.get("occurrence_id"),
+                                "occurrence_index": path.get("occurrence_index"),
+                                "nodes": path.get("nodes") or [],
+                            })
             item["advisories"] = advisories.get(item["assignment_id"], [])
             assignments.append(item)
         return {"assignments": assignments}
