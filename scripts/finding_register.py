@@ -112,6 +112,8 @@ def ingest_observations(
             "source_commit": source_commit or None,
             "observed_at": parsed.isoformat(),
             "severity": finding.get("severity"),
+            "exposure_status": finding.get("exposure_status", "inventory_only"),
+            "active_dependency": finding.get("active_dependency"),
             "scanner_sources": sorted(set(finding.get("scanner_sources") or [])),
             "source_files": sorted(set(finding.get("source_files") or [])),
             "purl": finding.get("purl"),
