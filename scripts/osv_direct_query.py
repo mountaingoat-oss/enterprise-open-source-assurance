@@ -95,6 +95,17 @@ def query_inventory(inventory: dict, *, batch_size: int = 100,
     indexes: list[int] = []
 
     for index, package in enumerate(packages):
+        if package.get("exposure_status") == "omitted_dependency" or package.get("dependency_presence") == "omitted_only":
+            outcomes[index] = {
+                "package_id": package.get("package_id"),
+                "query_status": "omitted_dependency",
+                "reason": "Maven occurrence evidence shows this version is omitted in every associated module; retained in inventory but excluded from active vulnerability findings.",
+                "advisory_ids": [],
+                "advisories": [],
+                "advisory_fetch_failures": [],
+                "advisory_retrieval_status": "not_applicable",
+            }
+            continue
         purl, version = package.get("purl"), package.get("version")
         if not isinstance(purl, str) or not purl or not isinstance(version, str) or not version:
             outcomes[index] = {

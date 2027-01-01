@@ -36,6 +36,28 @@ class DirectOsvAssessmentTests(unittest.TestCase):
         self.assertEqual(result["findings"][0]["applicability_status"], "not_assessed")
         self.assertEqual(result["package_query_outcomes"][1]["query_status"], "identity_unresolved")
 
+    def test_omitted_dependency_is_inventory_only_not_a_vulnerability_finding(self):
+        inventory = dict(self.inventory)
+        inventory["canonical_packages"] = self.inventory["canonical_packages"] + [
+            {"package_id": "p3", "purl": "pkg:maven/org.example/old@1.0",
+             "ecosystem": "maven", "namespace": "org.example", "name": "old",
+             "version": "1.0", "dependency_presence": "omitted_only",
+             "exposure_status": "omitted_dependency", "active_dependency": False}
+        ]
+        query = {"package_results": [
+            {"package_id": "p1", "query_status": "queried", "advisory_ids": [],
+             "advisories": [], "advisory_fetch_failures": [], "advisory_retrieval_status": "not_applicable"},
+            {"package_id": "p2", "query_status": "identity_unresolved", "advisory_ids": [],
+             "advisories": [], "advisory_fetch_failures": [], "advisory_retrieval_status": "not_attempted"},
+            {"package_id": "p3", "query_status": "omitted_dependency", "advisory_ids": [],
+             "advisories": [], "advisory_fetch_failures": [], "advisory_retrieval_status": "not_applicable"}
+        ]}
+        result = assess_inventory(inventory, query)
+        self.assertFalse(any(item["package_id"] == "p3" for item in result["findings"]))
+        outcome = next(item for item in result["package_query_outcomes"] if item["package_id"] == "p3")
+        self.assertEqual(outcome["exposure_status"], "omitted_dependency")
+        self.assertEqual(outcome["query_status"], "omitted_dependency")
+
     def test_not_supported_outcome_is_preserved(self):
         query = {"package_results": [
             {"package_id": "p1", "query_status": "not_supported", "reason": "unsupported PURL",

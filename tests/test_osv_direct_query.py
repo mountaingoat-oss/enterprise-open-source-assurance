@@ -33,6 +33,20 @@ class DirectOsvQueryTests(unittest.TestCase):
         self.assertNotIn("version", batch_payload["queries"][0])
 
     @patch("scripts.osv_direct_query._request_json")
+    def test_omitted_only_dependency_is_not_queried_but_gets_explicit_outcome(self, request):
+        result = query_inventory({
+            "canonical_packages": [
+                {"package_id": "p1", "purl": "pkg:maven/org.example/demo@1.2.0",
+                 "version": "1.2.0", "dependency_presence": "omitted_only",
+                 "exposure_status": "omitted_dependency", "active_dependency": False}
+            ]
+        })
+        self.assertEqual(result["package_results"][0]["query_status"], "omitted_dependency")
+        self.assertEqual(result["package_results"][0]["advisories"], [])
+        self.assertEqual(result["summary"]["packages_with_outcomes"], 1)
+        request.assert_not_called()
+
+    @patch("scripts.osv_direct_query._request_json")
     def test_unversioned_purl_uses_top_level_version(self, request):
         request.return_value = {"results": [{"vulns": []}]}
         result = query_inventory({
