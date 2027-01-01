@@ -9,6 +9,34 @@ def _json(value, default=None):
     return default if value is None else value
 
 
+def classify_dependency_exposure(package, associations):
+    """Use explicit canonical classification, or derive it from retained occurrences.
+
+    Older persisted inventories may predate the exposure fields. Never default
+    those packages to active: selected/root occurrences mean active, omitted-only
+    occurrences mean omitted_dependency, and no Maven occurrence means
+    inventory_only.
+    """
+    known_presence = package.get("dependency_presence")
+    known_exposure = package.get("exposure_status")
+    if known_presence in {"resolved", "omitted_only", "inventory_only"} and known_exposure in {
+        "active", "omitted_dependency", "inventory_only"
+    }:
+        return known_presence, known_exposure, bool(package.get("active_dependency"))
+
+    statuses = {
+        str(item.get("resolution_status") or "").strip().lower()
+        for item in associations if isinstance(item, dict)
+    }
+    resolved = bool(statuses.intersection({"selected", "root"}))
+    omitted = "omitted" in statuses
+    if resolved:
+        return "resolved", "active", True
+    if omitted:
+        return "omitted_only", "omitted_dependency", False
+    return "inventory_only", "inventory_only", False
+
+
 def inventory_page(conn, assessment_id, q, outcome, offset, limit):
     meta = conn.execute(text("""
         SELECT a.source_commit,a.product,a.created_at,m.generation,m.inventory_summary,
@@ -82,13 +110,16 @@ def inventory_page(conn, assessment_id, q, outcome, offset, limit):
         package = _json(raw_package)
         query_result = _json(raw_outcome)
         module_associations = associations.get(pid, [])
+        dependency_presence, exposure_status, active_dependency = classify_dependency_exposure(
+            package, module_associations
+        )
         package.update({
             "observations": observations.get(pid, []),
             "module_associations": module_associations,
             "vulnerabilities": findings.get(pid, []),
-            "dependency_presence": package.get("dependency_presence", "unknown"),
-            "exposure_status": package.get("exposure_status", "active"),
-            "active_dependency": package.get("active_dependency"),
+            "dependency_presence": dependency_presence,
+            "exposure_status": exposure_status,
+            "active_dependency": active_dependency,
             "vulnerability_count": len(findings.get(pid, [])),
             "module_count": len({x.get("module_selector") for x in module_associations}),
             "normalized_module_associations": [],
