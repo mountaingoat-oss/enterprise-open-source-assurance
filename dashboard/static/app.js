@@ -381,12 +381,16 @@ async function loadInventorySnapshot(reset=true){
    api("/api/assessments/"+encodeURIComponent(id)+"/inventory?"+params),
    api("/api/releases/provenance?limit=500").catch(error=>({assignments:[],_error:error.message}))
   ]);
-  const integratedByPurl=new Map();
+  // Release integration belongs to the validated candidate occurrence, not the
+  // original vulnerable PURL. Keep the package identity stable while comparing
+  // the candidate version independently.
+  const purlIdentity=value=>String(value||"").replace(/@[^/?#]+(?=[?#]|$)/,"");
+  const integratedByCandidate=new Map();
   for(const assignment of (provenanceResult.assignments||[])){
-   if(!assignment.package_purl||!assignment.integrated_commit_sha)continue;
-   const key=assignment.package_purl;
-   if(!integratedByPurl.has(key))integratedByPurl.set(key,[]);
-   integratedByPurl.get(key).push(assignment);
+   if(!assignment.package_purl||!assignment.candidate_version||!assignment.integrated_commit_sha)continue;
+   const key=purlIdentity(assignment.package_purl)+"|"+String(assignment.candidate_version).trim();
+   if(!integratedByCandidate.has(key))integratedByCandidate.set(key,[]);
+   integratedByCandidate.get(key).push(assignment);
   }
   inventoryAssessment=d;inventoryTotal=d.filtered_total;
   $("inventoryMessage").textContent="Assessment "+d.assessment_id+" · source commit "+d.source_commit+" · generated "+(d.generation?.engine||"canonical inventory");
@@ -407,7 +411,8 @@ async function loadInventorySnapshot(reset=true){
    const advisories=(p.vulnerabilities||[]).map(v=>v.advisory_id+" ("+(v.severity||"severity unknown")+")").join("; ");
    const status=(p.assessment_status||"assessment_unavailable").replaceAll("_"," ");
    const reason=p.query_reason||p.advisory_retrieval_status||"—";
-   const integrations=integratedByPurl.get(p.purl)||[];
+   const candidateKey=purlIdentity(p.purl)+"|"+String(p.version||"").trim();
+   const integrations=integratedByCandidate.get(candidateKey)||[];
    const releaseMessage=integrations.map(a=>{
     const release=a.release_name||"Release";
     const branch=a.target_branch||"release branch";
