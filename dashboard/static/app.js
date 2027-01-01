@@ -414,7 +414,21 @@ async function loadInventorySnapshot(reset=true){
     const commit=a.integrated_commit_sha;
     const url=a.integration_url||"";
     const commitLink=url?'<a href="'+esc(url)+'" target="_blank" rel="noopener noreferrer">'+esc(commit.slice(0,12))+'</a>':esc(commit.slice(0,12));
-    return '<div class="inventory-release-status"><b>Attended to · Integrated into release</b><br><small>Upgraded '+esc(a.installed_version||p.version||"Unknown")+' → '+esc(a.candidate_version||"Unknown")+' · '+esc(release)+' ('+esc(branch)+')</small><br><small>Integrated commit: '+commitLink+'</small></div>';
+    const selected=new Set((a.remediated_module_selectors||[]).map(x=>String(x).trim().toLowerCase()));
+    const selectedOccurrenceIds=new Set((a.remediated_occurrence_ids||[]).map(String));
+    const occurrences=Array.isArray(a.source_occurrences)?a.source_occurrences:[];
+    const occurrenceRows=occurrences.map(o=>{
+     const module=String(o.module_selector||"Unknown module");
+     const resolution=String(o.resolution_status||"unknown").toLowerCase();
+     const mapped=(o.occurrence_id&&selectedOccurrenceIds.has(String(o.occurrence_id)))||selected.has(module.trim().toLowerCase());
+     let label="Occurrence mapping unavailable";
+     if(mapped)label="Remediated · integrated";
+     else if(resolution==="omitted")label="Omitted occurrence · not remediated";
+     return '<div class="inventory-occurrence"><b>'+esc(module)+'</b><br><small>'+esc(resolution)+' · scope: '+esc(o.scope||"unspecified")+' · '+esc(label)+'</small></div>';
+    }).join("");
+    const detail=occurrences.length?'<div class="inventory-occurrences"><b>Original dependency occurrences</b>'+occurrenceRows+'</div>':'<small>Original dependency occurrence evidence is unavailable.</small>';
+    const overall=selected.size?'<b>Selected occurrence(s) attended to · integrated into release</b>':'<b>Release integration recorded · occurrence-level mapping unavailable</b>';
+    return '<div class="inventory-release-status">'+overall+'<br><small>Upgrade '+esc(a.installed_version||p.version||"Unknown")+' → '+esc(a.candidate_version||"Unknown")+' · '+esc(release)+' ('+esc(branch)+')</small><br><small>Integrated commit: '+commitLink+'</small>'+detail+'</div>';
    }).join("");
    return '<tr><td><b>'+esc(p.name||"Unknown")+'</b><br><small>'+esc(p.namespace||"") + '</small>'+(releaseMessage?'<br>'+releaseMessage:"")+'</td><td>'+esc(p.version||"Unknown")+'</td><td>'+esc(p.ecosystem||"—")+'</td><td><b>'+esc((p.exposure_status||"unknown").replaceAll("_"," "))+'</b><br><small>'+esc((p.dependency_presence||"unknown").replaceAll("_"," "))+' · '+esc((p.dependency_scopes||[]).join(", ")||"scope unclassified")+'</small></td><td><b>'+esc(status)+'</b><br><small>'+esc(reason)+'</small></td><td>'+renderEvidence(p.observations)+'</td><td>'+esc(modules.join(", ")||"No module association")+'</td><td><small>'+esc(String(p.module_count??0))+' modules</small><br><button class="btn ghost" data-package-context="'+esc(p.package_id)+'">Inspect paths</button></td><td><b>'+esc(String(p.vulnerability_count??0))+'</b><br><small>'+esc(advisories||"No OSV match")+'</small></td><td><small>'+esc(p.purl||"No validated PURL")+'</small></td></tr>';
   }).join("");

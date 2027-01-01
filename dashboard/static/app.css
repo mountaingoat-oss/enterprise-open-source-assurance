@@ -167,3 +167,11 @@
 .inventory-release-status b{font-size:11px;font-weight:700}
 .inventory-release-status small{font-size:10px;color:#315f49}
 .inventory-release-status a{font-weight:700;color:inherit;text-decoration:underline}
+
+/* Occurrence-aware release remediation provenance */
+.inventory-occurrences{margin-top:7px;padding-top:6px;border-top:1px solid #cfe3d6}
+.inventory-occurrences> b{display:block;font-size:10px;margin-bottom:4px;color:#315f49}
+.inventory-occurrence{padding:4px 0;border-top:1px dotted #cfe3d6}
+.inventory-occurrence:first-of-type{border-top:0}
+.inventory-occurrence b{font-size:10px;font-weight:600}
+.inventory-occurrence small{font-size:10px;color:#315f49}
