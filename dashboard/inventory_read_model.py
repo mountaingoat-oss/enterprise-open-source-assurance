@@ -34,6 +34,7 @@ def inventory_page(conn, assessment_id, q, outcome, offset, limit):
         params["q"] = "%" + q.strip() + "%"
 
     status = """CASE
+        WHEN o.query_status='omitted_dependency' THEN 'omitted_dependency'
         WHEN o.query_status='identity_unresolved' THEN 'identity_unresolved'
         WHEN o.query_status='not_supported' THEN 'unsupported'
         WHEN o.query_status='query_failed' THEN 'query_failed'
@@ -85,6 +86,9 @@ def inventory_page(conn, assessment_id, q, outcome, offset, limit):
             "observations": observations.get(pid, []),
             "module_associations": module_associations,
             "vulnerabilities": findings.get(pid, []),
+            "dependency_presence": package.get("dependency_presence", "unknown"),
+            "exposure_status": package.get("exposure_status", "active"),
+            "active_dependency": package.get("active_dependency"),
             "vulnerability_count": len(findings.get(pid, [])),
             "module_count": len({x.get("module_selector") for x in module_associations}),
             "normalized_module_associations": [],
@@ -104,6 +108,7 @@ def inventory_page(conn, assessment_id, q, outcome, offset, limit):
         "identity_unresolved": counts.get("identity_unresolved", 0),
         "unsupported": counts.get("not_supported", 0),
         "query_failed": counts.get("query_failed", 0),
+        "omitted_dependency": counts.get("omitted_dependency", 0),
         "assessment_unavailable": max(0, meta[7] - sum(counts.values())),
         "matched_package_advisory_pairs": vuln_summary.get("matched_package_advisory_pairs", 0),
         "version_assessment_counts": vuln_summary.get("version_assessment_counts", {}),
@@ -120,7 +125,7 @@ def inventory_page(conn, assessment_id, q, outcome, offset, limit):
 
 
 def advisory_page(conn, assessment_id, q, outcome_filter, offset, limit):
-    allowed = {"all", "no_matching", "advisory_matches", "identity_unresolved", "unsupported", "query_failed"}
+    allowed = {"all", "no_matching", "advisory_matches", "omitted_dependency", "identity_unresolved", "unsupported", "query_failed"}
     if outcome_filter not in allowed:
         raise HTTPException(400, "Unsupported assessment outcome filter")
     exists = conn.execute(text("SELECT 1 FROM assessment_inventory WHERE assessment_id=:id"),
@@ -138,6 +143,7 @@ def advisory_page(conn, assessment_id, q, outcome_filter, offset, limit):
     category = """CASE
       WHEN jsonb_array_length(COALESCE(o.record_document->'advisory_ids','[]'::jsonb)) > 0 THEN 'advisory_matches'
       WHEN o.query_status='queried' THEN 'no_matching'
+      WHEN o.query_status='omitted_dependency' THEN 'omitted_dependency'
       WHEN o.query_status='identity_unresolved' THEN 'identity_unresolved'
       WHEN o.query_status='not_supported' THEN 'unsupported'
       ELSE 'query_failed' END"""
@@ -156,7 +162,7 @@ def advisory_page(conn, assessment_id, q, outcome_filter, offset, limit):
         WHERE p.assessment_id=:id
         GROUP BY category
     """), {"id": assessment_id}).all()
-    summary = {"no_matching": 0, "advisory_matches": 0, "identity_unresolved": 0,
+    summary = {"no_matching": 0, "advisory_matches": 0, "omitted_dependency": 0, "identity_unresolved": 0,
                "unsupported": 0, "query_failed": 0}
     for name, count in summary_rows:
         summary[name] = count
