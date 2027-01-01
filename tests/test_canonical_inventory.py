@@ -84,6 +84,15 @@ class CanonicalInventoryTests(unittest.TestCase):
         self.assertEqual(associations[0]["module_selector"], "nifi-api")
         self.assertEqual(associations[0]["resolution_status"], "selected")
 
+    def test_omitted_only_dependency_is_retained_but_not_active_exposure(self):
+        result = build_inventory(self.sbom, self.graph, "assessment-1", self.commit)
+        helper = next(p for p in result["canonical_packages"] if p["name"] == "helper")
+        self.assertEqual(helper["dependency_presence"], "omitted_only")
+        self.assertEqual(helper["exposure_status"], "omitted_dependency")
+        self.assertFalse(helper["active_dependency"])
+        self.assertEqual(helper["omitted_modules"], ["nifi-api"])
+        self.assertEqual(helper["dependency_resolution_evidence"]["omitted_occurrences"], 1)
+
     def test_all_four_sources_land_as_independent_observations(self):
         osv_source = {"results": [{
             "source": {"path": "pom.xml", "type": "lockfile"},
