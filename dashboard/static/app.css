@@ -253,3 +253,31 @@
 /* Viewport-level tooltip portal: avoids clipping by table/card overflow and keeps bubbles in-frame. */
 .inventory-tooltip-portal{position:fixed;z-index:2147483000;display:none;box-sizing:border-box;width:max-content;max-width:min(320px,calc(100vw - 20px));max-height:calc(100vh - 20px);overflow:auto;padding:9px 12px;border-radius:6px;background:#172943;color:#fff;font-size:11px;font-weight:500;line-height:1.45;letter-spacing:normal;text-align:left;text-transform:none;white-space:normal;overflow-wrap:anywhere;box-shadow:0 5px 18px rgba(15,23,42,.24);pointer-events:none}
 #inventoryRows .inventory-table thead th .ri-help::before{display:none}
+
+/* Assessment history: snapshot context and actionable comparison */
+.assessment-snapshot-table{min-width:980px}
+.assessment-snapshot-table td{vertical-align:top;line-height:1.45}
+.assessment-snapshot-table td:nth-child(3){max-width:280px;overflow-wrap:anywhere}
+.assessment-snapshot-table code{font:10px ui-monospace,monospace;color:#4e5f7b}
+.assessment-compare-toolbar{align-items:end}
+.assessment-compare-toolbar label{display:grid;gap:6px;min-width:250px;flex:1;color:#68758b;font-size:10px;font-weight:700}
+.assessment-compare-toolbar select{width:100%}
+.comparison-endpoints{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:12px;align-items:center;margin:14px 18px}
+.comparison-endpoint{min-width:0;border:1px solid #e4e9f1;border-radius:9px;padding:13px 15px;background:#fafbfd}
+.comparison-endpoint>span{display:block;color:#7b879a;font-size:9px;font-weight:800;letter-spacing:1px;margin-bottom:7px}
+.comparison-endpoint>b{display:block;font-size:13px;overflow-wrap:anywhere}
+.comparison-endpoint small{display:block;color:#78859a;font-size:10px;margin-top:5px;overflow-wrap:anywhere}
+.comparison-arrow{font-size:20px;color:#8b98ad}
+.comparison-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:0 18px 14px}
+.comparison-metric{border:1px solid #e2e7ef;background:#fff;border-radius:9px;padding:12px 14px;text-align:left;cursor:pointer;color:#34445d}
+.comparison-metric span{display:block;color:#68758b;font-size:10px;font-weight:700}
+.comparison-metric b{display:block;font-size:23px;margin-top:6px}
+.comparison-metric.active{border-color:#7896df;background:#f2f6ff;box-shadow:inset 0 0 0 1px #7896df}
+.comparison-warning{margin:14px 18px;background:#f6f8fb;border-color:#e2e7ef;color:#5d6a80}
+.comparison-results{padding:0 18px 16px}
+.comparison-results-head{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:6px 0 10px}
+.comparison-results-head h3{font-size:13px;margin:0}
+.comparison-results-head h3 span{color:#8994a6;font-weight:500}
+.comparison-results-head .search{max-width:310px}
+.comparison-results table{min-width:760px}
+@media(max-width:760px){.comparison-endpoints{grid-template-columns:1fr}.comparison-arrow{text-align:center;transform:rotate(90deg)}.comparison-metrics{grid-template-columns:repeat(2,minmax(0,1fr));margin-left:12px;margin-right:12px}.comparison-results-head{align-items:stretch;flex-direction:column}.comparison-results-head .search{max-width:none}.assessment-compare-toolbar label{min-width:100%}}

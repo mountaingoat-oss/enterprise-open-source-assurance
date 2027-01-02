@@ -165,6 +165,13 @@ $("findPath").onclick=async()=>{try{const d=await api("/api/graphs/"+encodeURICo
 let assessmentPackages=[],assessmentDetails=new Map(),assessmentExpanded=new Set(),assessmentOffset=0,assessmentTotal=0,assessmentSearchDebounce,assessmentRequestId=0,assessmentOutcomeFilter="all";
 
 let assessmentHistoryCache=[];
+let assessmentComparisonData=null,assessmentComparisonFilter="all",assessmentComparisonQuery="";
+function assessmentSourceLabel(a){
+ const repo=a.source_repository||"Repository not recorded";
+ const ref=a.source_ref?(String(a.source_ref_type||"ref")+": "+a.source_ref):"Reference not recorded";
+ const branch=a.source_branch?" · Branch: "+a.source_branch:"";
+ return repo+" · "+ref+branch;
+}
 async function loadAssessmentHistory(){
  const host=$("assessmentHistoryRows"),baseline=$("assessmentBaseline"),candidate=$("assessmentCandidate");
  if(!host||!baseline||!candidate)return;
@@ -172,14 +179,19 @@ async function loadAssessmentHistory(){
  try{
   const d=await api("/api/assessments?limit=200");
   assessmentHistoryCache=d.assessments||[];
-  $("assessmentHistoryCount").textContent=assessmentHistoryCache.length+" assessment snapshots";
-  host.innerHTML=assessmentHistoryCache.map(a=>'<div class="assessment-item"><div><b>'+esc(a.assessment_id)+'</b><small>'+esc(a.product||"Product unavailable")+' · '+esc(a.source_commit||"Commit unavailable")+' · '+esc(a.observed_at?new Date(a.observed_at).toLocaleString():"Time unavailable")+'</small><small>'+(a.source_repository?'Source: '+esc(a.source_repository)+' · '+esc(a.source_ref_type||"ref")+' '+esc(a.source_ref||"")+(a.source_branch?' · Branch: '+esc(a.source_branch):""):'Source branch/reference not recorded')+'</small><small>'+((a.has_inventory?'Canonical inventory':'No canonical inventory')+' · '+(a.has_evidence?'Retained scanner evidence':'No retained scanner evidence'))+'</small></div><span class="tag">'+esc(a.findings_observed??0)+' findings</span></div>').join("")||'<div class="empty">No assessments ingested.</div>';
-  const options=assessmentHistoryCache.map(a=>'<option value="'+esc(a.assessment_id)+'">'+esc(a.assessment_id)+' · '+esc((a.source_commit||"").slice(0,10))+'</option>').join("");
+  $("assessmentHistoryCount").textContent=assessmentHistoryCache.length+" immutable snapshots · newest first";
+  host.innerHTML=assessmentHistoryCache.length?'<div class="table-wrap"><table class="assessment-snapshot-table"><thead><tr><th>Assessment</th><th>Observed</th><th>Source / branch</th><th>Commit</th><th>Findings</th><th>Retained data</th></tr></thead><tbody>'+assessmentHistoryCache.map(a=>'<tr><td><b>'+esc(a.assessment_id)+'</b></td><td>'+esc(a.observed_at?new Date(a.observed_at).toLocaleString():"Time unavailable")+'</td><td>'+esc(assessmentSourceLabel(a))+'</td><td><code>'+esc((a.source_commit||"Not recorded").slice(0,12))+'</code></td><td>'+esc(a.findings_observed??0)+'</td><td>'+(a.has_inventory?'Inventory':'No inventory')+' · '+(a.has_evidence?'Evidence':'No evidence')+'</td></tr>').join("")+'</tbody></table></div>':'<div class="empty">No assessment snapshots have been ingested.</div>';
+  const options=assessmentHistoryCache.map(a=>'<option value="'+esc(a.assessment_id)+'">'+esc(a.assessment_id)+' · '+esc(a.source_branch||a.source_ref||"source unknown")+' · '+esc(a.observed_at?new Date(a.observed_at).toLocaleString():"time unknown")+'</option>').join("");
   baseline.innerHTML='<option value="">Select baseline</option>'+options;
   candidate.innerHTML='<option value="">Select candidate</option>'+options;
-  if(assessmentHistoryCache.length>=2){baseline.value=assessmentHistoryCache[1].assessment_id;candidate.value=assessmentHistoryCache[0].assessment_id;}
-  $("assessmentHistoryMessage").textContent="Assessment history is loaded. Snapshots remain separate from persistent finding and remediation records.";
-  if(assessmentHistoryCache.length>=2)await compareAssessmentSnapshots();
+  if(assessmentHistoryCache.length>=2){
+   baseline.value=assessmentHistoryCache[1].assessment_id;
+   candidate.value=assessmentHistoryCache[0].assessment_id;
+   $("assessmentHistoryMessage").textContent="Loaded "+assessmentHistoryCache.length+" snapshots. Select any two source revisions to compare.";
+   await compareAssessmentSnapshots();
+  }else{
+   $("assessmentHistoryMessage").textContent="One snapshot is available. Ingest another assessment to compare changes over time.";
+  }
  }catch(e){$("assessmentHistoryMessage").textContent="Unable to load assessment history: "+e.message}
 }
 async function loadActivity(){
@@ -219,18 +231,41 @@ async function loadFindingProvenance(){
   bindRows("findingProvenanceRows");
  }catch(e){host.innerHTML='<div class="empty">'+esc(e.message)+'</div>'}
 }
+function renderAssessmentComparison(){
+ const d=assessmentComparisonData;if(!d)return;
+ const c=d.counts||{},b=d.baseline||{},a=d.candidate||{};
+ const source=(x)=>[x.source_repository,x.source_branch||x.source_ref||"Source reference unavailable",x.source_commit?String(x.source_commit).slice(0,12):"Commit unavailable"].filter(Boolean).join(" · ");
+ $("assessmentComparisonSummary").innerHTML='<div class="comparison-endpoint"><span>BASELINE</span><b>'+esc(b.assessment_id||"—")+'</b><small>'+esc(source(b))+'</small><small>'+esc(b.observed_at?new Date(b.observed_at).toLocaleString():"Time unavailable")+' · '+esc(b.findings_observed??c.baseline??0)+' observed findings</small></div><div class="comparison-arrow">→</div><div class="comparison-endpoint"><span>CANDIDATE</span><b>'+esc(a.assessment_id||"—")+'</b><small>'+esc(source(a))+'</small><small>'+esc(a.observed_at?new Date(a.observed_at).toLocaleString():"Time unavailable")+' · '+esc(a.findings_observed??c.candidate??0)+' observed findings</small></div>';
+ const metrics=[["New",c.new??0,"new"],["Continuing",c.continuing??0,"continuing"],["Absent from candidate",c.no_longer_observed??0,"absent"],["Version changes",c.version_changes??0,"versions"]];
+ $("assessmentComparisonMetrics").innerHTML=metrics.map(([label,value,key])=>'<button type="button" class="comparison-metric '+(assessmentComparisonFilter===key?"active":"")+'" data-assessment-filter="'+key+'"><span>'+label+'</span><b>'+esc(value)+'</b></button>').join("");
+ const groups={new:d.new_findings||[],continuing:d.continuing_findings||[],absent:d.no_longer_observed||[],versions:d.version_changes||[]};
+ let items=assessmentComparisonFilter==="all"?Object.entries(groups).flatMap(([kind,list])=>list.map(x=>({kind,item:x}))):groups[assessmentComparisonFilter].map(x=>({kind:assessmentComparisonFilter,item:x}));
+ const q=assessmentComparisonQuery.trim().toLowerCase();
+ if(q)items=items.filter(({kind,item})=>{const x=kind==="versions"?[item.previous,item.current]:[item];return x.some(v=>[v.advisory_id,v.package_name,v.package_version,v.ecosystem,v.finding_id].join(" ").toLowerCase().includes(q))});
+ const rows=items.map(({kind,item})=>{
+  const old=kind==="versions"?item.previous:null,cur=kind==="versions"?item.current:item;
+  const version=old?esc(old.package_version||"—")+" → "+esc(cur.package_version||"—"):esc(cur.package_version||"—");
+  const status=kind==="absent"?"Not observed in candidate":kind==="versions"?"Version changed":esc(cur.remediation_status||"—");
+  return '<tr><td>'+esc(cur.severity||old?.severity||"—")+'</td><td><b>'+esc(cur.advisory_id||old?.advisory_id||"—")+'</b></td><td>'+esc(cur.package_name||old?.package_name||"—")+'</td><td>'+version+'</td><td>'+esc(status)+'</td></tr>';
+ }).join("");
+ const titles={all:"All comparison outcomes",new:"New findings",continuing:"Continuing findings",absent:"Absent from candidate scan",versions:"Version changes"};
+ $("assessmentComparisonRows").innerHTML='<div class="comparison-results-head"><h3>'+titles[assessmentComparisonFilter]+' <span>('+items.length+')</span></h3><input id="assessmentComparisonSearch" class="search" placeholder="Filter advisory or package…" value="'+esc(assessmentComparisonQuery)+'"></div>'+(items.length?'<div class="table-wrap"><table><thead><tr><th>Severity</th><th>Advisory</th><th>Package</th><th>Version</th><th>Observation</th></tr></thead><tbody>'+rows+'</tbody></table></div>':'<div class="empty">No matching observations in this category.</div>');
+ const warning=d.verification_warning||"This is an observation comparison, not a remediation verification.";
+ $("assessmentComparisonMessage").textContent=warning;
+ $("assessmentComparisonMessage").className="callout comparison-warning";
+}
 async function compareAssessmentSnapshots(){
  const baseline=$("assessmentBaseline").value,candidate=$("assessmentCandidate").value;
- const message=$("assessmentComparisonMessage"),summary=$("assessmentComparisonSummary"),rows=$("assessmentComparisonRows");
- if(!baseline||!candidate||baseline===candidate){message.textContent="Select two different assessments.";summary.innerHTML="";rows.innerHTML="";return}
- message.textContent="Comparing observations…";summary.innerHTML="";rows.innerHTML="";
+ const message=$("assessmentComparisonMessage");
+ if(!baseline||!candidate||baseline===candidate){
+  assessmentComparisonData=null;message.textContent="Select two different assessment snapshots.";message.className="callout";
+  $("assessmentComparisonSummary").innerHTML="";$("assessmentComparisonMetrics").innerHTML="";$("assessmentComparisonRows").innerHTML="";return;
+ }
+ message.textContent="Comparing assessment observations…";
  try{
-  const d=await api("/api/assessments/compare?"+new URLSearchParams({baseline,candidate}));
-  const c=d.counts||{};
-  summary.innerHTML=[["New",c.new],["Continuing",c.continuing],["No longer observed",c.no_longer_observed],["Version changes",c.version_changes]].map(([label,value])=>'<article class="metric-card"><span>'+label+'</span><strong>'+esc(value??0)+'</strong></article>').join("");
-  const section=(title,items)=>'<h3>'+title+' ('+items.length+')</h3>'+(items.length?'<table><thead><tr><th>Advisory</th><th>Package</th><th>Version</th><th>Remediation</th></tr></thead><tbody>'+items.map(x=>'<tr><td>'+esc(x.advisory_id||"—")+'</td><td>'+esc(x.package_name||"—")+'</td><td>'+esc(x.package_version||"—")+'</td><td>'+esc(x.remediation_status||"—")+'</td></tr>').join("")+'</tbody></table>':'<div class="empty">None</div>');
-  rows.innerHTML=section("New findings",d.new_findings||[])+section("Continuing findings",d.continuing_findings||[])+section("No longer observed — not resolved",d.no_longer_observed||[])+(d.version_changes||[]).map(x=>'<div class="history-event"><b>Version changed · '+esc(x.previous.advisory_id)+'</b><span>'+esc(x.previous.package_name)+' '+esc(x.previous.package_version)+' → '+esc(x.current.package_version)+'</span></div>').join("");
-  message.textContent=d.verification_warning||"Comparison complete.";
+  assessmentComparisonData=await api("/api/assessments/compare?"+new URLSearchParams({baseline,candidate}));
+  assessmentComparisonFilter="all";assessmentComparisonQuery="";
+  renderAssessmentComparison();
  }catch(e){message.textContent="Comparison failed: "+e.message}
 }
 $("compareAssessments")?.addEventListener("click",compareAssessmentSnapshots);
@@ -577,3 +612,10 @@ async function loadEvidenceSnapshot(id,q=""){
 }
 $("componentSearch").oninput=()=>{clearTimeout(evidenceDebounce);evidenceDebounce=setTimeout(()=>loadEvidenceSnapshot($("evidenceSelect").value,$("componentSearch").value.trim()),300)};
 $("importBtn").onclick=()=>$("fileInput").click();$("fileInput").onchange=async e=>{const file=e.target.files[0];if(!file)return;try{const id=prompt("Assessment ID (GitHub Actions run ID):"),commit=prompt("Source commit SHA:");if(!id||!commit)return;const form=new FormData();form.append("assessment_id",id);form.append("source_commit",commit);form.append("findings_file",file);const r=await fetch("/api/assessments/ingest",{method:"POST",body:form});if(!r.ok)throw new Error((await r.json()).detail||r.statusText);await load()}catch(x){alert(x.message)}finally{e.target.value=""}};$("refresh").onclick=async()=>{await load();if($("graph").classList.contains("active"))loadGraphs();if($("remediation").classList.contains("active"))loadRemediation()};load();
+document.addEventListener("click",event=>{
+ const button=event.target.closest("[data-assessment-filter]");
+ if(button){assessmentComparisonFilter=button.dataset.assessmentFilter;renderAssessmentComparison();}
+});
+document.addEventListener("input",event=>{
+ if(event.target.id==="assessmentComparisonSearch"){assessmentComparisonQuery=event.target.value;const pos=event.target.selectionStart;renderAssessmentComparison();const next=$("assessmentComparisonSearch");if(next){next.focus();next.setSelectionRange(pos,pos)}}
+});
