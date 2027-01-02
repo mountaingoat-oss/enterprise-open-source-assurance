@@ -465,6 +465,7 @@ async function loadInventorySnapshot(reset=true){
   const showInventoryTooltip=el=>{
    const message=el.getAttribute("aria-label")||el.getAttribute("title")||"";
    if(!message)return;
+   el.removeAttribute("title");
    inventoryTooltipPortal.textContent=message;
    inventoryTooltipPortal.style.display="block";
    const rect=el.getBoundingClientRect(),tip=inventoryTooltipPortal.getBoundingClientRect(),gap=8,margin=10;
