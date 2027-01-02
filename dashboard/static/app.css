@@ -235,3 +235,16 @@
 #inventoryRows .ri-tooltip-portal{position:fixed;z-index:2147483000;display:none;width:max-content;max-width:min(320px,calc(100vw - 16px));max-height:calc(100vh - 16px);overflow-y:auto;box-sizing:border-box;padding:10px 12px;border-radius:8px;background:#14263f;color:#fff;font-size:13px;line-height:1.5;font-weight:550;box-shadow:0 8px 28px rgba(0,0,0,.28);pointer-events:none;white-space:normal;overflow-wrap:anywhere}
 
 #inventoryRows .inventory-path-count{display:flex;align-items:center;justify-content:center;min-height:28px;margin:0 0 6px;color:#526178;font-size:11px;text-align:center}
+
+/* Package Inventory: match Remediation Intelligence header and help affordances. */
+#inventoryRows .inventory-table thead th{font-size:10px;font-weight:800;letter-spacing:.65px;line-height:1.35;color:#526178;text-transform:uppercase;vertical-align:middle}
+#inventoryRows .inventory-table thead th .ri-help{display:inline-grid;place-items:center;box-sizing:border-box;width:18px;height:18px;margin-left:5px;border:1px solid #54749f;border-radius:50%;background:#eef4ff;color:#173b70;font-size:12px;font-weight:800;line-height:1;cursor:help;vertical-align:middle}
+#inventoryRows .inventory-table thead th .ri-help:focus{outline:2px solid #315fd4;outline-offset:2px}
+#inventoryRows .inventory-action-stack{display:flex;min-height:70px;flex-direction:column;align-items:center;justify-content:center;gap:7px}
+#inventoryRows .inventory-action-count{display:flex;min-height:30px;max-width:120px;align-items:center;justify-content:center;text-align:center;font-size:11px;line-height:1.35;color:#66758b}
+#inventoryRows .inventory-review-button{width:82px;min-width:82px;height:32px;min-height:32px;padding:0 10px;border:1px solid #c8d3e1;border-radius:7px;background:#fff;color:#24446d;font-size:12px;font-weight:750;line-height:1;white-space:nowrap}
+#inventoryRows .inventory-review-button:hover{border-color:#7892b6;background:#f4f7fb}
+#inventoryRows .inventory-review-button:focus-visible{outline:2px solid #315fd4;outline-offset:2px}
+#inventoryRows .inventory-review-button:disabled{opacity:.65;cursor:wait}
+.ri-review-section{margin:12px 0;padding:12px;border:1px solid #dce4ef;border-radius:8px;background:#f9fbfd}
+.ri-review-section h4{margin:0 0 9px;color:#526178;font-size:11px;font-weight:800;letter-spacing:.55px;text-transform:uppercase}
