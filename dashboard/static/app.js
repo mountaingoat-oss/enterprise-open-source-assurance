@@ -415,28 +415,6 @@ async function loadInventorySnapshot(reset=true){
    const reason=p.query_reason||p.advisory_retrieval_status||"—";
    const candidateKey=purlIdentity(p.purl)+"|"+String(p.version||"").trim();
    const integrations=integratedByCandidate.get(candidateKey)||[];
-   const releaseMessage=integrations.map(a=>{
-    const release=a.release_name||"Release";
-    const branch=a.target_branch||"release branch";
-    const commit=a.integrated_commit_sha;
-    const url=a.integration_url||"";
-    const commitLink=url?'<a href="'+esc(url)+'" target="_blank" rel="noopener noreferrer">'+esc(commit.slice(0,12))+'</a>':esc(commit.slice(0,12));
-    const selected=new Set((a.remediated_module_selectors||[]).map(x=>String(x).trim().toLowerCase()));
-    const selectedOccurrenceIds=new Set((a.remediated_occurrence_ids||[]).map(String));
-    const occurrences=Array.isArray(a.source_occurrences)?a.source_occurrences:[];
-    const occurrenceRows=occurrences.map(o=>{
-     const module=String(o.module_selector||"Unknown module");
-     const resolution=String(o.resolution_status||"unknown").toLowerCase();
-     const mapped=(o.occurrence_id&&selectedOccurrenceIds.has(String(o.occurrence_id)))||selected.has(module.trim().toLowerCase());
-     let label="Occurrence mapping unavailable";
-     if(mapped)label="Remediated · integrated";
-     else if(resolution==="omitted")label="Omitted occurrence · not remediated";
-     return '<div class="inventory-occurrence"><b>'+esc(module)+'</b><br><small>'+esc(resolution)+' · scope: '+esc(o.scope||"unspecified")+' · '+esc(label)+'</small></div>';
-    }).join("");
-    const detail=occurrences.length?'<div class="inventory-occurrences"><b>Original dependency occurrences</b>'+occurrenceRows+'</div>':'<small>Original dependency occurrence evidence is unavailable.</small>';
-    const overall=selected.size?'<b>Selected occurrence(s) attended to · integrated into release</b>':'<b>Release integration recorded · occurrence-level mapping unavailable</b>';
-    return '<div class="inventory-release-status">'+overall+'<br><small>Upgrade '+esc(a.installed_version||p.version||"Unknown")+' → '+esc(a.candidate_version||"Unknown")+' · '+esc(release)+' ('+esc(branch)+')</small><br><small>Integrated commit: '+commitLink+'</small>'+detail+'</div>';
-   }).join("");
    const integrated=integrations.length>0;
    const releaseDetails=integrations.map(a=>{
     const release=a.release_name||"Release",branch=a.target_branch||"release branch",commit=a.integrated_commit_sha,url=a.integration_url||"";
