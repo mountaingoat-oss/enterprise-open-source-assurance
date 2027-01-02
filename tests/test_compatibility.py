@@ -1,6 +1,6 @@
 import unittest
 
-from scripts.remediation.compatibility import evaluate_compatibility
+from scripts.remediation.compatibility import evaluate_compatibility, attach_remediation_patch
 
 
 class CompatibilityEvaluationTests(unittest.TestCase):
@@ -76,6 +76,30 @@ class CompatibilityEvaluationTests(unittest.TestCase):
         self.checks["build"] = {"status": "green"}
         with self.assertRaises(ValueError):
             evaluate_compatibility(self.checks, source_commit=self.commit, candidate_version="1.2.3")
+
+    def test_warning_result_is_retained_but_patch_is_withheld(self):
+        self.checks["unit_tests"] = {"status": "no_tests_defined"}
+        result = evaluate_compatibility(self.checks, source_commit=self.commit, candidate_version="1.2.3")
+
+        attached = attach_remediation_patch(result, "diff --git a/pom.xml b/pom.xml")
+
+        self.assertFalse(attached)
+        self.assertEqual(result["status"], "passed_with_warnings")
+        self.assertEqual(result["remediation_patch_status"], "withheld")
+        self.assertNotIn("remediation_patch", result)
+        self.assertFalse(result["recommendation_eligible"])
+
+    def test_fully_passed_result_retains_patch_and_digest(self):
+        result = evaluate_compatibility(self.checks, source_commit=self.commit, candidate_version="1.2.3")
+        patch = "diff --git a/pom.xml b/pom.xml"
+
+        attached = attach_remediation_patch(result, patch)
+
+        import hashlib
+        self.assertTrue(attached)
+        self.assertEqual(result["remediation_patch"], patch)
+        self.assertEqual(result["remediation_patch_sha256"], hashlib.sha256(patch.encode()).hexdigest())
+        self.assertEqual(result["remediation_patch_status"], "captured")
 
     def test_invalid_commit_rejected(self):
         with self.assertRaises(ValueError):
