@@ -2555,12 +2555,27 @@ def create_compatibility_job(assessment_id: str, package_id: str,
         if len(repositories) != 1:
             raise HTTPException(422, "Assessment must have exactly one validated source repository")
         source_repository = next(iter(repositories))
+        # Serialize package-scoped sequence allocation within this assessment.
+        # Locking the assessment row is deliberately conservative: it prevents
+        # duplicate run numbers when two validation requests arrive concurrently.
+        if IS_POSTGRES:
+            conn.execute(text("SELECT assessment_id FROM assessment_inventory WHERE assessment_id=:id FOR UPDATE"),
+                         {"id": assessment_id})
+        package_run_number = int(conn.execute(text("""
+            SELECT COUNT(*) FROM compatibility_jobs
+            WHERE assessment_id=:assessment AND package_id=:package
+        """), {"assessment": assessment_id, "package": package_id}).scalar() or 0) + 1
+        package_name = str(package.get("name") or package.get("artifact_id") or package.get("package_name") or package_id)
+        namespace = str(package.get("namespace") or package.get("group") or "").strip()
+        package_display_name = f"{namespace}:{package_name}" if namespace else package_name
         job_id = str(uuid.uuid4())
         try:
             worker_dependency_context = _selected_module_worker_context(dependency_context)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
         initial = {"status": "queued", "candidate_version": request.candidate_version,
+                   "package_run_number": package_run_number,
+                   "workflow_package_name": package_display_name,
                    "source_commit": source_commit, "source_repository": source_repository,
                    "package": package, "dependency_context": dependency_context,
                    "worker_dependency_context": worker_dependency_context,
@@ -2573,7 +2588,7 @@ def create_compatibility_job(assessment_id: str, package_id: str,
              "candidate": request.candidate_version, "commit": source_commit,
              "document": json.dumps(initial), "user": user})
     try:
-        dispatch = dispatch_compatibility_workflow(job_id)
+        dispatch = dispatch_compatibility_workflow(job_id, package_display_name, package_run_number)
     except Exception as exc:
         with database() as conn:
             row = conn.execute(text("SELECT result_document FROM compatibility_jobs WHERE job_id=:job"), {"job": job_id}).first()
@@ -2590,6 +2605,7 @@ def create_compatibility_job(assessment_id: str, package_id: str,
         conn.execute(text("UPDATE compatibility_jobs SET result_document=:doc,updated_at=CURRENT_TIMESTAMP WHERE job_id=:job"),
                      {"doc": json.dumps(document), "job": job_id})
     return {"job_id": job_id, "assessment_id": assessment_id, "package_id": package_id,
+            "package_run_number": package_run_number, "workflow_run_name": dispatch.get("run_name"),
             "candidate_version": request.candidate_version, "source_commit": source_commit,
             "status": "queued", "execution": "github_actions", "workflow": dispatch}
 
