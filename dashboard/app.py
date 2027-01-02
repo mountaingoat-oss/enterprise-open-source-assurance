@@ -16,7 +16,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 from scripts.finding_register import new_register, ingest_observations, stable_finding_id, record_decision, record_remediation, render_report, DISPOSITIONS, REMEDIATION_STATES
 from dashboard.inventory_read_model import inventory_page, advisory_page
-from scripts.remediation.compatibility import evaluate_compatibility
+from scripts.remediation.compatibility import evaluate_compatibility, attach_remediation_patch
 from scripts.osv_severity import severity_from_advisory
 from scripts.remediation.github_actions import dispatch_compatibility_workflow
 from dashboard.release_management import build_release_router, _validated_patch_eligibility
@@ -2776,15 +2776,10 @@ def submit_worker_result(job_id: str, request: CompatibilityResultRequest, http_
         result["assessment_id"] = stored.get("assessment_id")
         result["package_id"] = stored.get("package_id")
         result["dependency_context"] = stored.get("worker_dependency_context") or {}
-        required_passed = all((result.get("checks", {}).get(name) or {}).get("status") == "passed"
-                              for name in ("advisory_eligibility", "ownership", "execution_integrity",
-                                           "dependency_resolution", "dependency_conflicts", "build", "unit_tests"))
-        if required_passed and patch_bytes:
-            result["remediation_patch"] = request.remediation_patch
-            result["remediation_patch_sha256"] = hashlib.sha256(patch_bytes).hexdigest()
-            result["remediation_patch_bytes"] = len(patch_bytes)
-        elif request.remediation_patch:
-            raise HTTPException(422, "A remediation patch is accepted only when every required compatibility check passed")
+        # A warning or inconclusive result is a valid terminal worker result.
+        # Keep it in the job history, but withhold its patch so release
+        # eligibility remains gated on every required check passing.
+        attach_remediation_patch(result, request.remediation_patch)
         result["worker_execution"] = {"authenticated":True,"source_commit_verified":True}
         # Preserve central workflow traceability when the worker result becomes terminal.
         for key in ("execution_provider", "workflow_run_id", "workflow_run_attempt",
