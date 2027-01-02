@@ -281,3 +281,15 @@
 .comparison-results-head .search{max-width:310px}
 .comparison-results table{min-width:760px}
 @media(max-width:760px){.comparison-endpoints{grid-template-columns:1fr}.comparison-arrow{text-align:center;transform:rotate(90deg)}.comparison-metrics{grid-template-columns:repeat(2,minmax(0,1fr));margin-left:12px;margin-right:12px}.comparison-results-head{align-items:stretch;flex-direction:column}.comparison-results-head .search{max-width:none}.assessment-compare-toolbar label{min-width:100%}}
+
+/* Assessment comparison outcome semantics and severity */
+.assessment-comparison-table{min-width:1040px}
+.severity-badge{display:inline-flex;align-items:center;border-radius:5px;padding:4px 8px;font-size:9px;font-weight:850;letter-spacing:.35px;border:1px solid transparent}
+.severity-badge.critical{background:#fae8e8;color:#a51e25;border-color:#efc4c6}
+.severity-badge.high{background:#fff0e6;color:#a84312;border-color:#f4d0b7}
+.severity-badge.moderate{background:#fff7dc;color:#87600b;border-color:#eedda3}
+.severity-badge.low{background:#e9f6ee;color:#216b43;border-color:#c7e6d2}
+.severity-badge.unknown{background:#eef1f5;color:#596579;border-color:#dce2e9}
+.change-type{font-size:10px;font-weight:700;color:#526078}
+.change-type.new{color:#a84312}.change-type.continuing{color:#3159a8}.change-type.absent{color:#667386}.change-type.versions{color:#7752a5}
+.assessment-timeline-panel{margin-top:18px}
