@@ -191,6 +191,10 @@ def analyze_version_candidates(
             "reason": "Version intelligence currently supports Maven and npm.",
         }
     installed = str(package.get("version") or "").strip()
+    name = str(package.get("name") or "").strip()
+    namespace = str(package.get("namespace") or "").strip()
+    full_name = f"{namespace}:{name}" if namespace and name else name
+    npm_name = f"{namespace}/{name}" if namespace and name else name
     if not installed:
         return {"status": "requires_identity_review", "ecosystem": ecosystem, "candidates": [],
                 "reason": "Installed package version is missing."}
