@@ -401,12 +401,12 @@ jobs:
           checks = result.get('checks') or {}
           gates = [('advisory_eligibility','Gate 1 — Advisory eligibility','Exact package identity, installed-version impact and candidate safety for every bound advisory.'),('ownership','Gate 2 — Dependency ownership','Proven declaration/property owner and collateral-consumer scope.'),('execution_integrity','Gate 3 — Execution integrity','Candidate graph verification and preservation of omitted/non-target occurrences.') ]
           downstream = [('dependency_resolution','Dependency resolution'),('dependency_conflicts','Dependency conflict analysis'),('build','Build'),('unit_tests','Unit tests')]
-          allowed = {'passed','failed','inconclusive','not_run','not_configured'}
+          allowed = {'passed','passed_with_warnings','no_tests_defined','failed','inconclusive','not_run','not_configured'}
           def state(name):
               value = str((checks.get(name) or {}).get('status') or 'not_run').lower()
               return value if value in allowed else 'unknown'
           required = [state(name) for name,_,_ in gates] + [state(name) for name,_ in downstream]
-          overall = 'FAILED' if 'failed' in required else ('INCONCLUSIVE — NOT APPROVED' if any(x in {'not_run','not_configured','inconclusive','unknown'} for x in required) else 'PASSED — ELIGIBLE FOR REVIEW')
+          overall = ('FAILED' if 'failed' in required else ('INCONCLUSIVE — NOT APPROVED' if any(x in {'not_run','not_configured','inconclusive','unknown'} for x in required) else ('PASSED WITH WARNINGS — ELIGIBLE FOR REVIEW' if any(x in {'passed_with_warnings','no_tests_defined'} for x in required) else 'PASSED — ELIGIBLE FOR REVIEW')))
           lines = ['# EOSA remediation gate results','',f'**Overall decision: {overall}**','',' > Gate statuses below come from worker execution, not from reporting-step completion. A green Actions workflow does not override this remediation decision.','','## Decision gates','','| Gate | Status | Summary |','|:--|:--:|:--|']
           for name,title,purpose in gates:
               check = checks.get(name) or {}
@@ -459,7 +459,7 @@ jobs:
                       "unit_tests"]
           states = {name: str((checks.get(name) or {}).get("status") or "not_run").lower() for name in required}
           failed = [name for name, state in states.items() if state == "failed"]
-          incomplete = [name for name, state in states.items() if state != "passed" and state != "failed"]
+          incomplete = [name for name, state in states.items() if state not in {"passed", "passed_with_warnings", "no_tests_defined", "failed"}]
           if failed:
               print("::error title=EOSA remediation rejected::Failed checks: " + ", ".join(failed))
               print("The worker submitted its result successfully; this is a remediation decision, not an infrastructure failure.")
