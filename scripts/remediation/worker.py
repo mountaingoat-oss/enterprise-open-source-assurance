@@ -1962,7 +1962,7 @@ def main() -> int:
                                  clean(case.get("test_case")) + " | " +
                                  clean(case.get("result")) + " |")
                 lines.append("")
-        result_path.with_name("test-evidence.md").write_text("\\n".join(lines) + "\\n")
+        result_path.with_name("test-evidence.md").write_text("\n".join(lines) + "\n")
     _log("Compatibility execution reached a terminal state; structured result is ready for the workflow submission step.")
     return 0
 
