@@ -794,6 +794,7 @@ def compare_assessments(baseline: str, candidate: str, user: str = Depends(curre
                     "ecosystem": item.get("ecosystem"),
                     "package_name": item.get("package_name"),
                     "package_version": item.get("package_version"),
+                    "purl": observations[-1].get("purl"),
                     "severity": observations[-1].get("severity"),
                     "disposition": item.get("disposition"),
                     "remediation_status": item.get("remediation_status"),
