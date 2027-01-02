@@ -206,7 +206,9 @@ body{background:var(--ri-canvas);color:var(--ri-ink)}
 <script>
 const $=id=>document.getElementById(id), esc=v=>String(v??"—").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 async function api(url,options={}){const r=await fetch(url,options);if(!r.ok){let m=r.statusText;try{m=(await r.json()).detail||m}catch{}throw Error(m)}return r.json()}
-let records=[],selected=null,assessmentId="";
+let records=[],selected=null,assessmentId="",assessmentHistory=[];
+function assessmentDateLabel(value){if(!value)return "Date unavailable";const date=new Date(value);return Number.isNaN(date.getTime())?"Date unavailable":date.toLocaleString(undefined,{year:"numeric",month:"short",day:"2-digit",hour:"2-digit",minute:"2-digit",hour12:false})}
+function assessmentOptionLabel(a){const parts=[assessmentDateLabel(a.observed_at)];if(a.product)parts.push(a.product);if(a.source_repository)parts.push(a.source_repository+(a.source_ref?" @ "+a.source_ref:""));else if(a.source_ref)parts.push(a.source_ref);if(Number.isFinite(Number(a.findings_observed)))parts.push(Number(a.findings_observed)+" findings");if(a.source_commit)parts.push("commit "+String(a.source_commit).slice(0,10));return parts.join(" · ")}
 function statusClass(s){return s==="affected"?"affected":s==="range_undetermined"?"undetermined":""}
 function assessmentReason(a){
  const direct=a?.assessment_reason||a?.reason||a?.message;
@@ -633,7 +635,7 @@ async function loadAssessment(){
   $("mAffected").textContent=s.version_assessment_counts?.affected??"—";
   $("mUnknown").textContent=s.version_assessment_counts?.range_undetermined??"—";
   $("riSource").textContent="Assessment "+assessmentId+" · "+String(summary.source_commit||"").slice(0,10);
-  $("riAssessmentMeta").textContent="Source commit "+(summary.source_commit||"unavailable")+" · Data is read from the selected immutable assessment. "+provenanceRows.length+" release-integrated package(s) retained even when absent from this assessment.";
+  const selectedAssessment=assessmentHistory.find(a=>String(a.assessment_id)===String(assessmentId))||{};const assessmentDetails=["Assessed "+assessmentDateLabel(selectedAssessment.observed_at),selectedAssessment.product,selectedAssessment.source_repository?(selectedAssessment.source_repository+(selectedAssessment.source_ref?" @ "+selectedAssessment.source_ref:"")):selectedAssessment.source_ref,Number.isFinite(Number(selectedAssessment.findings_observed))?Number(selectedAssessment.findings_observed)+" findings":null,"Source commit "+(summary.source_commit||selectedAssessment.source_commit||"unavailable")].filter(Boolean);$("riAssessmentMeta").textContent=assessmentDetails.join(" · ")+" · Immutable assessment data · "+provenanceRows.length+" release-integrated package(s) retained even when absent from this assessment.";
   $("health").textContent="Connected · assessment data";
   await Promise.all(records.filter(r=>!r.provenance.length).map(async r=>{
    try{
@@ -647,7 +649,7 @@ async function loadAssessment(){
  }catch(e){$("queue").innerHTML='<div class="ri-empty">Unable to load remediation data: '+esc(e.message)+'</div>';$("health").textContent="Data unavailable"}
 }
 async function load(){
- try{const d=await api("/api/dashboard"),sel=$("assessment");sel.innerHTML=(d.assessment_history||[]).slice().reverse().map(a=>'<option value="'+esc(a.assessment_id)+'">'+esc(a.assessment_id)+' · '+esc((a.source_commit||"").slice(0,10))+'</option>').join("");$("userLabel").textContent=d.user||"Signed in";if(sel.value)await loadAssessment();else $("queue").innerHTML='<div class="ri-empty">No assessment history is available.</div>'}
+ try{const d=await api("/api/dashboard"),sel=$("assessment");assessmentHistory=(d.assessment_history||[]).slice().reverse();sel.innerHTML=assessmentHistory.map(a=>'<option value="'+esc(a.assessment_id)+'">'+esc(assessmentOptionLabel(a))+'</option>').join("");$("userLabel").textContent=d.user||"Signed in";if(sel.value)await loadAssessment();else $("queue").innerHTML='<div class="ri-empty">No assessment history is available.</div>'}
  catch(e){$("queue").innerHTML='<div class="ri-empty">'+esc(e.message)+'</div>';$("health").textContent="Connection failed"}
 }
 $("queue").addEventListener("click",e=>{const historyToggle=e.target.closest("[data-history-job]");if(historyToggle){const jobId=historyToggle.dataset.historyJob;const panel=historyToggle.parentElement.querySelector("[data-history-details]");if(panel){const expanded=historyToggle.getAttribute("aria-expanded")==="true";historyToggle.setAttribute("aria-expanded",String(!expanded));panel.hidden=expanded;historyToggle.textContent=expanded?"Show validation details":"Hide validation details";}return;}const start=e.target.closest("[data-start-compat]");if(start){const target=start.closest(".ri-detail-item")?.querySelector("#candidateResults");startCompat(target?.dataset.packageId,start.dataset.startCompat,start,target);return;}const button=e.target.closest("#discoverVersions");if(!button)return;const container=button.closest(".ri-detail-item")?.querySelector("#candidateResults");if(container)container.dataset.packageId=button.dataset.packageId;discoverVersions(button.dataset.packageId,button,container)});
