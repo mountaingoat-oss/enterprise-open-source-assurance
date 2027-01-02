@@ -2565,9 +2565,7 @@ def create_compatibility_job(assessment_id: str, package_id: str,
             SELECT COUNT(*) FROM compatibility_jobs
             WHERE assessment_id=:assessment AND package_id=:package
         """), {"assessment": assessment_id, "package": package_id}).scalar() or 0) + 1
-        package_name = str(package.get("name") or package.get("artifact_id") or package.get("package_name") or package_id)
-        namespace = str(package.get("namespace") or package.get("group") or "").strip()
-        package_display_name = f"{namespace}:{package_name}" if namespace else package_name
+        package_display_name = str(package.get("name") or package.get("artifact_id") or package.get("package_name") or package_id).strip()
         job_id = str(uuid.uuid4())
         try:
             worker_dependency_context = _selected_module_worker_context(dependency_context)
