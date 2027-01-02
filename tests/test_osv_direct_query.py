@@ -140,6 +140,82 @@ class DirectOsvQueryTests(unittest.TestCase):
         self.assertEqual(result["package_results"][0]["query_status"], "queried")
         self.assertEqual(result["package_results"][0]["advisory_ids"], [])
 
+    @patch("scripts.osv_direct_query._request_json")
+    def test_conflicting_purl_and_inventory_versions_are_identity_unresolved(self, request):
+        result = query_inventory({
+            "canonical_packages": [{
+                "package_id": "p1",
+                "purl": "pkg:maven/org.example/demo@1.2.0",
+                "version": "1.3.0",
+            }]
+        })
+        self.assertEqual(result["package_results"][0]["query_status"], "identity_unresolved")
+        self.assertIn("conflicts", result["package_results"][0]["reason"])
+        request.assert_not_called()
+
+    @patch("scripts.osv_direct_query._request_json")
+    def test_unversioned_purl_with_version_is_queried_using_separate_version(self, request):
+        request.return_value = {"results": [{"vulns": []}]}
+        result = query_inventory({
+            "canonical_packages": [{
+                "package_id": "p1",
+                "purl": "pkg:maven/org.example/demo",
+                "version": "1.2.0",
+            }]
+        })
+        self.assertEqual(result["package_results"][0]["query_status"], "queried")
+        self.assertEqual(
+            request.call_args.args[1]["queries"],
+            [{"package": {"purl": "pkg:maven/org.example/demo"}, "version": "1.2.0"}],
+        )
+        self.assertEqual(
+            result["package_results"][0]["query_evidence"]["version_location"],
+            "query.version",
+        )
+
+    @patch("scripts.osv_direct_query._request_json")
+    def test_advisory_document_id_mismatch_is_failed_closed_and_cached(self, request):
+        request.side_effect = [
+            {"results": [{"vulns": [{"id": "GHSA-expected"}]}]},
+            {"id": "GHSA-other", "affected": []},
+        ]
+        inventory = {
+            "canonical_packages": [
+                {"package_id": "p1", "purl": "pkg:maven/a/b@1", "version": "1"},
+                {"package_id": "p2", "purl": "pkg:maven/c/d@1", "version": "1"},
+            ]
+        }
+        # Both packages receive the same advisory ID; the bad document is fetched once.
+        request.side_effect = [
+            {"results": [{"vulns": [{"id": "GHSA-expected"}]}, {"vulns": [{"id": "GHSA-expected"}]}]},
+            {"id": "GHSA-other", "affected": []},
+        ]
+        result = query_inventory(inventory)
+        self.assertEqual(request.call_count, 2)
+        self.assertEqual(
+            [x["query_status"] for x in result["package_results"]],
+            ["query_failed", "query_failed"],
+        )
+        self.assertEqual(
+            [x["advisory_retrieval_status"] for x in result["package_results"]],
+            ["failed", "failed"],
+        )
+
+    @patch("scripts.osv_direct_query._request_json")
+    def test_malformed_advisory_reference_is_not_silently_ignored(self, request):
+        request.return_value = {"results": [{"vulns": [{"modified": "2026-01-01"}]}]}
+        result = query_inventory({
+            "canonical_packages": [{
+                "package_id": "p1", "purl": "pkg:maven/a/b@1", "version": "1"
+            }]
+        })
+        self.assertEqual(result["package_results"][0]["query_status"], "query_failed")
+        self.assertIn("Malformed OSV advisory reference", result["package_results"][0]["reason"])
+
+    def test_non_positive_batch_size_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "positive integer"):
+            query_inventory(self.inventory, batch_size=0)
+
 
 if __name__ == "__main__":
     unittest.main()
