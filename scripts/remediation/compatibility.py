@@ -18,7 +18,7 @@ REQUIRED_CHECKS = (
     "unit_tests",
 )
 OPTIONAL_CHECKS = ("integration_tests", "api_compatibility")
-ALLOWED_RESULTS = {"passed", "failed", "not_run", "not_configured", "inconclusive"}
+ALLOWED_RESULTS = {"passed", "failed", "not_run", "not_configured", "inconclusive", "no_tests_defined", "passed_with_warnings"}
 
 
 def utc_now() -> str:
@@ -55,14 +55,19 @@ def evaluate_compatibility(checks: dict[str, Any], *, source_commit: str,
     required_statuses = [normalized[name]["status"] for name in REQUIRED_CHECKS]
     if "failed" in required_statuses:
         overall = "failed"
-    elif any(status in {"not_run", "not_configured"} for status in required_statuses):
+    elif any(status in {"not_run", "not_configured", "inconclusive"} for status in required_statuses):
+        # Missing or incomplete required evidence must never be downgraded to a warning.
         overall = "inconclusive"
-    elif "inconclusive" in required_statuses:
-        overall = "inconclusive"
+    elif any(status in {"no_tests_defined", "passed_with_warnings"} for status in required_statuses):
+        # The build may be sound, but absence/partial coverage of tests is not a test pass.
+        overall = "passed_with_warnings"
     else:
         overall = "passed"
 
     warnings = [
+        name for name in REQUIRED_CHECKS
+        if normalized[name]["status"] in {"no_tests_defined", "passed_with_warnings"}
+    ] + [
         name for name in OPTIONAL_CHECKS
         if normalized[name]["status"] in {"not_run", "not_configured", "inconclusive"}
     ]
