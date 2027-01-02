@@ -1381,8 +1381,70 @@ def _maven_failure_excerpt(output: str, limit: int = 1500) -> str:
     return excerpt or "Maven returned a non-zero exit code without diagnostic output."
 
 
+def _maven_test_report_evidence(report: Path, root: Path) -> dict:
+    """Parse one Surefire/Failsafe XML report into auditable test-case evidence."""
+    suite = ET.parse(report).getroot()
+    module_path = str(report.parent.parent.parent.relative_to(root))
+    cases = []
+    for case in suite.iter():
+        if _xml_local(case) != "testcase":
+            continue
+        failure = next((child for child in list(case)
+                        if _xml_local(child) in {"failure", "error"}), None)
+        skipped = next((child for child in list(case)
+                        if _xml_local(child) == "skipped"), None)
+        result = "failed" if failure is not None else ("skipped" if skipped is not None else "passed")
+        detail = ""
+        if failure is not None:
+            detail = (failure.attrib.get("message") or failure.text or "").strip()
+            detail = detail[:4000]
+        elif skipped is not None:
+            detail = (skipped.attrib.get("message") or skipped.text or "").strip()[:1000]
+        cases.append({
+            "class_name": case.attrib.get("classname") or suite.attrib.get("name") or "",
+            "test_case": case.attrib.get("name") or "(unnamed test)",
+            "result": result,
+            "duration_seconds": float(case.attrib.get("time") or 0),
+            "detail": detail,
+            "report_file": str(report.relative_to(root)),
+        })
+    return {
+        "module_path": module_path,
+        "report_file": str(report.relative_to(root)),
+        "suite_name": suite.attrib.get("name") or "",
+        "cases": cases,
+        "totals": {
+            "tests": int(suite.attrib.get("tests", len(cases))),
+            "failures": int(suite.attrib.get("failures", sum(c["result"] == "failed" for c in cases))),
+            "errors": int(suite.attrib.get("errors", 0)),
+            "skipped": int(suite.attrib.get("skipped", sum(c["result"] == "skipped" for c in cases))),
+        },
+    }
+
+
+def _maven_module_declares_tests(root: Path, module: dict) -> dict:
+    """Conservatively determine whether a module declares conventional Maven tests."""
+    module_root = root / module["module_path"]
+    test_roots = [
+        module_root / "src" / "test" / "java",
+        module_root / "src" / "test" / "kotlin",
+        module_root / "src" / "test" / "scala",
+        module_root / "src" / "it",
+    ]
+    existing = [str(path.relative_to(root)) for path in test_roots if path.is_dir()]
+    pom = ET.parse(module_root / "pom.xml").getroot()
+    packaging = next(((item.text or "").strip() for item in pom
+                      if _xml_local(item) == "packaging"), "jar")
+    return {
+        "test_source_directories": existing,
+        "packaging": packaging or "jar",
+        "tests_declared": bool(existing),
+        "discovery_basis": "conventional_test_source_directories",
+    }
+
+
 def _maven_build_and_test_selected_modules(root: Path, selected_modules: list[dict]) -> tuple[list[dict], list[dict], dict, dict]:
-    """Build and test only explicitly selected remediation modules."""
+    """Build selected modules and retain per-test-case Surefire/Failsafe evidence."""
     checks = {}
     build_results = []
     test_results = []
@@ -1393,46 +1455,91 @@ def _maven_build_and_test_selected_modules(root: Path, selected_modules: list[di
         build_command = _maven_reactor_command(root, module, ["-DskipTests", "install"])
         build = _run(build_command, root, 3600)
         build_results.append({
-            "module_path": module_path,
-            "command": build_command,
-            "reactor_mode": True,
-            "returncode": build["returncode"],
+            "module_path": module_path, "command": build_command,
+            "reactor_mode": True, "returncode": build["returncode"],
             "output": build["output"][-10000:],
             "failure_excerpt": _maven_failure_excerpt(build["output"]) if build["returncode"] != 0 else "",
         })
         if build["returncode"] != 0:
             test_results.append({
-                "module_path": module_path,
-                "status": "not_run",
+                "module_path": module_path, "status": "not_run",
                 "reason": "Selected-module package build failed; unit tests were not started.",
-                "reports": 0,
+                "reports": 0, "test_cases": [],
                 "totals": {"tests": 0, "failures": 0, "errors": 0, "skipped": 0},
             })
             continue
-        _log("Running unit tests for selected remediation module: " + module_path)
-        test_command = _maven_reactor_command(root, module, ["test"], also_make=False)
+
+        discovery = _maven_module_declares_tests(root, module)
+        _log("Running reactor-aware Maven tests for selected remediation module: " + module_path)
+        # clean prevents stale XML reports from being mistaken for evidence from this run.
+        test_command = _maven_reactor_command(root, module, ["clean", "test"], also_make=True)
         tests = _run(test_command, root, 3600)
-        reports = list((root / module_path).glob("target/surefire-reports/TEST-*.xml"))
-        totals = {"tests": 0, "failures": 0, "errors": 0, "skipped": 0}
-        for report in reports:
+        reports = []
+        report_paths = sorted(set(
+            list(root.glob("**/target/surefire-reports/TEST-*.xml")) +
+            list(root.glob("**/target/failsafe-reports/TEST-*.xml"))
+        ))
+        for report in report_paths:
             try:
-                suite = ET.parse(report).getroot()
-                for key in totals:
-                    totals[key] += int(suite.attrib.get(key, "0"))
-            except (ET.ParseError, ValueError):
-                totals["errors"] += 1
+                parsed = _maven_test_report_evidence(report, root)
+                parsed["scope"] = (
+                    "selected_module" if parsed["module_path"] == module_path
+                    else "reactor_prerequisite"
+                )
+                reports.append(parsed)
+            except (ET.ParseError, ValueError, OSError) as exc:
+                reports.append({
+                    "module_path": str(report.parent.parent.parent.relative_to(root)),
+                    "report_file": str(report.relative_to(root)),
+                    "scope": "unknown",
+                    "parse_error": str(exc)[:1000],
+                    "cases": [],
+                    "totals": {"tests": 0, "failures": 0, "errors": 1, "skipped": 0},
+                })
+        selected_reports = [item for item in reports if item.get("scope") == "selected_module"]
+        selected_cases = [case for item in selected_reports for case in item.get("cases", [])]
+        totals = {
+            key: sum(item.get("totals", {}).get(key, 0) for item in selected_reports)
+            for key in ("tests", "failures", "errors", "skipped")
+        }
+        prerequisite_cases = [
+            {"module_path": item["module_path"], **case}
+            for item in reports if item.get("scope") == "reactor_prerequisite"
+            for case in item.get("cases", [])
+        ]
+        if tests["returncode"] != 0:
+            status = "command_failed"
+        elif totals["failures"] or totals["errors"]:
+            status = "failed"
+        elif totals["tests"]:
+            status = "passed"
+        elif not discovery["tests_declared"]:
+            status = "no_tests_defined"
+        else:
+            status = "evidence_incomplete"
         test_results.append({
             "module_path": module_path,
-            "status": "completed" if tests["returncode"] == 0 else "command_failed",
+            "status": status,
             "command": test_command,
             "reactor_mode": True,
             "returncode": tests["returncode"],
-            "reports": len(reports),
+            "discovery": discovery,
+            "reports": len(selected_reports),
             "totals": totals,
+            "test_cases": selected_cases,
+            "reactor_prerequisite_evidence": {
+                "test_case_count": len(prerequisite_cases),
+                "test_cases": prerequisite_cases,
+                "reports": [item for item in reports if item.get("scope") == "reactor_prerequisite"],
+            },
+            "report_parse_errors": [
+                item for item in reports if item.get("parse_error")
+            ],
             "output": tests["output"][-10000:],
         })
-    build_failed = any(item["returncode"] != 0 for item in build_results)
+
     failed_builds = [item for item in build_results if item["returncode"] != 0]
+    build_failed = bool(failed_builds)
     if failed_builds:
         first_failure = failed_builds[0]
         build_summary = (
@@ -1441,12 +1548,8 @@ def _maven_build_and_test_selected_modules(root: Path, selected_modules: list[di
             first_failure["failure_excerpt"]
         )[:2000]
         build_evidence = [
-            (
-                "module=" + item["module_path"] +
-                "; exit_code=" + str(item["returncode"]) +
-                "; command=" + " ".join(item["command"]) +
-                "\n" + item["failure_excerpt"]
-            )[:2000]
+            ("module=" + item["module_path"] + "; exit_code=" + str(item["returncode"]) +
+             "; command=" + " ".join(item["command"]) + "\n" + item["failure_excerpt"])[:2000]
             for item in failed_builds
         ]
     else:
@@ -1456,38 +1559,53 @@ def _maven_build_and_test_selected_modules(root: Path, selected_modules: list[di
         )
         build_evidence = [
             ("module=" + item["module_path"] + "; command=" + " ".join(item["command"]) +
-             "; exit_code=0; BUILD SUCCESS")[:2000]
-            for item in build_results
+             "; exit_code=0; BUILD SUCCESS")[:2000] for item in build_results
         ]
-    checks["build"] = _check(
-        "failed" if build_failed else "passed",
-        build_summary,
-        build_evidence,
-    )
-    test_failed = any(item.get("totals", {}).get("failures", 0) or item.get("totals", {}).get("errors", 0)
-                      for item in test_results)
-    tests_not_run = any(item.get("status") == "not_run" for item in test_results)
-    command_failed_without_test_failure = any(
-        item.get("status") == "command_failed"
-        and not item.get("totals", {}).get("failures")
-        and not item.get("totals", {}).get("errors")
-        for item in test_results
-    )
-    report_count = sum(item.get("reports", 0) for item in test_results)
-    test_count = sum(item.get("totals", {}).get("tests", 0) for item in test_results)
-    if test_failed:
+    checks["build"] = _check("failed" if build_failed else "passed", build_summary, build_evidence)
+
+    statuses = [item.get("status") for item in test_results]
+    if any(status in {"failed", "command_failed"} for status in statuses):
         test_status = "failed"
-    elif tests_not_run or command_failed_without_test_failure:
-        test_status = "not_run" if tests_not_run else "inconclusive"
-    elif report_count and test_count:
+    elif any(status in {"not_run", "evidence_incomplete"} for status in statuses):
+        test_status = "inconclusive"
+    elif statuses and all(status == "no_tests_defined" for status in statuses):
+        test_status = "no_tests_defined"
+    elif any(status == "no_tests_defined" for status in statuses):
+        test_status = "passed_with_warnings"
+    elif statuses and all(status == "passed" for status in statuses):
         test_status = "passed"
     else:
-        test_status = "not_configured"
-    checks["unit_tests"] = _check(
-        test_status,
-        "Selected-module Maven tests: reports=" + str(report_count) + "; tests=" + str(test_count) + ".",
-        [json.dumps(test_results)[:18000]],
+        test_status = "inconclusive"
+
+    selected_test_count = sum(item.get("totals", {}).get("tests", 0) for item in test_results)
+    selected_report_count = sum(item.get("reports", 0) for item in test_results)
+    prerequisite_test_count = sum(
+        item.get("reactor_prerequisite_evidence", {}).get("test_case_count", 0)
+        for item in test_results
     )
+    summary = (
+        "Selected-module tests: modules=" + str(len(test_results)) +
+        "; reports=" + str(selected_report_count) +
+        "; test_cases=" + str(selected_test_count) +
+        "; reactor_prerequisite_test_cases=" + str(prerequisite_test_count) +
+        "; no_tests_defined=" + str(statuses.count("no_tests_defined")) +
+        "; evidence_incomplete=" + str(statuses.count("evidence_incomplete")) + "."
+    )
+    # Full structured per-case records remain in the result artifact; the API gate
+    # evidence carries concise module-level summaries to stay within its contract.
+    gate_evidence = []
+    for item in test_results:
+        gate_evidence.append(json.dumps({
+            "module_path": item["module_path"],
+            "status": item["status"],
+            "command": item.get("command"),
+            "discovery": item.get("discovery"),
+            "totals": item.get("totals"),
+            "test_cases": item.get("test_cases"),
+            "reactor_prerequisite_evidence": item.get("reactor_prerequisite_evidence"),
+            "report_parse_errors": item.get("report_parse_errors"),
+        }, sort_keys=True))
+    checks["unit_tests"] = _check(test_status, summary, gate_evidence)
     return build_results, test_results, checks["build"], checks["unit_tests"]
 
 
