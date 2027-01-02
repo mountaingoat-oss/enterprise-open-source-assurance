@@ -46,10 +46,17 @@ def _installation_token(client: httpx.Client) -> str:
     return str(token)
 
 
-def dispatch_compatibility_workflow(job_id: str) -> dict[str, Any]:
-    """Dispatch the central workflow with only the opaque EOSA job identifier."""
+def dispatch_compatibility_workflow(job_id: str, package_name: str, package_run_number: int) -> dict[str, Any]:
+    """Dispatch the central workflow with an opaque job ID and display-only run label."""
     if not isinstance(job_id, str) or not re.fullmatch(r"[0-9a-fA-F-]{36}", job_id):
         raise ValueError("Invalid compatibility job identifier")
+    if not isinstance(package_run_number, int) or isinstance(package_run_number, bool) or package_run_number < 1:
+        raise ValueError("Invalid per-package validation run number")
+    if not isinstance(package_name, str):
+        raise ValueError("Invalid package name")
+    package_name = re.sub(r"[^A-Za-z0-9_.:@/+\\-]", "-", package_name.strip())[:100].strip("-.")
+    if not package_name:
+        raise ValueError("Invalid package name")
     owner_repo = _required("EOSA_GITHUB_ACTIONS_REPOSITORY")
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", owner_repo):
         raise RuntimeError("EOSA_GITHUB_ACTIONS_REPOSITORY must be owner/repository")
@@ -66,7 +73,11 @@ def dispatch_compatibility_workflow(job_id: str) -> dict[str, Any]:
                 "Accept": "application/vnd.github+json",
                 "X-GitHub-Api-Version": "2022-11-28",
             },
-            json={"ref": ref, "inputs": {"job_id": job_id}},
+            json={"ref": ref, "inputs": {
+                "job_id": job_id,
+                "package_name": package_name,
+                "package_run_number": str(package_run_number),
+            }},
         )
         response.raise_for_status()
     return {
@@ -74,5 +85,8 @@ def dispatch_compatibility_workflow(job_id: str) -> dict[str, Any]:
         "repository": owner_repo,
         "workflow": workflow,
         "ref": ref,
+        "package_name": package_name,
+        "package_run_number": package_run_number,
+        "run_name": f"EOSA Central Compatibility Validation — {package_name} #{package_run_number}",
         "dispatch_accepted": response.status_code == 204,
     }
