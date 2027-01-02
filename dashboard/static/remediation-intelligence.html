@@ -628,12 +628,12 @@ async function loadAssessment(){
   });
   records=[...assessmentRows,...provenanceRows];
   const s=summary.outcome_summary||{};
-  $("mPackages").textContent=(s.advisory_matches??adv.filtered_total??assessmentRows.length)+" · "+provenanceRows.length+" retained from releases";
+  $("mPackages").textContent=s.advisory_matches??adv.filtered_total??assessmentRows.length;
   $("mPairs").textContent=s.matched_package_advisory_pairs??"—";
   $("mAffected").textContent=s.version_assessment_counts?.affected??"—";
   $("mUnknown").textContent=s.version_assessment_counts?.range_undetermined??"—";
   $("riSource").textContent="Assessment "+assessmentId+" · "+String(summary.source_commit||"").slice(0,10);
-  $("riAssessmentMeta").textContent="Source commit "+(summary.source_commit||"unavailable")+" · Data is read from the selected immutable assessment.";
+  $("riAssessmentMeta").textContent="Source commit "+(summary.source_commit||"unavailable")+" · Data is read from the selected immutable assessment. "+provenanceRows.length+" release-integrated package(s) retained even when absent from this assessment.";
   $("health").textContent="Connected · assessment data";
   await Promise.all(records.filter(r=>!r.provenance.length).map(async r=>{
    try{
