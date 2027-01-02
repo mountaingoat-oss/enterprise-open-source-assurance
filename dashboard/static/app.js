@@ -435,36 +435,52 @@ async function loadInventorySnapshot(reset=true){
    }).join("");
    const exposure=integrated?"active-integrated":"active";
    const noMatchingAdvisories=Number(p.vulnerability_count??0)===0;
-   return '<tr class="'+(noMatchingAdvisories?'inventory-no-advisories-row':'')+'"><td><b>'+esc(p.name||"Unknown")+'</b><br><small>'+esc(p.namespace||"")+'</small></td><td>'+esc(p.version||"Unknown")+'</td><td>'+esc(p.ecosystem||"—")+'</td><td><b>'+exposure+'</b></td><td><b>'+esc(status)+'</b><br><small>'+esc(reason)+'</small></td><td>'+renderEvidence(p.observations)+'</td><td>'+esc(modules.join(", ")||"No module association")+'</td><td><small>'+esc(String(p.module_count??0))+' modules</small><br><button class="btn ghost" data-package-context="'+esc(p.package_id)+'">Inspect paths</button></td><td>'+releaseDetails+'</td><td>'+occurrenceDetails+'</td><td><b>'+esc(String(p.vulnerability_count??0))+'</b><br><small>'+esc(advisories||"No OSV match")+'</small></td><td><small>'+esc(p.purl||"No validated PURL")+'</small></td></tr>';
+   return '<tr class="'+(noMatchingAdvisories?'inventory-no-advisories-row':'')+'" data-inventory-package="'+esc(p.package_id)+'"><td><b>'+esc(p.name||"Unknown")+'</b><br><small>'+esc(p.namespace||"")+'</small></td><td>'+esc(p.version||"Unknown")+'</td><td>'+esc(p.ecosystem||"—")+'</td><td><b>'+exposure+'</b></td><td><b>'+esc(status)+'</b><br><small>'+esc(reason)+'</small></td><td><span class="inventory-evidence-count">'+esc(String((p.observations||[]).length))+' scanner observations</span><br><button type="button" class="ri-action" data-inventory-review="scanner">Review evidence</button></td><td><span class="inventory-module-count">'+esc(String(modules.length))+' modules</span><br><button type="button" class="ri-action" data-inventory-review="modules">Review modules</button></td><td><small>'+esc(String(p.module_count??0))+' modules</small><br><button type="button" class="ri-action" data-inventory-review="paths">Inspect paths</button></td><td>'+releaseDetails+'</td><td>'+occurrenceDetails+'</td><td><b>'+esc(String(p.vulnerability_count??0))+'</b><br><small>'+esc(advisories||"No OSV match")+'</small></td><td><small>'+esc(p.purl||"No validated PURL")+'</small></td></tr>';
   }).join("");
-  $("inventoryRows").innerHTML=rows?'<table><thead><tr><th>Package</th><th>Version</th><th>Ecosystem</th><th>Exposure</th><th>OSV assessment</th><th>Scanner evidence</th><th>Module associations</th><th>Dependency paths</th><th>Release integration</th><th>Original dependency occurrences</th><th>Advisories</th><th>PURL</th></tr></thead><tbody>'+rows+'</tbody></table>':'<div class="empty">No packages match this search.</div>';
-  $("inventoryRows").querySelectorAll("[data-package-context]").forEach(button=>{
+  $("inventoryRows").innerHTML=rows?'<table><thead><tr><th>Package</th><th>Version</th><th>Ecosystem</th><th>Exposure</th><th>OSV assessment</th><th>Scanner evidence <span class="ri-help" tabindex="0" title="Raw observations reported by Syft, OSV and other scanners for this canonical package.">?</span></th><th>Module associations <span class="ri-help" tabindex="0" title="Application modules that reference this package. Open the review panel to inspect them.">?</span></th><th>Dependency paths</th><th>Release integration</th><th>Original dependency occurrences</th><th>Advisories</th><th>PURL</th></tr></thead><tbody>'+rows+'</tbody></table>':'<div class="empty">No packages match this search.</div>';
+  const reviewHost=$("inventoryRows");
+  reviewHost.querySelectorAll("[data-inventory-review]").forEach(button=>{
    button.onclick=async()=>{
-    const packageId=button.dataset.packageContext;
+    const row=button.closest("tr[data-inventory-package]"),packageId=row?.dataset.inventoryPackage,kind=button.dataset.inventoryReview;
+    if(!row||!packageId)return;
+    const existing=row.nextElementSibling;
+    if(existing?.classList.contains("inventory-review-row")&&existing.dataset.reviewKind===kind){existing.remove();button.textContent=kind==="scanner"?"Review evidence":kind==="modules"?"Review modules":"Inspect paths";return;}
+    reviewHost.querySelectorAll(".inventory-review-row").forEach(x=>x.remove());
+    reviewHost.querySelectorAll("[data-inventory-review]").forEach(x=>x.textContent=x.dataset.inventoryReview==="scanner"?"Review evidence":x.dataset.inventoryReview==="modules"?"Review modules":"Inspect paths");
     button.disabled=true;button.textContent="Loading…";
+    let panel='<div class="ri-inline-detail"><div class="ri-empty">Loading package review…</div></div>';
+    const detailRow=document.createElement("tr");detailRow.className="inventory-review-row";detailRow.dataset.reviewKind=kind;detailRow.innerHTML='<td colspan="12">'+panel+'</td>';row.after(detailRow);
     try{
-     const context=await api("/api/assessments/"+encodeURIComponent(id)+"/packages/"+encodeURIComponent(packageId)+"/dependency-paths");
-     const occurrences=(context.modules||[]).flatMap(module=>(module.paths||[]).map(path=>({
-      module:module.module||module.module_selector||"Unknown module",
-      nodes:Array.isArray(path.nodes)?path.nodes:[],
-      type:path.occurrence_type||"unknown",
-      status:path.resolution_status||"unknown",
-      scope:path.scope||"unspecified",
-      index:path.occurrence_index,
-      complete:path.path_complete!==false,
-      omission:path.omission_reason||""
-     })));
-     const details=occurrences.map(item=>{
-      const chain=item.nodes.join(" → ")||"Dependency path unavailable";
-      const metadata=[item.type,item.status,"scope: "+item.scope,item.index!==null&&item.index!==undefined?"occurrence #"+item.index:""].filter(Boolean).join(" · ");
-      return '<div class="dependency-occurrence"><b>'+esc(item.module)+'</b><br><small>'+esc(chain)+'</small><br><small>'+esc(metadata)+'</small>'+(item.complete?"":'<br><small>Incomplete path: root-to-parent route unavailable.</small>')+(item.omission?'<br><small>Omission: '+esc(item.omission)+'</small>':"")+'</div>';
-     });
-     const reconciliation=context.occurrence_reconciliation||{};
-     button.parentElement.innerHTML=details.length?details.join(""):'<small>No matching dependency occurrences were found in the normalized graph.</small>';
-     if(reconciliation.complete===false){
-      button.parentElement.insertAdjacentHTML("beforeend",'<small class="assessment-warning">Occurrence coverage is incomplete'+(reconciliation.unmatched_associations!==undefined?': '+esc(reconciliation.unmatched_associations)+' unmatched inventory associations':"")+(reconciliation.truncated?"; enumeration limit reached":"")+'.</small>');
+     const packageRecord=visiblePackages.find(x=>String(x.package_id)===String(packageId));
+     let body="";
+     if(kind==="scanner"){
+      const items=Array.isArray(packageRecord?.observations)?packageRecord.observations:[];
+      body='<div class="ri-review-heading"><div><div class="eyebrow">SCANNER PROVENANCE</div><h3>Package review · scanner evidence</h3><p>'+esc(packageRecord?.name||"Package")+' · '+esc(packageRecord?.version||"Version unavailable")+'</p></div><span class="ri-pill '+(items.length?"ready":"manual")+'">'+items.length+' observations</span></div>'+
+       (items.length?items.map((item,index)=>{
+        const entries=Object.entries(item||{}).map(([key,value])=>'<div class="ri-review-field"><label>'+esc(key.replaceAll("_"," "))+'</label><div>'+((value&&typeof value==="object")?'<pre>'+esc(JSON.stringify(value,null,2))+'</pre>':esc(value??"—"))+'</div></div>').join("");
+        return '<article class="ri-review-card"><header><b>Observation '+(index+1)+'</b><span class="ri-pill manual">'+esc(item.source||item.scanner||"Scanner not specified")+'</span></header><div class="ri-review-fields">'+entries+'</div></article>';
+       }).join(""):'<div class="ri-empty">No scanner observations were recorded for this package.</div>');
+     }else{
+      const context=await api("/api/assessments/"+encodeURIComponent(id)+"/packages/"+encodeURIComponent(packageId)+"/dependency-paths");
+      const moduleItems=Array.isArray(context.modules)?context.modules:[];
+      if(kind==="modules"){
+       body='<div class="ri-review-heading"><div><div class="eyebrow">APPLICATION SCOPE</div><h3>Package review · module associations</h3><p>'+esc(packageRecord?.name||"Package")+' · '+esc(packageRecord?.version||"Version unavailable")+'</p></div><span class="ri-pill ready">'+moduleItems.length+' modules</span></div>'+
+        (moduleItems.length?'<div class="ri-review-module-grid">'+moduleItems.map(m=>'<article class="ri-review-card"><b>'+esc(m.module||m.module_selector||"Unknown module")+'</b><small>'+esc(String((m.paths||[]).length))+' dependency occurrences</small></article>').join("")+'</div>':'<div class="ri-empty">No module associations were returned by the dependency-path read model.</div>');
+      }else{
+       const occurrences=moduleItems.flatMap(module=>(module.paths||[]).map(path=>({module:module.module||module.module_selector||"Unknown module",nodes:Array.isArray(path.nodes)?path.nodes:[],type:path.occurrence_type||"unknown",status:path.resolution_status||"unknown",scope:path.scope||"unspecified",index:path.occurrence_index,complete:path.path_complete!==false,omission:path.omission_reason||""})));
+       const details=occurrences.map(item=>'<article class="ri-review-card"><header><b>'+esc(item.module)+'</b><span class="ri-pill '+(item.status==="omitted"?"undetermined":"ready")+'">'+esc(item.status)+'</span></header><p class="ri-dependency-route">'+esc(item.nodes.join(" → ")||"Dependency path unavailable")+'</p><small>'+esc([item.type,"scope: "+item.scope,item.index!==null&&item.index!==undefined?"occurrence #"+item.index:""].filter(Boolean).join(" · "))+'</small>'+(item.complete?"":'<p class="assessment-warning">Incomplete path: root-to-parent route unavailable.</p>')+(item.omission?'<p class="assessment-warning">Omission: '+esc(item.omission)+'</p>':"")+'</article>');
+       const reconciliation=context.occurrence_reconciliation||{};
+       body='<div class="ri-review-heading"><div><div class="eyebrow">DEPENDENCY GRAPH EVIDENCE</div><h3>Package review · dependency paths</h3><p>'+esc(packageRecord?.name||"Package")+' · '+esc(packageRecord?.version||"Version unavailable")+'</p></div><span class="ri-pill '+(reconciliation.complete===false?"review":"ready")+'">'+occurrences.length+' occurrences</span></div>'+
+        (details.join("")||'<div class="ri-empty">No matching dependency occurrences were found in the normalized graph.</div>')+
+        (reconciliation.complete===false?'<div class="ri-note">Occurrence coverage is incomplete · '+esc(reconciliation.unmatched_associations??"unknown")+' unmatched inventory associations'+(reconciliation.truncated?"; enumeration limit reached":"")+'.</div>':"");
+      }
      }
-    }catch(error){button.disabled=false;button.textContent="Retry paths";$("inventoryMessage").textContent=error.message}
+     detailRow.querySelector("td").innerHTML='<div class="ri-inline-detail">'+body+'</div>';
+     button.textContent=kind==="scanner"?"Close evidence":kind==="modules"?"Close modules":"Close paths";
+    }catch(error){
+     detailRow.querySelector("td").innerHTML='<div class="ri-inline-detail"><div class="ri-note">Unable to load package review: '+esc(error.message)+'</div></div>';
+     button.textContent="Retry review";
+    }finally{button.disabled=false;}
    };
   });
   inventoryOffset+=d.packages.length;
