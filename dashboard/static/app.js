@@ -399,14 +399,16 @@ async function loadInventorySnapshot(reset=true){
   $("invModules").textContent=d.summary?.module_associations??"—";
   const unmatchedObservations=Array.isArray(d.unmatched_observations)?d.unmatched_observations:[];
   $("invUnmatched").textContent=d.vulnerability_summary?.unmatched_osv_observations??unmatchedObservations.length;
-  $("inventoryCount").textContent=d.filtered_total+" matching packages · showing "+Math.min(inventoryOffset+d.packages.length,d.filtered_total)+" of "+d.package_total+" total";
+  $("inventoryCount").textContent=searchTerm?visiblePackages.length+" matching packages":""+d.filtered_total+" matching packages · showing "+Math.min(inventoryOffset+d.packages.length,d.filtered_total)+" of "+d.package_total+" total";
   const renderEvidence=(observations)=>{
    const items=Array.isArray(observations)?observations.filter(x=>x&&typeof x==="object"):[];
    if(!items.length)return '<span class="muted">No scanner observations</span>';
    const keys=[...new Set(items.flatMap(x=>Object.keys(x)))].sort();
    return '<details class="inventory-evidence"><summary>'+items.length+' scanner observation'+(items.length===1?"":"s")+' · '+esc([...new Set(items.map(x=>x.source).filter(Boolean))].join(", ")||"source not specified")+'</summary><div class="table-wrap"><table><thead><tr>'+keys.map(k=>'<th>'+esc(k.replaceAll("_"," "))+'</th>').join("")+'</tr></thead><tbody>'+items.map(item=>'<tr>'+keys.map(k=>{const value=item[k];const shown=value===null||value===undefined?"—":typeof value==="object"?JSON.stringify(value):String(value);return '<td><small>'+esc(shown)+'</small></td>'}).join("")+'</tr>').join("")+'</tbody></table></div></details>';
   };
-  const rows=d.packages.map(p=>{
+  const searchTerm=$("inventorySearch").value.trim().toLowerCase();
+  const visiblePackages=searchTerm?d.packages.filter(p=>[p.name,p.namespace,p.purl].some(value=>String(value||"").toLowerCase().includes(searchTerm))):d.packages;
+  const rows=visiblePackages.map(p=>{
    const modules=[...new Set([...(p.module_associations||[]).map(x=>x.module_selector),...(p.normalized_module_associations||[]).map(x=>x.module_path)].filter(Boolean))];
    const advisories=(p.vulnerabilities||[]).map(v=>v.advisory_id+" ("+(v.severity||"severity unknown")+")").join("; ");
    const status=(p.assessment_status||"assessment_unavailable").replaceAll("_"," ");
