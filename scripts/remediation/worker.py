@@ -1472,7 +1472,7 @@ def _maven_build_and_test_selected_modules(root: Path, selected_modules: list[di
         discovery = _maven_module_declares_tests(root, module)
         _log("Running reactor-aware Maven tests for selected remediation module: " + module_path)
         # clean prevents stale XML reports from being mistaken for evidence from this run.
-        test_command = _maven_reactor_command(root, module, ["clean", "test"], also_make=True)
+        test_command = _maven_reactor_command(root, module, ["clean", "test"], also_make=False)
         tests = _run(test_command, root, 3600)
         reports = []
         report_paths = sorted(set(
@@ -1566,7 +1566,9 @@ def _maven_build_and_test_selected_modules(root: Path, selected_modules: list[di
     statuses = [item.get("status") for item in test_results]
     if any(status in {"failed", "command_failed"} for status in statuses):
         test_status = "failed"
-    elif any(status in {"not_run", "evidence_incomplete"} for status in statuses):
+    elif any(status == "not_run" for status in statuses):
+        test_status = "not_run"
+    elif any(status == "evidence_incomplete" for status in statuses):
         test_status = "inconclusive"
     elif statuses and all(status == "no_tests_defined" for status in statuses):
         test_status = "no_tests_defined"
