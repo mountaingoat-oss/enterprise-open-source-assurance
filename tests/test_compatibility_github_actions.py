@@ -37,7 +37,7 @@ class GitHubActionsDispatchTests(unittest.TestCase):
         with patch.dict(os.environ, env, clear=True), \
              patch("scripts.remediation.github_actions.httpx.Client", return_value=context), \
              patch("scripts.remediation.github_actions._installation_token", return_value="installation-token"):
-            result = dispatch_compatibility_workflow("123e4567-e89b-12d3-a456-426614174000")
+            result = dispatch_compatibility_workflow("123e4567-e89b-12d3-a456-426614174000", "io.jsonwebtoken:jjwt-impl", 3)
         dispatch_call = client.post.call_args
         self.assertTrue(dispatch_call.args[0].endswith("/actions/workflows/compatibility-validation.yml/dispatches"))
         self.assertEqual(dispatch_call.kwargs["json"], {
