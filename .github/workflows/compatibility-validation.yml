@@ -1,10 +1,19 @@
 name: EOSA Central Compatibility Validation
+run-name: EOSA Central Compatibility Validation — ${{ inputs.package_name }} #${{ inputs.package_run_number }}
 
 on:
   workflow_dispatch:
     inputs:
       job_id:
         description: Opaque EOSA compatibility job identifier
+        required: true
+        type: string
+      package_name:
+        description: Package name shown in the workflow run title
+        required: true
+        type: string
+      package_run_number:
+        description: Per-package validation sequence number
         required: true
         type: string
 
