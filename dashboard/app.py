@@ -794,6 +794,7 @@ def compare_assessments(baseline: str, candidate: str, user: str = Depends(curre
                     "ecosystem": item.get("ecosystem"),
                     "package_name": item.get("package_name"),
                     "package_version": item.get("package_version"),
+                    "purl": observations[-1].get("purl"),
                     "severity": observations[-1].get("severity"),
                     "disposition": item.get("disposition"),
                     "remediation_status": item.get("remediation_status"),
@@ -835,18 +836,71 @@ def compare_assessments(baseline: str, candidate: str, user: str = Depends(curre
                 version_changes.append({"previous": old_item, "current": match})
 
     new_findings = [item for key, item in after_only.items() if key not in consumed_new]
-    no_longer_observed = [item for key, item in before_only.items() if key not in consumed_old]
+
+    # A finding can disappear from the candidate scan because its package is now
+    # omitted in every Maven module. Keep that distinct from an unexplained
+    # disappearance; neither outcome is proof that the advisory was fixed.
+    candidate_omitted_by_purl = {}
+    with database() as conn:
+        inventory_row = conn.execute(text("""
+            SELECT inventory_document, vulnerability_document
+            FROM assessment_inventory WHERE assessment_id=:id
+        """), {"id": candidate}).first()
+    if inventory_row:
+        inventory_doc = inventory_row[0]
+        vulnerability_doc = inventory_row[1]
+        if isinstance(inventory_doc, str):
+            inventory_doc = json.loads(inventory_doc)
+        if isinstance(vulnerability_doc, str):
+            vulnerability_doc = json.loads(vulnerability_doc)
+        packages_by_id = {
+            item.get("package_id"): item
+            for item in (inventory_doc or {}).get("canonical_packages", [])
+            if item.get("package_id")
+        }
+        for outcome in (vulnerability_doc or {}).get("package_query_outcomes", []):
+            if outcome.get("query_status") != "omitted_dependency":
+                continue
+            package = packages_by_id.get(outcome.get("package_id"))
+            if package and package.get("purl"):
+                candidate_omitted_by_purl[package["purl"]] = {
+                    "dependency_presence": package.get("dependency_presence", "omitted_only"),
+                    "exposure_status": package.get("exposure_status", "omitted_dependency"),
+                    "omission_reason": outcome.get("query_reason") or outcome.get("reason") or (
+                        "Package has only omitted Maven occurrences in the candidate assessment."
+                    ),
+                    "omitted_modules": package.get("omitted_modules", []),
+                }
+
+    omitted_findings = []
+    no_longer_observed = []
+    for key, item in before_only.items():
+        if key in consumed_old:
+            continue
+        omission = candidate_omitted_by_purl.get(item.get("purl"))
+        if omission:
+            omitted_findings.append({**item, **{
+                "candidate_dependency_presence": omission["dependency_presence"],
+                "candidate_exposure_status": omission["exposure_status"],
+                "omission_reason": omission["omission_reason"],
+                "candidate_omitted_modules": omission["omitted_modules"],
+            }})
+        else:
+            no_longer_observed.append(item)
+
     return {
         "baseline": history[baseline],
         "candidate": history[candidate],
         "counts": {
             "baseline": len(before), "candidate": len(after),
             "new": len(new_findings), "continuing": len(set(before) & set(after)),
+            "omitted_in_candidate": len(omitted_findings),
             "no_longer_observed": len(no_longer_observed),
             "version_changes": len(version_changes),
         },
         "new_findings": new_findings,
         "continuing_findings": [after[key] for key in before.keys() & after.keys()],
+        "omitted_findings": omitted_findings,
         "no_longer_observed": no_longer_observed,
         "version_changes": version_changes,
         "verification_warning": (
