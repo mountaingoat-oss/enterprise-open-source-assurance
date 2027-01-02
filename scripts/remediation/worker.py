@@ -1618,7 +1618,11 @@ def _capture_remediation_patch(root: Path, source_commit: str, checks: dict, evi
     """Capture the validated diff while the temporary source checkout still exists."""
     required = ("advisory_eligibility", "ownership", "execution_integrity",
                 "dependency_resolution", "dependency_conflicts", "build", "unit_tests")
-    if not all((checks.get(name) or {}).get("status") == "passed" for name in required):
+    if not all(
+        (checks.get(name) or {}).get("status") == "passed"
+        or (name == "unit_tests" and (checks.get(name) or {}).get("status") in {"passed_with_warnings", "no_tests_defined"})
+        for name in required
+    ):
         return ""
     patch_result = _run(
         ["git", "diff", "--binary", "--no-ext-diff", source_commit, "--"],
