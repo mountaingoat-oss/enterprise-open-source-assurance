@@ -25,6 +25,35 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def attach_remediation_patch(result: dict[str, Any], patch: str) -> bool:
+    """Attach a patch only when every required compatibility gate passed.
+
+    A warning/inconclusive result is still a valid terminal worker result; it
+    simply cannot carry a release-eligible remediation patch.
+    """
+    if not patch:
+        return False
+    checks = result.get("checks") or {}
+    required_passed = all(
+        str((checks.get(name) or {}).get("status") or "").lower() == "passed"
+        for name in REQUIRED_CHECKS
+    )
+    if not required_passed:
+        result["remediation_patch_status"] = "withheld"
+        result["remediation_patch_reason"] = (
+            "A remediation patch is withheld because not every required "
+            "compatibility check passed."
+        )
+        return False
+    import hashlib
+    patch_bytes = patch.encode("utf-8")
+    result["remediation_patch"] = patch
+    result["remediation_patch_sha256"] = hashlib.sha256(patch_bytes).hexdigest()
+    result["remediation_patch_bytes"] = len(patch_bytes)
+    result["remediation_patch_status"] = "captured"
+    return True
+
+
 def evaluate_compatibility(checks: dict[str, Any], *, source_commit: str,
                            candidate_version: str) -> dict[str, Any]:
     """Return a conservative aggregate from worker-supplied check evidence."""
