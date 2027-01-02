@@ -409,6 +409,7 @@ async function loadInventorySnapshot(reset=true){
    return '<details class="inventory-evidence"><summary>'+items.length+' scanner observation'+(items.length===1?"":"s")+' · '+esc([...new Set(items.map(x=>x.source).filter(Boolean))].join(", ")||"source not specified")+'</summary><div class="table-wrap"><table><thead><tr>'+keys.map(k=>'<th>'+esc(k.replaceAll("_"," "))+'</th>').join("")+'</tr></thead><tbody>'+items.map(item=>'<tr>'+keys.map(k=>{const value=item[k];const shown=value===null||value===undefined?"—":typeof value==="object"?JSON.stringify(value):String(value);return '<td><small>'+esc(shown)+'</small></td>'}).join("")+'</tr>').join("")+'</tbody></table></div></details>';
   };
   const releaseReviewContent=new Map();
+  const advisoryReviewContent=new Map();
   const rows=visiblePackages.map(p=>{
    const modules=[...new Set([...(p.module_associations||[]).map(x=>x.module_selector),...(p.normalized_module_associations||[]).map(x=>x.module_path)].filter(Boolean))];
    const advisories=(p.vulnerabilities||[]).map(v=>v.advisory_id+" ("+(v.severity||"severity unknown")+")").join("; ");
@@ -435,7 +436,7 @@ async function loadInventorySnapshot(reset=true){
     }).join("");
    }).join("");
    const advisoryItems=Array.isArray(p.vulnerabilities)?p.vulnerabilities:[];
-   const advisoryReviewContent='<div class="ri-review-heading"><div><div class="eyebrow">OSV ADVISORY EVIDENCE</div><h3>Package review · advisories</h3><p>'+esc(p.name||"Package")+' · '+esc(p.version||"Version unavailable")+'</p></div><span class="ri-pill '+(advisoryItems.length?"review":"ready")+'">'+advisoryItems.length+' matched advisories</span></div>'+
+   const advisoryHtml='<div class="ri-review-heading"><div><div class="eyebrow">OSV ADVISORY EVIDENCE</div><h3>Package review · advisories</h3><p>'+esc(p.name||"Package")+' · '+esc(p.version||"Version unavailable")+'</p></div><span class="ri-pill '+(advisoryItems.length?"review":"ready")+'">'+advisoryItems.length+' matched advisories</span></div>'+
     (advisoryItems.length?advisoryItems.map((v,index)=>{
      const entries=Object.entries(v||{}).map(([key,value])=>{
       const rendered=value&&typeof value==="object"?'<pre>'+esc(JSON.stringify(value,null,2))+'</pre>':esc(String(value??"—"));
@@ -443,6 +444,7 @@ async function loadInventorySnapshot(reset=true){
      }).join("");
      return '<article class="ri-review-card"><header><b>Advisory '+(index+1)+'</b><span class="ri-pill review">'+esc(v.severity||"Severity unavailable")+'</span></header><div class="ri-review-fields">'+(entries||'<div class="ri-empty">No advisory fields were supplied.</div>')+'</div></article>';
     }).join(""):'<div class="ri-empty">No OSV advisory matches are recorded for this package in this assessment.</div>');
+   advisoryReviewContent.set(String(p.package_id),advisoryHtml);
    releaseReviewContent.set(String(p.package_id),'<div class="ri-review-heading"><div><div class="eyebrow">RELEASE PROVENANCE</div><h3>Package review · release details</h3><p>'+esc(p.name||"Package")+' · '+esc(p.version||"Version unavailable")+'</p></div><span class="ri-pill '+(integrated?"ready":"manual")+'">'+(integrated?"Integrated":"No integration recorded")+'</span></div><section class="ri-review-section"><h4>Release integration</h4>'+(releaseDetails||'<div class="ri-empty">No release integration has been recorded for this package version.</div>')+'</section><section class="ri-review-section"><h4>Original dependency occurrences</h4>'+(occurrenceDetails||'<div class="ri-empty">No original dependency occurrence evidence is available.</div>')+'</section>');
    const exposure=integrated?"active-integrated":"active";
    const noMatchingAdvisories=Number(p.vulnerability_count??0)===0;
@@ -450,6 +452,37 @@ async function loadInventorySnapshot(reset=true){
   }).join("");
   $("inventoryRows").innerHTML=rows?'<table class="inventory-table"><thead><tr><th>Package<span class="ri-help" tabindex="0" role="img" aria-label="Canonical package name and namespace as identified in the selected assessment." title="Canonical package name and namespace as identified in the selected assessment.">?</span></th><th>Version<span class="ri-help" tabindex="0" role="img" aria-label="Version observed in the selected assessment snapshot; this is not necessarily the latest registry version." title="Version observed in the selected assessment snapshot; this is not necessarily the latest registry version.">?</span></th><th>Ecosystem<span class="ri-help" tabindex="0" role="img" aria-label="Package ecosystem used to interpret the package identity and version." title="Package ecosystem used to interpret the package identity and version.">?</span></th><th>Exposure<span class="ri-help" tabindex="0" role="img" aria-label="Dependency presence and release integration state. Active means present; active-integrated means present with recorded release integration." title="Dependency presence and release integration state. Active means present; active-integrated means present with recorded release integration.">?</span></th><th>OSV assessment<span class="ri-help" tabindex="0" role="img" aria-label="Package-level advisory assessment outcome. No matching advisories means no OSV advisory was matched in this assessment." title="Package-level advisory assessment outcome. No matching advisories means no OSV advisory was matched in this assessment.">?</span></th><th>Scanner evidence<span class="ri-help" tabindex="0" role="img" aria-label="Number and details of scanner observations associated with this package, including scanner source and recorded evidence." title="Number and details of scanner observations associated with this package, including scanner source and recorded evidence.">?</span></th><th>Module associations<span class="ri-help" tabindex="0" role="img" aria-label="Distinct application modules associated with this package. Select Review to inspect the module list." title="Distinct application modules associated with this package. Select Review to inspect the module list.">?</span></th><th>Dependency paths<span class="ri-help" tabindex="0" role="img" aria-label="Dependency routes and occurrence evidence linking application modules to this package. Select Review to inspect paths." title="Dependency routes and occurrence evidence linking application modules to this package. Select Review to inspect paths.">?</span></th><th>Release details<span class="ri-help" tabindex="0" role="img" aria-label="Recorded release, version upgrade, target branch, integrated commit and original dependency occurrences, including selected and omitted mappings." title="Recorded release, version upgrade, target branch, integrated commit and original dependency occurrences, including selected and omitted mappings.">?</span></th><th>Advisories<span class="ri-help" tabindex="0" role="img" aria-label="Count and identifiers of OSV advisories matched to this package in the selected assessment." title="Count and identifiers of OSV advisories matched to this package in the selected assessment.">?</span></th><th>PURL<span class="ri-help" tabindex="0" role="img" aria-label="Canonical Package URL identifying package type, namespace, name and version." title="Canonical Package URL identifying package type, namespace, name and version.">?</span></th></tr></thead><tbody>'+rows+'</tbody></table>':'<div class="empty">No packages match this search.</div>';
   const reviewHost=$("inventoryRows");
+  let inventoryTooltipPortal=$("inventoryTooltipPortal");
+  if(!inventoryTooltipPortal){
+   inventoryTooltipPortal=document.createElement("div");
+   inventoryTooltipPortal.id="inventoryTooltipPortal";
+   inventoryTooltipPortal.className="inventory-tooltip-portal";
+   inventoryTooltipPortal.setAttribute("role","tooltip");
+   inventoryTooltipPortal.style.display="none";
+   document.body.appendChild(inventoryTooltipPortal);
+  }
+  const hideInventoryTooltip=()=>{inventoryTooltipPortal.style.display="none";};
+  const showInventoryTooltip=el=>{
+   const message=el.getAttribute("aria-label")||el.getAttribute("title")||"";
+   if(!message)return;
+   el.removeAttribute("title");
+   inventoryTooltipPortal.textContent=message;
+   inventoryTooltipPortal.style.display="block";
+   const rect=el.getBoundingClientRect(),tip=inventoryTooltipPortal.getBoundingClientRect(),gap=8,margin=10;
+   const left=Math.max(margin,Math.min(rect.left+(rect.width-tip.width)/2,window.innerWidth-tip.width-margin));
+   const below=rect.bottom+gap;
+   const top=below+tip.height<=window.innerHeight-margin?below:Math.max(margin,rect.top-tip.height-gap);
+   inventoryTooltipPortal.style.left=left+"px";
+   inventoryTooltipPortal.style.top=top+"px";
+  };
+  reviewHost.querySelectorAll(".ri-help").forEach(el=>{
+   el.addEventListener("pointerenter",()=>showInventoryTooltip(el));
+   el.addEventListener("pointerleave",hideInventoryTooltip);
+   el.addEventListener("focus",()=>showInventoryTooltip(el));
+   el.addEventListener("blur",hideInventoryTooltip);
+  });
+  window.addEventListener("scroll",hideInventoryTooltip,{capture:true,once:true});
+  window.addEventListener("resize",hideInventoryTooltip,{once:true});
   reviewHost.querySelectorAll("[data-inventory-review]").forEach(button=>{
    button.onclick=async()=>{
     const row=button.closest("tr[data-inventory-package]"),packageId=row?.dataset.inventoryPackage,kind=button.dataset.inventoryReview;
@@ -465,7 +498,7 @@ async function loadInventorySnapshot(reset=true){
      const packageRecord=visiblePackages.find(x=>String(x.package_id)===String(packageId));
      let body="";
      if(kind==="advisories"){
-      body=advisoryReviewContent;
+      body=advisoryReviewContent.get(String(packageId))||'<div class="ri-empty">No advisory evidence is available for this package.</div>';
      }else if(kind==="release"){
       body=releaseReviewContent.get(String(packageId))||'<div class="ri-empty">Release details are unavailable for this package.</div>';
      }else if(kind==="scanner"){
