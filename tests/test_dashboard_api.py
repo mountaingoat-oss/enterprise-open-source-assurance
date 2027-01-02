@@ -871,10 +871,10 @@ class DashboardApiTests(unittest.TestCase):
         dashboard_module.ingest_observations(state, {"findings": [{
             "primary_advisory_id": "GHSA-OMITTED-0001", "ecosystem": "Maven",
             "package_name": "org.example:omitted-lib", "package_version": "1.0.0",
-            "severity": "HIGH",
+            "purl": "pkg:maven/org.example/omitted-lib@1.0.0", "severity": "HIGH",
         }]}, "omitted-baseline", "a" * 40)
         baseline_finding = next(iter(state["findings"].values()))
-        package_purl = baseline_finding.get("purl")
+        package_purl = baseline_finding["observation_history"][-1].get("purl")
         dashboard_module.ingest_observations(
             state, {"findings": []}, "omitted-candidate", "b" * 40)
         with dashboard_module.database() as conn:
