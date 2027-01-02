@@ -325,8 +325,15 @@ async function discoverVersions(packageId,button,target){
   const result=await api("/api/assessments/"+encodeURIComponent(assessmentId)+"/packages/"+encodeURIComponent(packageId)+"/version-intelligence");
   if(!result.candidates||!result.candidates.length){
    const assessments=(result.version_assessments||[]).map(a=>'<li><b>'+esc(a.advisory_id)+'</b>: '+esc(a.version_status)+' — '+esc(assessmentReason(a))+'</li>').join("");
-   target.innerHTML='<div class="ri-note"><b>Discovery status: '+esc(result.status||"no_candidates")+'</b><br>'+esc(result.reason||"No upgrade candidates returned.")+'</div>'+
+   const outcome=result.discovery_outcome||"no_safe_published_candidate";
+   const outcomeLabel=outcome==="upstream_fix_unavailable"?"Upstream fix not yet published":
+    outcome==="no_safe_published_candidate"?"No safe published upgrade candidate":
+    outcome==="candidate_available"?"Candidate available":String(outcome).replaceAll("_"," ");
+   const boundaryRows=(result.advisory_boundaries||[]).map(b=>'<li>'+esc(b.advisory_id)+' · '+esc(b.event.replaceAll("_"," "))+' · '+esc(b.version)+'</li>').join("");
+   const latest=result.latest_published_version?'<p class="muted">Latest published version: <b>'+esc(result.latest_published_version)+'</b></p>':'';
+   target.innerHTML='<div class="ri-note"><b>Discovery outcome: '+esc(outcomeLabel)+'</b><br>'+esc(result.reason||"No upgrade candidates returned.")+'</div>'+
     '<p class="muted">Package: '+esc(result.package?.purl||result.package_id||packageId)+' · Ecosystem: '+esc(result.ecosystem||"unknown")+' · Registry: '+esc(result.registry_status||"not queried")+'</p>'+
+    latest+(boundaryRows?'<div class="ri-detail-item wide"><b>Advisory version boundaries</b><ul>'+boundaryRows+'</ul></div>':'')+
     (assessments?'<div class="ri-detail-item wide"><b>Advisory assessment details</b><ul>'+assessments+'</ul></div>':'')+
     (result.advisory_ids?.length?'<p class="muted">Affected advisories: '+esc(result.advisory_ids.join(", "))+'</p>':'');
   }else{

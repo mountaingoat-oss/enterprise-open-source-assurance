@@ -153,6 +153,38 @@ class VersionIntelligenceTests(unittest.TestCase):
         analyze_version_candidates(package, [self.advisory], fetch_json=fetch)
         self.assertEqual(requested[0], "https://registry.npmjs.org/@example%2Fwidget")
 
+    def test_no_newer_maven_release_with_last_affected_boundary_reports_upstream_fix_unavailable(self):
+        package = {
+            "package_id": "jjwt-impl", "ecosystem": "maven",
+            "namespace": "io.jsonwebtoken", "name": "jjwt-impl",
+            "version": "0.13.0",
+            "purl": "pkg:maven/io.jsonwebtoken/jjwt-impl@0.13.0",
+        }
+        advisory = {
+            "id": "GHSA-TEST",
+            "affected": [{
+                "package": {"ecosystem": "Maven", "name": "io.jsonwebtoken:jjwt-impl"},
+                "ranges": [{
+                    "type": "ECOSYSTEM",
+                    "events": [{"introduced": "0"}, {"last_affected": "0.13.0"}],
+                }],
+            }],
+        }
+        xml = "<metadata><versioning><versions><version>0.12.0</version><version>0.13.0</version></versions></versioning></metadata>"
+        result = analyze_version_candidates(
+            package, [advisory],
+            fetch_json=lambda _: {"response": {"docs": []}},
+            fetch_text=lambda _: xml,
+        )
+        self.assertEqual(result["status"], "no_upgrade_candidates")
+        self.assertEqual(result["discovery_outcome"], "upstream_fix_unavailable")
+        self.assertEqual(result["latest_published_version"], "0.13.0")
+        self.assertEqual(result["advisory_boundaries"], [{
+            "advisory_id": "GHSA-TEST", "event": "last_affected", "version": "0.13.0"
+        }])
+        self.assertIn("No vendor-fixed version is currently published", result["reason"])
+        self.assertIsNone(result["preferred_version"])
+
 
 if __name__ == "__main__":
     unittest.main()

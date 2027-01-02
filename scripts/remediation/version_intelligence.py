@@ -191,6 +191,10 @@ def analyze_version_candidates(
             "reason": "Version intelligence currently supports Maven and npm.",
         }
     installed = str(package.get("version") or "").strip()
+    name = str(package.get("name") or "").strip()
+    namespace = str(package.get("namespace") or "").strip()
+    full_name = f"{namespace}:{name}" if namespace and name else name
+    npm_name = f"{namespace}/{name}" if namespace and name else name
     if not installed:
         return {"status": "requires_identity_review", "ecosystem": ecosystem, "candidates": [],
                 "reason": "Installed package version is missing."}
@@ -275,8 +279,74 @@ def analyze_version_candidates(
         ranked.append(item)
     candidates = ranked[:max(1, min(int(max_candidates), MAX_CANDIDATES))]
     preferred = next((item for item in candidates if item["recommendation_status"] == "candidate_only"), None)
+
+    # A last_affected boundary is not a fixed version. Surface that distinction
+    # when the registry has no newer published release.
+    latest_published = None
+    for release in releases:
+        version = release.get("version")
+        if isinstance(version, str) and (
+            latest_published is None or _compare(ecosystem, version, latest_published) == 1
+        ):
+            latest_published = version
+    advisory_boundaries = []
+    has_fixed_event = False
+    has_last_affected_event = False
+    for advisory in advisories:
+        for affected in advisory.get("affected") or []:
+            identity = affected.get("package") or {}
+            affected_name = str(identity.get("name") or "")
+            affected_ecosystem = str(identity.get("ecosystem") or "").lower()
+            if affected_ecosystem != ecosystem or affected_name not in {name, full_name, npm_name}:
+                continue
+            for version_range in affected.get("ranges") or []:
+                for event in version_range.get("events") or []:
+                    if not isinstance(event, dict):
+                        continue
+                    for event_name in ("fixed", "last_affected"):
+                        boundary = event.get(event_name)
+                        if isinstance(boundary, str) and boundary.strip():
+                            advisory_boundaries.append({
+                                "advisory_id": str(advisory.get("id")),
+                                "event": event_name,
+                                "version": boundary.strip(),
+                            })
+                            if event_name == "fixed":
+                                has_fixed_event = True
+                            else:
+                                has_last_affected_event = True
+    comparison_to_installed = _compare(ecosystem, latest_published, installed) if latest_published else None
+    no_newer_release = latest_published is None or comparison_to_installed in {-1, 0}
+    upstream_fix_unavailable = (
+        not candidates and no_newer_release and not has_fixed_event and has_last_affected_event
+    )
+    discovery_outcome = (
+        "upstream_fix_unavailable" if upstream_fix_unavailable
+        else "no_safe_published_candidate" if not preferred
+        else "candidate_available"
+    )
+    if upstream_fix_unavailable:
+        reason = (
+            f"No vendor-fixed version is currently published. The latest published "
+            f"version is {latest_published or 'unknown'}, which is not newer than "
+            f"the installed version {installed}. OSV supplies a last_affected boundary, "
+            "not a fixed version. Keep the package affected and monitor upstream."
+        )
+    elif not preferred:
+        reason = (
+            "No newer published candidate has proven clearance across all supplied "
+            "advisory ranges. This does not establish that no future fix will be released."
+        )
+    else:
+        reason = (
+            "A provisional published candidate is available. Compatibility and "
+            "application validation are still required before recommendation."
+        )
     return {
         "status": "completed" if candidates else "no_upgrade_candidates",
+        "discovery_outcome": discovery_outcome,
+        "latest_published_version": latest_published,
+        "advisory_boundaries": advisory_boundaries,
         "ecosystem": ecosystem,
         "installed_version": installed,
         "registry_status": "available",
@@ -291,11 +361,10 @@ def analyze_version_candidates(
             "Candidates are ranked by advisory clearance, registry publication, release stability/deprecation and upgrade impact; "
             "ascending version order breaks ties. This favors the lowest version within an otherwise equal evidence tier. "
             "Compatibility remains unassessed."
-            if preferred else
-            "No published candidate has proven clearance across all supplied advisory ranges."
+            if preferred else reason
         ),
         "recommended_version": None,
-        "reason": "Preferred version is a provisional evidence-based ranking. Compatibility and application validation are still required before recommendation.",
+        "reason": reason,
     }
 
 
