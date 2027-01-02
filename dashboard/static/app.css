@@ -185,3 +185,7 @@
 .inventory-occurrence:last-child{border-bottom:0}
 #inventoryRows table{min-width:1450px}
 #inventoryRows th{white-space:normal;vertical-align:bottom}
+
+/* Green indicates an advisory-free inventory result, not release integration. */
+#inventoryRows tr.inventory-no-advisories-row>td{background:#eaf7ee!important;border-top:1px solid #c5e6ce;border-bottom:1px solid #c5e6ce}
+#inventoryRows tr.inventory-no-advisories-row>td:first-child{border-left:3px solid #26834a}
