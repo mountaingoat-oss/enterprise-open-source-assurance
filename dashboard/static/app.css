@@ -268,11 +268,12 @@
 .comparison-endpoint>b{display:block;font-size:13px;overflow-wrap:anywhere}
 .comparison-endpoint small{display:block;color:#78859a;font-size:10px;margin-top:5px;overflow-wrap:anywhere}
 .comparison-arrow{font-size:20px;color:#8b98ad}
-.comparison-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:0 18px 14px}
+.comparison-metrics{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;margin:0 18px 14px}
 .comparison-metric{border:1px solid #e2e7ef;background:#fff;border-radius:9px;padding:12px 14px;text-align:left;cursor:pointer;color:#34445d}
 .comparison-metric span{display:block;color:#68758b;font-size:10px;font-weight:700}
 .comparison-metric b{display:block;font-size:23px;margin-top:6px}
 .comparison-metric.active{border-color:#7896df;background:#f2f6ff;box-shadow:inset 0 0 0 1px #7896df}
+.comparison-metric[data-assessment-filter="omitted"].active{border-color:#c49b42;background:#fff9e9;box-shadow:inset 0 0 0 1px #c49b42}
 .comparison-warning{margin:14px 18px;background:#f6f8fb;border-color:#e2e7ef;color:#5d6a80}
 .comparison-results{padding:0 18px 16px}
 .comparison-results-head{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:6px 0 10px}
@@ -280,6 +281,7 @@
 .comparison-results-head h3 span{color:#8994a6;font-weight:500}
 .comparison-results-head .search{max-width:310px}
 .comparison-results table{min-width:760px}
+.comparison-detail{display:block;max-width:220px;margin-top:4px;color:#78859a;font-size:9px;line-height:1.35;overflow-wrap:anywhere}
 @media(max-width:760px){.comparison-endpoints{grid-template-columns:1fr}.comparison-arrow{text-align:center;transform:rotate(90deg)}.comparison-metrics{grid-template-columns:repeat(2,minmax(0,1fr));margin-left:12px;margin-right:12px}.comparison-results-head{align-items:stretch;flex-direction:column}.comparison-results-head .search{max-width:none}.assessment-compare-toolbar label{min-width:100%}}
 
 /* Assessment comparison outcome semantics and severity */
