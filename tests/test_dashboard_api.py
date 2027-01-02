@@ -866,6 +866,44 @@ class DashboardApiTests(unittest.TestCase):
         self.assertFalse(payload["comparison_safe_for_verification"])
         self.assertIn("scanner observations only", payload["verification_warning"])
 
+    def test_assessment_comparison_classifies_omitted_candidate_packages_separately(self):
+        state = dashboard_module.new_register("Apache NiFi")
+        dashboard_module.ingest_observations(state, {"findings": [{
+            "primary_advisory_id": "GHSA-OMITTED-0001", "ecosystem": "Maven",
+            "package_name": "org.example:omitted-lib", "package_version": "1.0.0",
+            "severity": "HIGH",
+        }]}, "omitted-baseline", "a" * 40)
+        baseline_finding = next(iter(state["findings"].values()))
+        package_purl = baseline_finding.get("purl")
+        dashboard_module.ingest_observations(
+            state, {"findings": []}, "omitted-candidate", "b" * 40)
+        with dashboard_module.database() as conn:
+            dashboard_module.write_state(conn, state)
+            conn.execute(dashboard_module.text("""
+                INSERT INTO assessment_inventory
+                    (assessment_id, source_commit, product, inventory_document, vulnerability_document)
+                VALUES (:id, :commit, :product, :inventory, :vulnerabilities)
+            """), {
+                "id": "omitted-candidate", "commit": "b" * 40, "product": "Apache NiFi",
+                "inventory": json.dumps({"canonical_packages": [{
+                    "package_id": "pkg-omitted-1", "purl": package_purl,
+                    "dependency_presence": "omitted_only", "exposure_status": "omitted_dependency",
+                    "omitted_modules": ["nifi-omitted-module"],
+                }]}),
+                "vulnerabilities": json.dumps({"package_query_outcomes": [{
+                    "package_id": "pkg-omitted-1", "query_status": "omitted_dependency",
+                    "query_reason": "Only omitted Maven occurrences remain.",
+                }]}),
+            })
+        response = self.client.get("/api/assessments/compare", params={
+            "baseline": "omitted-baseline", "candidate": "omitted-candidate"})
+        self.assertEqual(response.status_code, 200, response.text)
+        payload = response.json()
+        self.assertEqual(payload["counts"]["omitted_in_candidate"], 1)
+        self.assertEqual(payload["counts"]["no_longer_observed"], 0)
+        self.assertEqual(payload["omitted_findings"][0]["candidate_exposure_status"], "omitted_dependency")
+        self.assertEqual(payload["omitted_findings"][0]["candidate_omitted_modules"], ["nifi-omitted-module"])
+
     def test_assessment_comparison_rejects_unknown_or_identical_assessments(self):
         same = self.client.get("/api/assessments/compare", params={
             "baseline": "missing", "candidate": "missing"})
