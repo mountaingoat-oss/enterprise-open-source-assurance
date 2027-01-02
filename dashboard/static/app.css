@@ -175,3 +175,13 @@
 .inventory-occurrence:first-of-type{border-top:0}
 .inventory-occurrence b{font-size:10px;font-weight:600}
 .inventory-occurrence small{font-size:10px;color:#315f49}
+
+/* Package inventory: make completed release integrations visually distinct. */
+.inventory-integrated-row>td{background:#eaf7ee!important;border-top:1px solid #b9dfc5;border-bottom:1px solid #b9dfc5}
+.inventory-integrated-row>td:first-child{border-left:3px solid #26834a}
+.inventory-release-status{font-size:12px;line-height:1.45;color:#195b35}
+.inventory-release-status a{color:#17683b;font-weight:650}
+.inventory-occurrence{padding:6px 0;border-bottom:1px solid #d8e9dc;font-size:12px;line-height:1.4}
+.inventory-occurrence:last-child{border-bottom:0}
+#inventoryRows table{min-width:1450px}
+#inventoryRows th{white-space:normal;vertical-align:bottom}
