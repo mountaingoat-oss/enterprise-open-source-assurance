@@ -588,27 +588,52 @@ async function loadAssessment(){
   const ids=(adv.packages||[]).map(p=>p.package_id).filter(Boolean);
   let detailMap={};
   if(ids.length){const d=await api("/api/assessments/"+encodeURIComponent(assessmentId)+"/advisories/details?"+new URLSearchParams({package_ids:ids.slice(0,100).join(",")}));detailMap=d.details||{}}
-  records=(adv.packages||[]).map(p=>{
-   const ip=byId.get(p.package_id)||{},d=detailMap[p.package_id]||{},assessments=d.version_assessments||[];
+  const stablePurl=value=>String(value||"").split("@")[0].split("?")[0].toLowerCase();
+  const packageKey=(p)=>p.purl?stablePurl(p.purl):String(p.ecosystem||"").toLowerCase()+":"+String(p.name||"").trim().toLowerCase();
+  const makeRecord=(p,ip={},d={},tracked=[],provenanceOnly=false)=>{
+   const assessments=d.version_assessments||[];
    const statuses=[...new Set(assessments.map(x=>x.version_status).filter(Boolean))];
-   const modules=[...new Set((ip.module_associations||[]).map(x=>x.module_selector).filter(Boolean))].sort((a,b)=>a.localeCompare(b));
+   const modules=[...new Set([
+    ...(ip.module_associations||[]).map(x=>x.module_selector),
+    ...tracked.flatMap(a=>a.remediated_module_selectors||[]),
+    ...tracked.flatMap(a=>(a.source_occurrences||[]).map(o=>o.module_selector))
+   ].filter(Boolean))].sort((a,b)=>a.localeCompare(b));
    const paths=(ip.normalized_module_associations||[]).flatMap(x=>(x.paths||[]).map(path=>({module:x.module_name||x.module_path||"Module",nodes:path})));
-   const primaryStatus=statuses.includes("affected")?"affected":statuses.includes("range_undetermined")?"range_undetermined":statuses[0]||"not assessed";
-   const packageIdentity=String(p.ecosystem||"").toLowerCase()+":"+String(p.name||"").trim().toLowerCase();
-   const stablePurl=value=>String(value||"").split("@")[0].toLowerCase();
-   const tracked=(provenance.assignments||[]).filter(a=>{
-    if(p.purl&&a.package_purl&&stablePurl(p.purl)===stablePurl(a.package_purl))return true;
-    return String(a.package_identity||"").toLowerCase()===packageIdentity;
-   });
-   return {p,d,statuses,primaryStatus,modules,paths,provenance:tracked,validationReadiness:null,search:[p.name,p.purl,p.version,p.ecosystem,...(d.advisory_ids||[])].join(" ").toLowerCase(),remediationStatus:tracked.length?tracked[0].status:"not_assigned"};
+   const primaryStatus=statuses.includes("affected")?"affected":statuses.includes("range_undetermined")?"range_undetermined":statuses[0]||(provenanceOnly?"not in selected assessment":"not assessed");
+   const advisoryIds=[...(d.advisory_ids||[]),...tracked.flatMap(a=>(a.advisories||[]).map(x=>x.advisory_id))];
+   const uniqueAdvisories=[...new Set(advisoryIds.filter(Boolean))];
+   return {p,d:{...d,advisory_ids:uniqueAdvisories},statuses,primaryStatus,modules,paths,provenance:tracked,provenanceOnly,validationReadiness:null,search:[p.name,p.purl,p.version,p.ecosystem,...uniqueAdvisories].join(" ").toLowerCase(),remediationStatus:tracked.length?tracked[0].status:"not_assigned"};
+  };
+  const assignments=provenance.assignments||[];
+  const assessmentRows=(adv.packages||[]).map(p=>{
+   const ip=byId.get(p.package_id)||{},d=detailMap[p.package_id]||{};
+   const tracked=assignments.filter(a=>(p.purl&&a.package_purl&&stablePurl(p.purl)===stablePurl(a.package_purl))||String(a.package_identity||"").toLowerCase()===String(p.ecosystem||"").toLowerCase()+":"+String(p.name||"").trim().toLowerCase());
+   return makeRecord(p,ip,d,tracked,false);
   });
+  const presentKeys=new Set(assessmentRows.map(r=>packageKey(r.p)));
+  const provenanceGroups=new Map();
+  for(const a of assignments){
+   const key=a.package_purl?stablePurl(a.package_purl):String(a.package_identity||"").toLowerCase();
+   if(!key||presentKeys.has(key))continue;
+   if(!provenanceGroups.has(key))provenanceGroups.set(key,[]);
+   provenanceGroups.get(key).push(a);
+  }
+  const provenanceRows=[...provenanceGroups.entries()].map(([key,items])=>{
+   const a=items[0],purl=a.package_purl||"",parts=purl.replace(/^pkg:/,"").split("/");
+   const ecosystem=(parts.shift()||"unknown").split("@")[0];
+   const name=(parts.pop()||a.package_identity||"Unknown package").split("@")[0];
+   const p={package_id:"release-provenance:"+a.assignment_id,name,ecosystem,purl,version:a.installed_version||"unknown",package_name:name};
+   const advisoryIds=[...new Set(items.flatMap(x=>(x.advisories||[]).map(v=>v.advisory_id)).filter(Boolean))];
+   return makeRecord(p,{}, {advisory_ids:advisoryIds},items,true);
+  });
+  records=[...assessmentRows,...provenanceRows];
   const s=summary.outcome_summary||{};
-  $("mPackages").textContent=s.advisory_matches??adv.filtered_total??records.length;
+  $("mPackages").textContent=s.advisory_matches??adv.filtered_total??assessmentRows.length;
   $("mPairs").textContent=s.matched_package_advisory_pairs??"—";
   $("mAffected").textContent=s.version_assessment_counts?.affected??"—";
   $("mUnknown").textContent=s.version_assessment_counts?.range_undetermined??"—";
   $("riSource").textContent="Assessment "+assessmentId+" · "+String(summary.source_commit||"").slice(0,10);
-  $("riAssessmentMeta").textContent="Source commit "+(summary.source_commit||"unavailable")+" · Data is read from the selected immutable assessment.";
+  $("riAssessmentMeta").textContent="Source commit "+(summary.source_commit||"unavailable")+" · Data is read from the selected immutable assessment. "+provenanceRows.length+" release-integrated package(s) retained even when absent from this assessment.";
   $("health").textContent="Connected · assessment data";
   await Promise.all(records.filter(r=>!r.provenance.length).map(async r=>{
    try{
