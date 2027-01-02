@@ -1812,6 +1812,8 @@ def execute(job: dict, state: dict | None = None) -> dict:
             )
             checks["build"] = build_check
             checks["unit_tests"] = test_check
+            evidence["unit_test_results"] = test_results
+            evidence["build_results"] = build_results
         elif ecosystem == "npm" or str(package.get("purl") or "").startswith("pkg:npm/"):
             _log("GATE 2 — proving direct manifest ownership before npm lockfile update.")
             try:
@@ -1919,7 +1921,42 @@ def main() -> int:
                   "checks": checks, "evidence": evidence}
     result_file = os.environ.get("EOSA_RESULT_FILE")
     if result_file:
-        Path(result_file).write_text(json.dumps(result, indent=2, sort_keys=True))
+        result_path = Path(result_file)
+        result_path.write_text(json.dumps(result, indent=2, sort_keys=True))
+        test_rows = (result.get("evidence") or {}).get("unit_test_results") or []
+        lines = ["# EOSA remediation test evidence", "",
+                 "Source commit: " + str(result.get("source_commit") or "not supplied"), "",
+                 "Individual test cases are parsed from Maven Surefire/Failsafe XML reports.", ""]
+        for module in test_rows:
+            lines += ["## " + str(module.get("module_path") or "Unknown module"), "",
+                      "Status: **" + str(module.get("status") or "unknown").upper() + "**", "",
+                      "Command: `" + " ".join(module.get("command") or []) + "`", "",
+                      "Test discovery: " + json.dumps(module.get("discovery") or {}, sort_keys=True), "",
+                      "| Test class | Test case | Result | Duration (s) | Detail |",
+                      "|---|---|---|---:|---|"]
+            for case in module.get("test_cases") or []:
+                clean = lambda value: str(value or "").replace("|", "\\|").replace("\\n", " ")
+                lines.append("| " + clean(case.get("class_name")) + " | " +
+                             clean(case.get("test_case")) + " | " +
+                             clean(case.get("result")) + " | " +
+                             str(case.get("duration_seconds", 0)) + " | " +
+                             clean(case.get("detail")) + " |")
+            totals = module.get("totals") or {}
+            lines += ["", "Totals: tests={tests}, failures={failures}, errors={errors}, skipped={skipped}.".format(**{
+                key: totals.get(key, 0) for key in ("tests", "failures", "errors", "skipped")
+            }), ""]
+            prerequisite = (module.get("reactor_prerequisite_evidence") or {}).get("test_cases") or []
+            if prerequisite:
+                lines += ["### Reactor prerequisite test cases (not attributed to selected module)", "",
+                          "| Module | Test class | Test case | Result |",
+                          "|---|---|---|---|"]
+                for case in prerequisite:
+                    lines.append("| " + clean(case.get("module_path")) + " | " +
+                                 clean(case.get("class_name")) + " | " +
+                                 clean(case.get("test_case")) + " | " +
+                                 clean(case.get("result")) + " |")
+                lines.append("")
+        result_path.with_name("test-evidence.md").write_text("\\n".join(lines) + "\\n")
     _log("Compatibility execution reached a terminal state; structured result is ready for the workflow submission step.")
     return 0
 
