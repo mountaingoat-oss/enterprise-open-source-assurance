@@ -393,6 +393,8 @@ async function loadInventorySnapshot(reset=true){
    integratedByCandidate.get(key).push(assignment);
   }
   inventoryAssessment=d;inventoryTotal=d.filtered_total;
+  const searchTerm=$("inventorySearch").value.trim().toLowerCase();
+  const visiblePackages=searchTerm?d.packages.filter(p=>[p.name,p.namespace,p.purl].some(value=>String(value||"").toLowerCase().includes(searchTerm))):d.packages;
   $("inventoryMessage").textContent="Assessment "+d.assessment_id+" · source commit "+d.source_commit+" · generated "+(d.generation?.engine||"canonical inventory");
   $("invPackages").textContent=d.summary?.canonical_packages??d.package_total;
   $("invMatches").textContent=d.vulnerability_summary?.matched_package_advisory_pairs??"—";
@@ -406,8 +408,6 @@ async function loadInventorySnapshot(reset=true){
    const keys=[...new Set(items.flatMap(x=>Object.keys(x)))].sort();
    return '<details class="inventory-evidence"><summary>'+items.length+' scanner observation'+(items.length===1?"":"s")+' · '+esc([...new Set(items.map(x=>x.source).filter(Boolean))].join(", ")||"source not specified")+'</summary><div class="table-wrap"><table><thead><tr>'+keys.map(k=>'<th>'+esc(k.replaceAll("_"," "))+'</th>').join("")+'</tr></thead><tbody>'+items.map(item=>'<tr>'+keys.map(k=>{const value=item[k];const shown=value===null||value===undefined?"—":typeof value==="object"?JSON.stringify(value):String(value);return '<td><small>'+esc(shown)+'</small></td>'}).join("")+'</tr>').join("")+'</tbody></table></div></details>';
   };
-  const searchTerm=$("inventorySearch").value.trim().toLowerCase();
-  const visiblePackages=searchTerm?d.packages.filter(p=>[p.name,p.namespace,p.purl].some(value=>String(value||"").toLowerCase().includes(searchTerm))):d.packages;
   const rows=visiblePackages.map(p=>{
    const modules=[...new Set([...(p.module_associations||[]).map(x=>x.module_selector),...(p.normalized_module_associations||[]).map(x=>x.module_path)].filter(Boolean))];
    const advisories=(p.vulnerabilities||[]).map(v=>v.advisory_id+" ("+(v.severity||"severity unknown")+")").join("; ");
