@@ -14,6 +14,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from urllib.parse import unquote
 from pathlib import Path
 from typing import Any
 
@@ -63,12 +64,18 @@ def _request_json(url: str, payload: dict | None = None, *, attempts: int = 5,
     raise OsvClientError(f"OSV request failed: {last_error}")
 
 
-def _purl_has_version(purl: str) -> bool:
-    """Return whether a PURL contains a version in its package name component."""
+def _purl_version(purl: str) -> str | None:
+    """Return the decoded version component of a PURL, if present."""
     without_subpath = purl.split("#", 1)[0]
     without_qualifiers = without_subpath.split("?", 1)[0]
     package_component = without_qualifiers.rsplit("/", 1)[-1]
-    return "@" in package_component
+    if "@" not in package_component:
+        return None
+    return unquote(package_component.rsplit("@", 1)[1])
+
+
+def _purl_has_version(purl: str) -> bool:
+    return _purl_version(purl) is not None
 
 
 def _osv_query_for_package(purl: str, version: str) -> dict[str, Any]:
@@ -77,8 +84,17 @@ def _osv_query_for_package(purl: str, version: str) -> dict[str, Any]:
     OSV rejects a request that supplies both a versioned PURL and a separate
     top-level version (HTTP 400). Preserve the canonical PURL as-is.
     """
+    if not isinstance(purl, str) or not purl.startswith("pkg:"):
+        raise ValueError("PURL must use the canonical pkg: scheme")
+    if not isinstance(version, str) or not version.strip():
+        raise ValueError("An exact installed version is required for an OSV query")
+    embedded_version = _purl_version(purl)
+    if embedded_version is not None and embedded_version != version:
+        raise ValueError(
+            f"PURL version '{embedded_version}' conflicts with inventory version '{version}'"
+        )
     query: dict[str, Any] = {"package": {"purl": purl}}
-    if not _purl_has_version(purl):
+    if embedded_version is None:
         query["version"] = version
     return query
 
@@ -88,6 +104,8 @@ def query_inventory(inventory: dict, *, batch_size: int = 100,
     packages = inventory.get("canonical_packages")
     if not isinstance(packages, list):
         raise ValueError("canonical_packages must be an array")
+    if not isinstance(batch_size, int) or isinstance(batch_size, bool) or batch_size < 1:
+        raise ValueError("batch_size must be a positive integer")
 
     outcomes: list[dict[str, Any] | None] = [None] * len(packages)
     advisory_cache: dict[str, dict] = {}
@@ -130,7 +148,20 @@ def query_inventory(inventory: dict, *, batch_size: int = 100,
                 "advisory_retrieval_status": "not_attempted",
             }
             continue
-        queries.append(_osv_query_for_package(purl, version))
+        try:
+            query = _osv_query_for_package(purl, version)
+        except ValueError as exc:
+            outcomes[index] = {
+                "package_id": package.get("package_id"),
+                "query_status": "identity_unresolved",
+                "reason": str(exc),
+                "advisory_ids": [],
+                "advisories": [],
+                "advisory_fetch_failures": [],
+                "advisory_retrieval_status": "not_attempted",
+            }
+            continue
+        queries.append(query)
         indexes.append(index)
 
     for offset in range(0, len(queries), batch_size):
@@ -167,10 +198,15 @@ def query_inventory(inventory: dict, *, batch_size: int = 100,
                 if not isinstance(vulns, list):
                     query_failures[package_index] = "Malformed OSV querybatch vulnerabilities list."
                     continue
-                advisory_ids_by_index[package_index].update(
-                    str(item["id"]) for item in vulns
-                    if isinstance(item, dict) and item.get("id")
+                malformed_vuln = any(
+                    not isinstance(item, dict) or not isinstance(item.get("id"), str)
+                    or not item.get("id", "").strip()
+                    for item in vulns
                 )
+                if malformed_vuln:
+                    query_failures[package_index] = "Malformed OSV advisory reference (missing string id)."
+                    continue
+                advisory_ids_by_index[package_index].update(item["id"] for item in vulns)
                 page_token = result.get("next_page_token")
                 if page_token:
                     token = str(page_token)
@@ -190,14 +226,23 @@ def query_inventory(inventory: dict, *, batch_size: int = 100,
             for advisory_id in ids:
                 if advisory_id not in advisory_cache:
                     try:
-                        advisory_cache[advisory_id] = _request_json(
+                        document = _request_json(
                             f"{OSV_API}/vulns/{advisory_id}",
                             attempts=attempts, timeout=timeout,
                         )
+                        if document.get("id") != advisory_id:
+                            raise OsvClientError(
+                                f"OSV advisory ID mismatch: requested {advisory_id}, "
+                                f"received {document.get('id')!r}"
+                            )
+                        advisory_cache[advisory_id] = {"ok": True, "document": document}
                     except Exception as exc:
-                        failures.append({"advisory_id": advisory_id, "reason": str(exc)})
-                        continue
-                advisories.append(advisory_cache[advisory_id])
+                        advisory_cache[advisory_id] = {"ok": False, "reason": str(exc)}
+                cached = advisory_cache[advisory_id]
+                if cached["ok"]:
+                    advisories.append(cached["document"])
+                else:
+                    failures.append({"advisory_id": advisory_id, "reason": cached["reason"]})
             query_failed = package_index in query_failures
             outcomes[package_index] = {
                 "package_id": package.get("package_id"),
@@ -205,6 +250,16 @@ def query_inventory(inventory: dict, *, batch_size: int = 100,
                 "reason": query_failures.get(package_index) or (
                     "One or more advisory documents could not be retrieved." if failures else None
                 ),
+                "query_evidence": {
+                    "source": "OSV.dev",
+                    "endpoint": "/v1/querybatch",
+                    "package_purl": package.get("purl"),
+                    "inventory_version": package.get("version"),
+                    "version_location": "purl" if _purl_has_version(package.get("purl", "")) else "query.version",
+                    "pagination_complete": package_index not in query_failures,
+                    "advisory_documents_verified": len(advisories),
+                    "advisory_documents_failed": len(failures),
+                },
                 "advisory_ids": ids,
                 "advisories": advisories,
                 "advisory_fetch_failures": failures,
