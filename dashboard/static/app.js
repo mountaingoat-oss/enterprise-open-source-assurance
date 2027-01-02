@@ -187,6 +187,7 @@ async function loadAssessmentHistory(){
   if(assessmentHistoryCache.length>=2){
    baseline.value=assessmentHistoryCache[1].assessment_id;
    candidate.value=assessmentHistoryCache[0].assessment_id;
+   $("assessmentHistoryMessage").textContent="Loaded "+assessmentHistoryCache.length+" snapshots. Select any two source revisions to compare.";
    await compareAssessmentSnapshots();
   }else{
    $("assessmentHistoryMessage").textContent="One snapshot is available. Ingest another assessment to compare changes over time.";
