@@ -236,7 +236,7 @@ function renderAssessmentComparison(){
  const c=d.counts||{},b=d.baseline||{},a=d.candidate||{};
  const source=(x)=>[x.source_repository,x.source_branch||x.source_ref||"Source reference unavailable",x.source_commit?String(x.source_commit).slice(0,12):"Commit unavailable"].filter(Boolean).join(" · ");
  $("assessmentComparisonSummary").innerHTML='<div class="comparison-endpoint"><span>BASELINE</span><b>'+esc(b.assessment_id||"—")+'</b><small>'+esc(source(b))+'</small><small>'+esc(b.observed_at?new Date(b.observed_at).toLocaleString():"Time unavailable")+' · '+esc(b.findings_observed??c.baseline??0)+' observed findings</small></div><div class="comparison-arrow">→</div><div class="comparison-endpoint"><span>CANDIDATE</span><b>'+esc(a.assessment_id||"—")+'</b><small>'+esc(source(a))+'</small><small>'+esc(a.observed_at?new Date(a.observed_at).toLocaleString():"Time unavailable")+' · '+esc(a.findings_observed??c.candidate??0)+' observed findings</small></div>';
- const metrics=[["New",c.new??0,"new"],["Continuing",c.continuing??0,"continuing"],["Absent from candidate",c.no_longer_observed??0,"absent"],["Version changes",c.version_changes??0,"versions"]];
+ const metrics=[["New in candidate",c.new??0,"new"],["Continuing",c.continuing??0,"continuing"],["Absent from candidate",c.no_longer_observed??0,"absent"],["Version changes",c.version_changes??0,"versions"]];
  $("assessmentComparisonMetrics").innerHTML=metrics.map(([label,value,key])=>'<button type="button" class="comparison-metric '+(assessmentComparisonFilter===key?"active":"")+'" data-assessment-filter="'+key+'"><span>'+label+'</span><b>'+esc(value)+'</b></button>').join("");
  const groups={new:d.new_findings||[],continuing:d.continuing_findings||[],absent:d.no_longer_observed||[],versions:d.version_changes||[]};
  let items=assessmentComparisonFilter==="all"?Object.entries(groups).flatMap(([kind,list])=>list.map(x=>({kind,item:x}))):groups[assessmentComparisonFilter].map(x=>({kind:assessmentComparisonFilter,item:x}));
@@ -245,12 +245,14 @@ function renderAssessmentComparison(){
  const rows=items.map(({kind,item})=>{
   const old=kind==="versions"?item.previous:null,cur=kind==="versions"?item.current:item;
   const version=old?esc(old.package_version||"—")+" → "+esc(cur.package_version||"—"):esc(cur.package_version||"—");
-  const status=kind==="absent"?"Not observed in candidate":kind==="versions"?"Version changed":esc(cur.remediation_status||"—");
-  return '<tr><td>'+esc(cur.severity||old?.severity||"—")+'</td><td><b>'+esc(cur.advisory_id||old?.advisory_id||"—")+'</b></td><td>'+esc(cur.package_name||old?.package_name||"—")+'</td><td>'+version+'</td><td>'+esc(status)+'</td></tr>';
+  const severity=String(cur.severity||old?.severity||"UNKNOWN").toUpperCase();
+  const severityClass=["CRITICAL","HIGH","MODERATE","LOW"].includes(severity)?severity.toLowerCase():"unknown";
+  const change={new:"New in candidate",continuing:"Continuing",absent:"Absent from candidate",versions:"Version changed"}[kind]||kind;
+  return '<tr><td><b>'+esc(cur.package_name||old?.package_name||"—")+'</b></td><td>'+version+'</td><td>'+esc(cur.ecosystem||old?.ecosystem||"—")+'</td><td><span class="severity-badge '+severityClass+'">'+esc(severity)+'</span></td><td><b>'+esc(cur.advisory_id||old?.advisory_id||"—")+'</b></td><td><span class="change-type '+kind+'">'+change+'</span></td></tr>';
  }).join("");
- const titles={all:"All comparison outcomes",new:"New findings",continuing:"Continuing findings",absent:"Absent from candidate scan",versions:"Version changes"};
- $("assessmentComparisonRows").innerHTML='<div class="comparison-results-head"><h3>'+titles[assessmentComparisonFilter]+' <span>('+items.length+')</span></h3><input id="assessmentComparisonSearch" class="search" placeholder="Filter advisory or package…" value="'+esc(assessmentComparisonQuery)+'"></div>'+(items.length?'<div class="table-wrap"><table><thead><tr><th>Severity</th><th>Advisory</th><th>Package</th><th>Version</th><th>Observation</th></tr></thead><tbody>'+rows+'</tbody></table></div>':'<div class="empty">No matching observations in this category.</div>');
- const warning=d.verification_warning||"This is an observation comparison, not a remediation verification.";
+ const titles={all:"All comparison outcomes",new:"New in candidate",continuing:"Continuing observations",absent:"Absent from candidate scan",versions:"Version changes"};
+ $("assessmentComparisonRows").innerHTML='<div class="comparison-results-head"><h3>'+titles[assessmentComparisonFilter]+' <span>('+items.length+')</span></h3><input id="assessmentComparisonSearch" class="search" placeholder="Filter package, advisory or ecosystem…" value="'+esc(assessmentComparisonQuery)+'"></div>'+(items.length?'<div class="table-wrap"><table class="assessment-comparison-table"><thead><tr><th>Package</th><th>Version</th><th>Ecosystem</th><th>Severity</th><th>Advisory</th><th>Change</th></tr></thead><tbody>'+rows+'</tbody></table></div>':'<div class="empty">No matching observations in this category.</div>');
+ const warning=d.verification_warning||"This is a scanner observation comparison, not proof of remediation or release verification.";
  $("assessmentComparisonMessage").textContent=warning;
  $("assessmentComparisonMessage").className="callout comparison-warning";
 }

@@ -850,8 +850,9 @@ def compare_assessments(baseline: str, candidate: str, user: str = Depends(curre
         "no_longer_observed": no_longer_observed,
         "version_changes": version_changes,
         "verification_warning": (
-            "Assessment branch identity is not currently persisted. This comparison is informational "
-            "and must not be used to verify release remediation or infer that an absent finding is fixed."
+            "This comparison reflects scanner observations only. An absent observation does not prove "
+            "a dependency upgrade, advisory fix, or successful release integration; use release provenance "
+            "and a subsequent assessment of the integrated release to verify remediation."
         ),
         "comparison_safe_for_verification": False,
     }

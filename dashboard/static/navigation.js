@@ -1,7 +1,7 @@
 (()=>{"use strict";
 const path=window.location.pathname,hash=window.location.hash.slice(1);
 const groups=[
-{id:"assessments",label:"Assessments",icon:"◉",items:[["assessment-history","Assessment History","/#assessment-history"],["assessment-explorer","Assessment Explorer","/#assessment"],["package-inventory","Package Inventory","/#inventory"],["dependency-graph","Dependency Graph","/#graph"],["assessment-evidence","Assessment Evidence","/#evidence"],["advisory-matches","Advisory & Evidence Explorer","/static/advisories.html"]]},
+{id:"assessments",label:"Assessments",icon:"◉",items:[["assessment-history","Assessment Comparisons","/#assessment-history"],["assessment-explorer","Assessment Explorer","/#assessment"],["package-inventory","Package Inventory","/#inventory"],["dependency-graph","Dependency Graph","/#graph"],["assessment-evidence","Assessment Evidence","/#evidence"],["advisory-matches","Advisory & Evidence Explorer","/static/advisories.html"]]},
 {id:"findings",label:"Security Findings",icon:"◇",items:[["findings-register","Findings Register","/#findings"],["new-changed-findings","New & Changed Findings","/#new-changed-findings"],["assessment-comparison","Assessment Comparison","/#assessment-comparison"],["finding-provenance","Finding Provenance","/#finding-provenance"]]},
 {id:"remediation",label:"Remediation",icon:"✓",items:[["remediation-intelligence","Remediation Intelligence","/static/remediation-intelligence.html"]]},
 {id:"releases",label:"Releases",icon:"⑂",items:[["release-portfolio","Release Portfolio","/static/releases.html"],["release-workspace","Release Workspace","/static/release-workspace.html"],["release-verification","Release Verification","/static/release-verification.html"]]}];

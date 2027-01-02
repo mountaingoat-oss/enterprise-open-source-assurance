@@ -864,7 +864,7 @@ class DashboardApiTests(unittest.TestCase):
         self.assertEqual(payload["counts"]["version_changes"], 1)
         self.assertEqual(payload["counts"]["no_longer_observed"], 0)
         self.assertFalse(payload["comparison_safe_for_verification"])
-        self.assertIn("branch identity", payload["verification_warning"])
+        self.assertIn("scanner observations only", payload["verification_warning"])
 
     def test_assessment_comparison_rejects_unknown_or_identical_assessments(self):
         same = self.client.get("/api/assessments/compare", params={
